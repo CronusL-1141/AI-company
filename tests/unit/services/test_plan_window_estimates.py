@@ -78,7 +78,7 @@ async def test_every_home_sharing_the_logs_records_the_same_files_and_the_same_a
         results.append((recorded, [(item["status"], item["delta_usd"], item["estimated_total_usd"],
                                     item["priced_request_count"]) for item in estimates]))
         await recorder.stop()
-    assert len(results[0][0]) == 12  # six responses, each with its count
+    assert len(results[0][0]) == 6  # six responses; the count after each keeps only its windows
     assert results[0] == results[1] == results[2]
     assert Decimal(results[0][1][0][1]) == dollars([1000, 2000, 4000, 8000])
     assert Decimal(results[0][1][1][1]) == dollars([10_000, 20_000])
@@ -312,7 +312,7 @@ async def test_unchanged_files_are_not_opened_again_by_the_next_tick_or_the_next
     assert (await restarted.run_once())["files_checked"] == 0
     write(shared.sessions / "two.jsonl", served("second-c", shared.now, shared.second, thread="two"))
     result = await restarted.run_once()
-    assert (result["files_checked"], result["observations_seen"]) == (1, 2)
+    assert (result["files_checked"], result["observations_seen"]) == (1, 1)  # the response; its count adds none
     await restarted.stop()
 
 

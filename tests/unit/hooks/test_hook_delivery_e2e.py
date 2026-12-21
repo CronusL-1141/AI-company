@@ -24,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -63,10 +64,21 @@ def _ledger(home: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def _pre_tool_use(marker: str) -> dict:
+def _project(port: int, root: Path) -> Path:
+    """A registered project at ``root``: a session working there gets its Leader, whose calls are recorded."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/projects", method="POST", headers={"Content-Type": "application/json"},
+        data=json.dumps({"name": "delivery", "root_path": str(root)}).encode(),
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        assert response.status == 201
+    return root
+
+
+def _pre_tool_use(marker: str, cwd: Path) -> dict:
     return {
         "session_id": "synthetic-delivery-session",
-        "cwd": "/workspace/cc-hook-cwd",
+        "cwd": str(cwd),
         "tool_name": "Bash",
         "tool_input": {"command": f"echo {marker}", "description": marker},
         "tool_use_id": f"toolu_{marker}",
@@ -74,10 +86,11 @@ def _pre_tool_use(marker: str) -> dict:
 
 
 def _landed(database: Path, marker: str) -> int:
+    """The tool call's activity rows."""
     con = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
         return con.execute(
-            "SELECT COUNT(*) FROM events WHERE type = 'cc.tool_use' AND data LIKE ?", (f"%{marker}%",),
+            "SELECT COUNT(*) FROM agent_activities WHERE input_summary LIKE ?", (f"%{marker}%",),
         ).fetchone()[0]
     finally:
         con.close()
@@ -87,10 +100,11 @@ def test_timeout_after_send_is_classified_while_the_event_still_lands(hook_serve
                                                                      production_limits):
     port, database, _ = hook_server
     marker = f"late-{uuid.uuid4().hex[:12]}"
+    cwd = _project(port, tmp_path)
     locker = sqlite3.connect(database, isolation_level=None, timeout=5)
     locker.execute("BEGIN IMMEDIATE")
     try:
-        proc, elapsed = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker),
+        proc, elapsed = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker, cwd),
                                   f"http://127.0.0.1:{port}", tmp_path)
         time.sleep(1.0)  # hold the lock past the client's give-up
     finally:
@@ -130,7 +144,7 @@ def test_server_error_is_classified_as_5xx(hook_server, tmp_path, monkeypatch): 
         raise RuntimeError("translator failure injected by the test")
 
     monkeypatch.setattr(HookTranslator, "handle_event", explode)
-    proc, _ = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker),
+    proc, _ = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker, _project(port, tmp_path)),
                         f"http://127.0.0.1:{port}", tmp_path)
     assert proc.returncode == 0
     assert [(e["cls"], e["status"]) for e in _ledger(tmp_path)] == [("http_5xx", 500)]
@@ -150,7 +164,7 @@ def test_client_error_is_classified_as_4xx(hook_server, tmp_path):  # noqa: F811
 def test_success_leaves_no_ledger_line(hook_server, tmp_path):  # noqa: F811
     port, database, _ = hook_server
     marker = f"ok-{uuid.uuid4().hex[:12]}"
-    proc, _ = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker),
+    proc, _ = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker, _project(port, tmp_path)),
                         f"http://127.0.0.1:{port}", tmp_path)
     assert proc.returncode == 0 and proc.stderr == ""
     assert _ledger(tmp_path) == []

@@ -1,6 +1,7 @@
 """Synthetic native files exercise loss, attribution, and privacy boundaries."""
 
 import json
+import sqlite3
 import time
 
 import pytest
@@ -34,16 +35,17 @@ def test_unknown_model_provider_and_legacy_retain_only_known_facts(tmp_path):
     sentinel = "PRIVATE MESSAGE AND SECRET"
     path = source(tmp_path, encode(
         {"type": "session_meta", "payload": {"id": "session-1", "instructions": sentinel}},
-        ledger(usage={"input_tokens": 123, "output_tokens": -1, "total_tokens": 130, "password": sentinel},
-               text=sentinel, tool_arguments={"secret": sentinel}),
+        # A count before the file's first response record (an older version's) is usage.
         {"type": "event_msg", "payload": {"type": "token_count", "info": {
             "total_token_usage": {"input_tokens": 123}, "last_token_usage": {"output_tokens": 7},
             "access_token": sentinel,
         }}},
+        ledger(usage={"input_tokens": 123, "output_tokens": -1, "total_tokens": 130, "password": sentinel},
+               text=sentinel, tool_arguments={"secret": sentinel}),
         ledger("custom", model_provider="third-party", model="future-model"),
     ))
     batch = scan(path)
-    first, legacy, custom = batch.observations
+    legacy, first, custom = batch.observations
     assert first.model is None and first.provider is None
     assert first.usage.input_tokens == 123 and first.usage.total_tokens == 130
     assert first.usage.output_tokens is None
@@ -456,3 +458,68 @@ def test_a_cursor_saved_before_the_evidence_fields_never_invents_them(tmp_path):
     assert (fact.first_turn_id, fact.session_child, fact.service_tier_present, fact.provider_evidence_at) == (
         None, None, None, None,
     )
+
+
+def test_counts_after_a_response_record_keep_only_their_windows_across_scans(tmp_path):
+    windows = {"limit_id": "codex", "primary": {"used_percent": 1.0, "window_minutes": 10080, "resets_at": 1900000000}}
+    count = {"type": "event_msg", "payload": {"type": "token_count", "rate_limits": windows,
+                                               "info": {"total_token_usage": {"input_tokens": 5}}}}
+    path = source(tmp_path, encode(
+        {"type": "session_meta", "payload": {"id": "session-1"}}, count, ledger("a"), count, ledger("b"), count))
+    # One observation per scan: the file's state is carried by the cursor from scan to scan.
+    facts, cursor = scan_all(path, max_observations=1)
+    assert [(fact.kind, fact.response_id) for fact in facts] == [("legacy", None), ("ledger", "a"), ("ledger", "b")]
+    assert cursor.context.ledger_seen is True
+
+
+# The cursor fields of the last release (v1.19.0). It validates a saved cursor with
+# unknown fields forbidden: after a downgrade it reads only cursors within these.
+RELEASED_CURSOR_FIELDS = {
+    "source_namespace", "source_id", "revision", "generation", "offset", "chain_sha256", "checkpoint_sha256",
+    "prefix_sha256", "prefix_length", "pending_bytes", "pending_sha256", "pending_kind", "context", "status",
+    "checked_at", "source_size", "source_mtime_ns",
+}
+RELEASED_CONTEXT_FIELDS = {
+    "session_id", "parent_thread_id", "provider", "turn_id", "turn_context_seen", "initial_settings_turn_at",
+    "usage_seen", "model", "service_tier", "service_tier_source", "service_tier_turn_id", "thread_service_tier",
+    "thread_service_tier_source", "provider_evidence_at", "session_child", "session_source", "session_started_at",
+    "first_turn_seen", "first_turn_id", "thread_service_tier_present", "service_tier_present", "awaiting_window",
+}
+RELEASED_PENDING_FIELDS = {"response_id", "occurred_at", "input_tokens", "output_tokens"}
+
+
+async def test_a_saved_cursor_keeps_the_file_state_and_the_last_release_can_read_it(tmp_path):
+    from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
+    from aiteam.storage.engine_pool import engine_pool
+
+    windows = {"limit_id": "codex", "primary": {"used_percent": 1.0, "window_minutes": 10080, "resets_at": 1900000000}}
+    count = {"timestamp": "2026-09-15T03:00:01Z", "type": "event_msg", "payload": {
+        "type": "token_count", "rate_limits": windows,
+        "info": {"total_token_usage": {"input_tokens": 123},
+                 "last_token_usage": {"input_tokens": 123, "output_tokens": 7}},
+    }}
+    path = source(tmp_path, encode({"type": "session_meta", "payload": {"id": "session-1"}}, ledger("a")))
+    database = tmp_path / "journal.db"
+    url = f"sqlite+aiosqlite:///{database}"
+    try:
+        await CodexUsageJournalRepository(url).init_db()
+        batch = scan(path)
+        assert batch.cursor.context.ledger_seen is True and batch.cursor.context.awaiting_window
+        assert await CodexUsageJournalRepository(url).commit_batch(batch)
+        await engine_pool.get_engine(url).dispose()
+
+        with sqlite3.connect(database) as con:
+            (payload,) = con.execute("SELECT payload FROM codex_usage_source_cursors").fetchone()
+        saved = json.loads(payload)
+        assert set(saved) <= RELEASED_CURSOR_FIELDS
+        assert set(saved["context"]) <= RELEASED_CONTEXT_FIELDS
+        assert all(set(item) <= RELEASED_PENDING_FIELDS for item in saved["context"]["awaiting_window"])
+
+        cursor = await CodexUsageJournalRepository(url).get_cursor(batch.cursor.source_id)
+        assert cursor == batch.cursor
+        with path.open("ab") as stream:
+            stream.write(encode(count))
+        later = scan(path, cursor)
+        assert later.observations == [] and later.windows  # the count after the record keeps only its windows
+    finally:
+        await engine_pool.get_engine(url).dispose()

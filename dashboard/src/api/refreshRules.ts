@@ -34,8 +34,12 @@ export const TABLE_READERS: Record<string, Refresh> = {
     [TEAM_LIVE_AGENTS]: CHANGE_MS, [OVERVIEW]: CHANGE_MS,
   },
   agents: { teams: BUSY_TABLE_MS, [TEAM_LIVE_AGENTS]: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS },
-  // The overview's "what each session does" line: a word per tool call, not worth more.
-  agent_activities: { activities: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS },
+  // The overview's "what each session does" line: a word per tool call, not worth more. The
+  // activity page's event list shows tool calls from this table, and the live agents what
+  // each is doing: a call's end may write nothing else.
+  agent_activities: {
+    activities: WATCHED_MS, events: BUSY_TABLE_MS, [TEAM_LIVE_AGENTS]: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS,
+  },
   tasks: {
     tasks: CHANGE_MS, 'task-wall': CHANGE_MS, 'project-task-wall': CHANGE_MS, notices: CHANGE_MS, [OVERVIEW]: CHANGE_MS,
   },

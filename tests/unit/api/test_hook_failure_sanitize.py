@@ -1,4 +1,7 @@
-"""PostToolUseFailure 清洗后才落库；真实 HTTP 请求与独立 SQLite 回读。"""
+"""PostToolUseFailure 清洗后才落库；真实 HTTP 请求与独立 SQLite 回读。
+
+活动页的失败行从活动表派生（任务 c1ab91a7），经 GET /api/events?tool_calls=true 读回。
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,12 @@ import urllib.request
 import uuid
 
 import pytest
+
+
+def _get(port: int, path: str) -> dict:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10) as response:
+        assert response.status == 200
+        return json.load(response)
 
 
 def _post(port: int, path: str, payload: dict) -> dict:
@@ -46,19 +55,17 @@ def _hook(session, event: str, call_id: str | None, **extra) -> dict:
 
 
 def _persisted(session) -> tuple[list[tuple], list[dict]]:
-    """Every assertion opens a new read-only connection, outside the app's ORM."""
-    _, database, base = session
+    """The activity rows from a new read-only connection, outside the app's ORM, and the
+    failures the activity page lists for them, oldest first, from a new request."""
+    port, database, base = session
     with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
         activities = db.execute(
             "SELECT id, status, error, duration_ms FROM agent_activities "
             "WHERE session_id = ? AND tool_name = 'Bash' ORDER BY rowid",
             (base["session_id"],),
         ).fetchall()
-        events = db.execute(
-            "SELECT data FROM events WHERE type = 'cc.tool_failed' AND source = ? ORDER BY rowid",
-            (f"session:{base['session_id']}",),
-        ).fetchall()
-    return activities, [json.loads(data) for (data,) in events]
+    listed = _get(port, f"/api/events?tool_calls=true&type=cc.tool_failed&source=session:{base['session_id']}")
+    return activities, [event["data"] for event in reversed(listed["data"])]
 
 
 @pytest.mark.parametrize(("extra", "expected", "interrupted"), [

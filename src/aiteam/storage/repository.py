@@ -573,13 +573,18 @@ def _newest_of_each(wanted: Any, conditions: Sequence[Any], limit: int) -> tuple
     return select(event).select_from(wanted).join(event, literal_column("event.rowid").in_(newest)), event
 
 
-def _project_session_event_clause(project_id: str):
-    """Resolve raw session events through current, unambiguous persisted bindings."""
+def project_sessions(project_id: str, column: Any = AgentModel.session_id) -> Any:
+    """``column`` of the sessions that belong to one project, as a subquery.
+
+    A session belongs to the project its agents are bound to (an agent's own project,
+    else its team's), when that binding is current and unambiguous. ``column`` is an
+    expression of AgentModel.session_id, for a reader that names sessions otherwise.
+    """
     effective_project = func.coalesce(
         func.nullif(AgentModel.project_id, ""), func.nullif(TeamModel.project_id, ""),
     )
-    session_sources = (
-        select(literal("session:") + AgentModel.session_id)
+    return (
+        select(column)
         .select_from(AgentModel)
         .outerjoin(TeamModel, TeamModel.id == AgentModel.team_id)
         .where(AgentModel.session_id.is_not(None), AgentModel.session_id != "")
@@ -587,9 +592,29 @@ def _project_session_event_clause(project_id: str):
         .having(func.count(func.distinct(effective_project)) == 1,
                 func.max(effective_project) == project_id)
     )
+
+
+def _owned_by_session(session_id: str) -> Any:
+    """队归属该 CC 会话的判据（fleet-layer design §5）。
+
+    两个信号按同样的顺序：建队时盖的 ``config.owner_session_id`` 优先；老行才退回
+    「容器队名编码了会话 id 前 8 位」（``session-<sid8>``）。名字兜底**只在没盖章时**
+    生效 —— 否则一支已明确归属别人的队会因为名字撞了 8 位十六进制而被认成自己的。
+    归属不明的队不算：会话结束绝不关一支证明不了是自己的队（7ae3b7cd），由 reaper
+    按它自己的活性收。
+    """
+    owner = func.json_extract(TeamModel.config, "$.owner_session_id")
+    return or_(
+        owner == session_id,
+        and_(or_(owner.is_(None), owner == ""), TeamModel.name == f"session-{session_id[:8]}"),
+    )
+
+
+def _project_session_event_clause(project_id: str):
+    """Resolve raw session events through current, unambiguous persisted bindings."""
     return and_(
         or_(EventModel.entity_id.is_(None), EventModel.entity_id == ""),
-        EventModel.source.in_(session_sources),
+        EventModel.source.in_(project_sessions(project_id, literal("session:") + AgentModel.session_id)),
     )
 
 
@@ -830,7 +855,7 @@ def task_status_events_stmt(project_id: str, closed_since: datetime):
     history is never read. Only ``task.updated`` events whose ``changes`` list names
     status; the filter runs in SQL so title, description and config edits never
     reach Python. The type test is written ``+events.type``: the unary plus keeps
-    SQLite from picking ix_events_type, which scans every task.updated row once per
+    SQLite from picking an index on type, which scans every task.updated row once per
     task (376ms on the 2026-09-29 library, 3.5ms through ix_events_entity_id). A
     test pins the plan.
     """
@@ -1851,7 +1876,7 @@ class StorageRepository:
         # watchdog 一个都不读 events 表；state_snapshot 全仓只写不读；
         # 这条路径走的是 repository.create_event（只落库），不经 EventBus，所以也
         # 从没参与过 WS 实时刷新——UI 的刷新一直由 cc.tool_use / cc.tool_complete
-        # 驱动，与本改动无关。真实消费者只有 /api/events 列表与 team_briefing 的
+        # 的推送驱动（它们不落 events，任务 c1ab91a7），与本改动无关。真实消费者只有 /api/events 列表与 team_briefing 的
         # 最近事件，两者都因为少了这层噪声而变好。
         # 历史行按红线一概保留，只停写不删。
         if set(kwargs) <= _SILENT_AGENT_UPDATE_FIELDS:
@@ -4477,6 +4502,17 @@ class StorageRepository:
             ).values(usage_unmeasurable=UnattributedReason.NO_USAGE_LINES.value))
             return result.rowcount == 1
 
+    async def keep_tool_event(self, activity_id: str, phase: str, data: dict[str, Any]) -> None:
+        """Mark a tool call's start or end as an event read from its row, keeping the
+        data the event carries beyond the row (storage.tool_call_events). The first
+        mark of a phase stays."""
+        if phase not in ("start", "end"):
+            raise ValueError(f"Unknown tool event phase: {phase!r}")
+        events = func.coalesce(AgentActivityModel.tool_events, func.json("{}"))
+        async with get_session(self._db_url) as session:
+            await session.execute(sa_update(AgentActivityModel).where(AgentActivityModel.id == activity_id).values(
+                tool_events=func.json_insert(events, f"$.{phase}", func.json(json.dumps(data, default=str)))))
+
     async def record_codex_tool_activity(
         self,
         *,
@@ -4488,25 +4524,30 @@ class StorageRepository:
         input_summary: str = "",
         output_summary: str = "",
         turn_id: str | None = None,
+        ended_at: datetime | None = None,
     ) -> AgentActivity:
         """Persist exact host-call correlation without an in-memory span cache.
 
         The existing primary key is the idempotency boundary. A late start or a
         duplicate completion cannot reopen or duplicate a completed activity.
+        ``ended_at``: when a completion was seen (now if not given).
         """
         if not agent_id or not session_id or not tool_call_id or not tool_name:
             raise ValueError("A Codex tool activity requires explicit call identity")
         activity_id = row_ids.codex_tool_activity_id(agent_id, session_id, tool_call_id)
+        end = (ended_at or utc_now()) if completed else None
         values = dict(
             id=activity_id, agent_id=agent_id, session_id=session_id, tool_name=tool_name,
             input_summary=input_summary[:500], output_summary=output_summary[:500] if completed else "",
-            timestamp=utc_now(), status="completed" if completed else "running",
-            duration_ms=None, error=None, turn_id=turn_id,
+            # A completion seen first opens the row at its end: when the call started
+            # is unknown, and no duration is made up.
+            timestamp=end or utc_now(), status="completed" if completed else "running",
+            duration_ms=None, error=None, turn_id=turn_id, ended_at=end,
         )
         # A completion only closes a matching running span. Delivery delay
         # makes its duration unknown even when both events were recorded.
         can_finish = and_(AgentActivityModel.status == "running", AgentActivityModel.tool_name == tool_name)
-        finish = {key: values[key] for key in ("status", "output_summary", "duration_ms")}
+        finish = {key: values[key] for key in ("status", "output_summary", "duration_ms", "ended_at")}
         sqlite = get_engine(self._db_url).dialect.name == "sqlite"
         conflict: IntegrityError | None = None
         if sqlite:
@@ -4545,6 +4586,15 @@ class StorageRepository:
                     sa_update(AgentActivityModel)
                     .where(AgentActivityModel.id == activity_id, can_finish)
                     .values(**finish)
+                )
+                await session.refresh(row)
+            elif completed and row.ended_at is None and row.status != "running":
+                # Ended under a version that has no ended_at: a redelivered completion
+                # is the first to tell when, so an empty one is filled, nothing else.
+                await session.execute(
+                    sa_update(AgentActivityModel)
+                    .where(AgentActivityModel.id == activity_id, AgentActivityModel.ended_at.is_(None))
+                    .values(ended_at=end)
                 )
                 await session.refresh(row)
             return row.to_pydantic()
@@ -4660,45 +4710,27 @@ class StorageRepository:
                 await rewind(row, session)
             return row.to_pydantic()
 
-    async def find_running_activity(
-        self,
-        agent_id: str,
-        session_id: str,
-        tool_name: str,
-    ) -> AgentActivity | None:
-        """Find a matching running-status activity (Pre→Post correlation)."""
-        async with get_session(self._db_url) as session:
-            stmt = (
-                select(AgentActivityModel)
-                .where(
-                    AgentActivityModel.agent_id == agent_id,
-                    AgentActivityModel.session_id == session_id,
-                    AgentActivityModel.tool_name == tool_name,
-                    AgentActivityModel.status == "running",
-                )
-                .order_by(AgentActivityModel.timestamp.desc())
-                .limit(1)
-            )
-            result = await session.execute(stmt)
-            row = result.scalar_one_or_none()
-            return row.to_pydantic() if row else None
-
     async def update_activity(
         self,
         activity_id: str,
         **kwargs: Any,
-    ) -> None:
-        """Update activity fields (used by PostToolUse to backfill duration_ms/status/output)."""
+    ) -> AgentActivity | None:
+        """Update activity fields (used by PostToolUse to backfill duration_ms/status/output).
+
+        Returns the row as updated; None when there is no such row.
+        """
         async with get_session(self._db_url) as session:
             stmt = select(AgentActivityModel).where(AgentActivityModel.id == activity_id)
             result = await session.execute(stmt)
             row = result.scalar_one_or_none()
             if row is None:
-                return
+                return None
             for key, value in kwargs.items():
                 if hasattr(row, key):
                     setattr(row, key, value)
             session.add(row)
+            await session.flush()
+            return row.to_pydantic()
 
     async def list_activities(
         self,
@@ -9241,26 +9273,26 @@ class StorageRepository:
     # ================================================================
 
     async def find_teams_by_owner_session(self, session_id: str) -> list[str]:
-        """归属该 CC 会话的 team id（判据与 hook_translator._team_owned_by_session 同源）。
+        """归属该 CC 会话的 team id（判据见 ``_owned_by_session``）。"""
+        if not session_id:
+            return []
+        async with get_session(self._db_url) as session:
+            stmt = select(TeamModel.id).where(_owned_by_session(session_id))
+            return [row[0] for row in (await session.execute(stmt)).all()]
 
-        两个信号按同样的顺序：建队时盖的 ``config.owner_session_id`` 优先；老行才退回
-        「容器队名编码了会话 id 前 8 位」。名字兜底**只在没盖章时**生效 —— 否则一支
-        已明确归属别人的队会因为名字撞了 8 位十六进制而被认成自己的。
+    async def list_active_session_teams(self, session_id: str) -> list[Team]:
+        """归属该 CC 会话、仍 active 的队，workflow 队除外（它们按 run 的终态收）。
+
+        会话结束时要关的就是这些；只读这几行，不读全表。
         """
         if not session_id:
             return []
-        owner = func.json_extract(TeamModel.config, "$.owner_session_id")
+        kind = func.coalesce(func.json_extract(TeamModel.config, "$.kind"), "")
         async with get_session(self._db_url) as session:
-            stmt = select(TeamModel.id).where(
-                or_(
-                    owner == session_id,
-                    and_(
-                        or_(owner.is_(None), owner == ""),
-                        TeamModel.name == f"session-{session_id[:8]}",
-                    ),
-                )
-            )
-            return [row[0] for row in (await session.execute(stmt)).all()]
+            rows = (await session.execute(select(TeamModel).where(
+                _owned_by_session(session_id), TeamModel.status == "active", kind != "workflow",
+            ))).scalars().all()
+            return [row.to_pydantic() for row in rows]
 
     async def find_latest_agent_by_name(
         self,

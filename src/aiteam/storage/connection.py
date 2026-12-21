@@ -12,6 +12,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection as SQLiteConnection
 
@@ -125,12 +126,12 @@ async def get_session(
     """
     url = db_url or default_db_url()
     ambient = _unit_of_work.get()
-    if ambient is not None and ambient[0] == url:
+    if ambient is not None and ambient.url == url:
         # Inside a unit of work: one transaction for the whole operation. A savepoint
         # keeps the failure of one call from undoing the others, as separate
         # sessions never did either.
-        async with savepoint(ambient[1]):
-            yield ambient[1]
+        async with savepoint(ambient.session):
+            yield ambient.session
         return
     factory = engine_pool.get_session_factory(url)
     async with factory() as session:
@@ -165,8 +166,18 @@ async def savepoint(session: AsyncSession) -> AsyncGenerator[None, None]:
             yield
 
 
-# The session every get_session() of one database shares inside a unit of work.
-_unit_of_work: ContextVar[tuple[str, AsyncSession] | None] = ContextVar("aiteam_unit_of_work", default=None)
+@dataclass
+class _UnitOfWork:
+    """The session every get_session() of one database shares inside a unit of work,
+    and what is to run once it has ended (``afterwards``) or committed (``committed``)."""
+
+    url: str
+    session: AsyncSession
+    afterwards: list[Callable[[], None]] = field(default_factory=list)
+    committed: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+
+
+_unit_of_work: ContextVar[_UnitOfWork | None] = ContextVar("aiteam_unit_of_work", default=None)
 
 
 @asynccontextmanager
@@ -176,26 +187,80 @@ async def unit_of_work(
     """Run every repository write of this block in one transaction, committed at the end.
 
     For a multi-host sync operation, whose effects and bookkeeping (the center's
-    receipt, an edge's staged rows) must commit together or not at all.
-    ``first_write`` runs first and must write: from then on the transaction holds
-    the database's write lock, so every change recorded until the commit is this
-    operation's. Code in the block must not write through another connection to the
-    same database; it would wait for this one's lock. Nested ``get_session()`` calls
-    share the session through savepoints; an exception rolls everything back.
+    receipt, an edge's staged rows) must commit together or not at all, and for one
+    hook event (aiteam.api.hook_receipts). ``first_write`` runs first and must take
+    the database's write lock (``begin_write``) or write: from then on every change
+    recorded until the commit is this operation's. It runs before the block's
+    session is shared, so ``begin_write`` takes the lock there. Code in the block
+    must not write through another connection to the same database; it would wait
+    for this one's lock. Nested ``get_session()`` calls share the session through
+    savepoints; an exception rolls everything back.
+
+    A unit of work opened inside one of the same database joins it: ``first_write``
+    runs in a savepoint of the outer transaction, which commits for both.
     """
     url = db_url or default_db_url()
+    ambient = _unit_of_work.get()
+    if ambient is not None and ambient.url == url:
+        async with savepoint(ambient.session):
+            await first_write(ambient.session)
+            yield ambient.session
+        return
     factory = engine_pool.get_session_factory(url)
     async with factory() as session:
-        token = _unit_of_work.set((url, session))
+        work = _UnitOfWork(url, session)
+        token = None
         try:
             await first_write(session)
+            token = _unit_of_work.set(work)
             yield session
             await _commit(session)
         except BaseException:
             await session.rollback()
             raise
         finally:
-            _unit_of_work.reset(token)
+            if token is not None:
+                _unit_of_work.reset(token)
+            for callback in work.afterwards:
+                callback()
+    for callback in work.committed:
+        await callback()
+
+
+def in_unit_of_work() -> bool:
+    """Whether the running task is inside a unit of work, whose write lock it then holds."""
+    return _unit_of_work.get() is not None
+
+
+def after_unit_of_work(callback: Callable[[], None]) -> bool:
+    """Have ``callback`` run once the enclosing unit of work has ended, outside it.
+
+    For work that must see what the unit of work wrote (it starts after the commit)
+    and must not join its transaction (it runs with no unit of work around it). It
+    also runs when the unit of work rolled back. Returns False, and keeps nothing,
+    when there is no enclosing unit of work: the caller runs it then.
+    """
+    ambient = _unit_of_work.get()
+    if ambient is None:
+        return False
+    ambient.afterwards.append(callback)
+    return True
+
+
+def after_commit(callback: Callable[[], Awaitable[None]]) -> bool:
+    """Have ``callback`` awaited once the enclosing unit of work has committed, outside it.
+
+    For telling others about a change (a push to the browsers): sent before the
+    commit, it could be read back before it is there, or after it was rolled back,
+    and a slow receiver would hold the write lock. Dropped when the unit of work
+    rolls back. Returns False, and keeps nothing, when there is no enclosing unit
+    of work: the caller awaits it then.
+    """
+    ambient = _unit_of_work.get()
+    if ambient is None:
+        return False
+    ambient.committed.append(callback)
+    return True
 
 
 async def begin_write(session: AsyncSession, *, wait_s: float | None = None) -> None:
@@ -206,7 +271,8 @@ async def begin_write(session: AsyncSession, *, wait_s: float | None = None) -> 
     timeout; for a write a request can do without. Inside a unit of work the lock is
     already held and a BEGIN would fail, so this is then a no-op.
     """
-    if _unit_of_work.get() is not None and _unit_of_work.get()[1] is session:
+    ambient = _unit_of_work.get()
+    if ambient is not None and ambient.session is session:
         return
     if wait_s is None:
         await session.execute(text("BEGIN IMMEDIATE"))
@@ -441,13 +507,22 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("agents", "codex_home_dir", "TEXT"),
     ("agents", "codex_host_pid", "INTEGER"),
     ("agents", "codex_host_started_at", "REAL"),
+    # Codex 工具调用的结束时刻：工具事件不再落 events 以后它只记在这里（任务 c1ab91a7）。
+    ("agent_activities", "ended_at", "DATETIME"),
+    # 工具调用的事件改从活动行读出：哪些阶段的事件读自本行，以及事件里行上没有的字段（任务 c1ab91a7）。
+    ("agent_activities", "tool_events", "JSON"),
+    # Codex 用量游标：文件是否已出现新格式行。放在 payload 外，旧版本校验 payload 时不认识它（任务 c1ab91a7）。
+    ("codex_usage_source_cursors", "ledger_seen", "BOOLEAN"),
 ]
 
 
 # Indexes the SQLAlchemy create_all path emits for new DBs. Existing DBs need an
 # explicit CREATE INDEX IF NOT EXISTS migration (_ensure_indexes).
 # Each entry: (index_name, table, columns_csv).
-INDEXES_TO_ENSURE: list[tuple[str, str, str]] = [
+# (name, table, columns[, partial index condition])
+INDEXES_TO_ENSURE: list[tuple[str, ...]] = [
+    # Tool calls whose events are read from their row, newest first (storage.tool_call_events).
+    ("ix_agent_activities_tool_events_time", "agent_activities", "timestamp", "tool_events IS NOT NULL"),
     (
         "ix_ecosystem_profiles_project_stars",
         "ecosystem_repo_profiles",
@@ -555,6 +630,19 @@ INDEXES_TO_ENSURE: list[tuple[str, str, str]] = [
     ),
 ]
 
+# Indexes earlier versions built that nothing needs any more. The rows stay; only the
+# index goes, and it can be built again. Each entry: (index_name, why it goes).
+INDEXES_TO_DROP: list[tuple[str, str]] = [
+    # Its only reader, the compact checkpoint route, went with task 96b711b2 (task 056c4742).
+    ("ix_events_compact_checkpoint", "partial index without a reader"),
+    # Left prefixes of a composite index on the same table, which serves the same lookups.
+    ("ix_events_type", "prefix of ix_events_type_timestamp"),
+    ("ix_agent_activities_agent_id", "prefix of ix_agent_activities_agent_time"),
+    ("ix_codex_usage_observations_source_id", "prefix of ix_codex_usage_observations_source_kind_seq"),
+    # One value in the whole table (the Codex home of this machine): it selects nothing.
+    ("ix_codex_usage_observations_source_namespace", "a single value"),
+]
+
 
 def _column_exists(con: object, table: str, column: str) -> bool:
     """Return True if *column* exists in *table* (uses PRAGMA table_info)."""
@@ -624,6 +712,9 @@ def _sqlite_migrate(db_path: str) -> None:
         if _table_exists(con, "codex_usage_observations"):
             _backfill_codex_usage_observations(con)
 
+        if _table_exists(con, "codex_usage_source_cursors"):
+            _prune_superseded_codex_cursors(con)
+
         if _table_exists(con, "ecosystem_repo_profiles"):
             _ensure_ecosystem_profile_project_unique(con)
         _ensure_indexes(con)
@@ -637,9 +728,7 @@ def _sqlite_migrate(db_path: str) -> None:
         if _table_exists(con, "notice_deliveries"):
             _ensure_notice_unit_index(con)
 
-        # 压缩检查点的部分索引随它唯一的读者下线：删索引，检查点事件照留。
-        if _table_exists(con, "events"):
-            _drop_events_compact_checkpoint_index(con)
+        _drop_indexes(con)
 
         # 任务墙摘要按时间读未关任务的 memo（docs/task-wall-digest-design.md）。
         if _table_exists(con, "task_memos"):
@@ -709,6 +798,57 @@ _JOURNAL_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_codex_usage_observations_counts "
     "ON codex_usage_observations (occurred_at, session_id) WHERE kind = 'legacy'",
 )
+
+
+# Read positions saved under the file identity before the current one (inode-v2): only
+# those lack the file's size and time, which every scan since has saved. A file is
+# told by its storage and the digest of its first bytes.
+_SUPERSEDED_CURSORS_SQL = """
+WITH cursors AS (
+    SELECT source_id, source_namespace AS storage,
+           json_extract(payload, '$.prefix_sha256') AS file,
+           json_extract(payload, '$.source_mtime_ns') IS NULL AS earlier,
+           json_extract(payload, '$.offset') AS offset
+    FROM codex_usage_source_cursors
+    WHERE json_extract(payload, '$.prefix_length') > 0
+),
+current_files AS (SELECT DISTINCT storage, file FROM cursors WHERE NOT earlier),
+earlier AS (
+    SELECT source_id, (storage, file) IN (SELECT storage, file FROM current_files) AS read_again,
+           row_number() OVER (PARTITION BY storage, file ORDER BY offset DESC, source_id) AS rank
+    FROM cursors WHERE earlier
+)
+DELETE FROM codex_usage_source_cursors
+WHERE source_id IN (SELECT source_id FROM earlier WHERE read_again OR rank > 1)
+"""
+
+
+def _prune_superseded_codex_cursors(con: object) -> None:
+    """Delete the read positions no read takes any more, keeping one for each file read only under them.
+
+    The reads look a file up by its current identity, so a position saved under an
+    earlier one is never read. It goes when the file has a current position too, and
+    for a file read only under earlier identities (deleted before this version read
+    it) all but the furthest read go: that one still names the thread the file was.
+    A position can be rebuilt: a file read again from its start records nothing
+    twice. Idempotent; a locked database is skipped and the next start retries.
+    """
+    import sqlite3
+
+    if not isinstance(con, sqlite3.Connection):
+        return  # pragma: no cover
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        before = con.total_changes
+        con.execute(_SUPERSEDED_CURSORS_SQL)
+        pruned = con.total_changes - before  # rowcount is -1 for a statement that opens with WITH
+        con.commit()
+    except sqlite3.OperationalError as exc:
+        con.rollback()
+        logger.warning("Skip pruning superseded Codex read positions: %s", exc)
+        return
+    if pruned:
+        logger.info("Pruned %d superseded Codex read positions", pruned)
 
 
 def _backfill_codex_usage_observations(con: object) -> None:
@@ -803,12 +943,13 @@ def _ensure_indexes(con: object) -> None:
         return  # pragma: no cover
 
     present = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type IN ('index', 'table')")}
-    for name, table, columns in INDEXES_TO_ENSURE:
+    for name, table, columns, *where in INDEXES_TO_ENSURE:
         if name in present or table not in present:
             continue
         started = time.monotonic()
         try:
-            con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})")
+            condition = f" WHERE {where[0]}" if where else ""
+            con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns}){condition}")
             con.commit()
         except sqlite3.OperationalError as exc:
             con.rollback()
@@ -1086,23 +1227,22 @@ def _ensure_agents_cc_tool_use_id_unique(con: object) -> None:
         )
 
 
-def _drop_events_compact_checkpoint_index(con: object) -> None:
-    """Drop ``ix_events_compact_checkpoint``, the compact checkpoint's partial index.
+def _drop_indexes(con: object) -> None:
+    """Drop the INDEXES_TO_DROP an earlier version built; each run is idempotent (IF EXISTS).
 
-    Its only reader, the checkpoint route, went with task 96b711b2; the checkpoint
-    events are history and stay, only the index goes (task 056c4742). Idempotent
-    (IF EXISTS); a locked database is skipped with a warning and the next start retries.
+    A locked database is skipped with a warning and the next start retries.
     """
     import sqlite3
 
     if not isinstance(con, sqlite3.Connection):
         return  # pragma: no cover
 
-    try:
-        con.execute("DROP INDEX IF EXISTS ix_events_compact_checkpoint")
-        con.commit()
-    except sqlite3.OperationalError as exc:
-        logger.warning("Skip DROP INDEX ix_events_compact_checkpoint: %s", exc)
+    for name, _reason in INDEXES_TO_DROP:
+        try:
+            con.execute(f"DROP INDEX IF EXISTS {name}")
+            con.commit()
+        except sqlite3.OperationalError as exc:
+            logger.warning("Skip DROP INDEX %s: %s", name, exc)
 
 
 def _ensure_task_memo_time_index(con: object) -> None:

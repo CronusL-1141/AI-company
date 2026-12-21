@@ -60,7 +60,7 @@ const analyticsScope = (page, what) => page.queries.filter(({ queryKey }) => que
 test('events read as rows of time, kind, what and who; the kind and the project are in the address', () => {
   const page = eventsPage({ search: 'type=cc&project=p1', events: [stored(1), stored(2, { type: 'cc.tool_failed', data: { tool_name: 'Read', error: 'no such file' } })] });
   const tree = page.render();
-  assert.deepEqual(eventsQuery(page), { type_prefix: 'cc.', source: undefined, limit: 50, project_id: 'p1' });
+  assert.deepEqual(eventsQuery(page), { type_prefix: 'cc.', source: undefined, limit: 50, project_id: 'p1', tool_calls: true });
   const rows = all(tree, byData('data-event-row'));
   assert.equal(rows.length, 2);
   const first = textOf(rows[0]);
@@ -96,7 +96,7 @@ test('an event row unfolds its whole record, and the earlier ones come fifty at 
 test('an exact kind from a link is asked as it is and offered by its name', () => {
   const page = eventsPage({ search: 'type=cc.tool_failed' });
   const tree = page.render();
-  assert.deepEqual(eventsQuery(page), { type: 'cc.tool_failed', source: undefined, limit: 50, project_id: undefined });
+  assert.deepEqual(eventsQuery(page), { type: 'cc.tool_failed', source: undefined, limit: 50, project_id: undefined, tool_calls: true });
   assert.ok(all(tree, (node) => node.type === 'option' && node.props.value === 'cc.tool_failed')
     .some((option) => textOf(option) === page.t.events.types['cc.tool_failed']));
   assert.ok(textOf(tree).includes(page.t.events.noEvents));
@@ -131,12 +131,12 @@ test('on the activity page the team narrows the top half, the kind the events, a
   pickers()[1].props.onValueChange('t1');
   page.render();
   assert.deepEqual(analyticsScope(page, 'tool-usage'), ['t1', 'p1']);
-  assert.deepEqual(eventsQuery(page), { source: undefined, limit: 50, project_id: 'p1' });
+  assert.deepEqual(eventsQuery(page), { source: undefined, limit: 50, project_id: 'p1', tool_calls: true });
   // When a kind is picked: the events narrow, the summary does not move
   pickers()[2].props.onValueChange('cc');
   page.render();
   assert.equal(page.search().get('type'), 'cc');
-  assert.deepEqual(eventsQuery(page), { type_prefix: 'cc.', source: undefined, limit: 50, project_id: 'p1' });
+  assert.deepEqual(eventsQuery(page), { type_prefix: 'cc.', source: undefined, limit: 50, project_id: 'p1', tool_calls: true });
   assert.deepEqual(analyticsScope(page, 'agent-productivity'), ['t1', 'p1']);
   // When the project changes: a team belongs to one project, so the summary is every team's again
   pickers()[0].props.onValueChange('__all__');

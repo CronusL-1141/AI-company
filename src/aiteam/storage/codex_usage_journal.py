@@ -22,6 +22,10 @@ from aiteam.storage.models import (
 from aiteam.types import CodexUsageObservation, CodexUsageScanBatch, CodexUsageSourceCursor
 
 _LOOKUP_CHUNK = 400
+# Context fields stored in a column of their own. A cursor payload is validated with
+# unknown fields forbidden, so a field added to it would stop an earlier release from
+# reading the file again after a downgrade.
+_CONTEXT_BESIDE_PAYLOAD = {"context": {"ledger_seen"}}
 
 
 class SourceReadState(NamedTuple):
@@ -31,6 +35,14 @@ class SourceReadState(NamedTuple):
     mtime_ns: int
     offset: int
     finished: bool  # read to the end of what the file held then
+
+
+def _cursor(row: CodexUsageSourceCursorModel) -> CodexUsageSourceCursor:
+    """A saved cursor, with the context fields kept beside its payload put back."""
+    cursor = CodexUsageSourceCursor.model_validate(row.payload)
+    if row.ledger_seen is None:
+        return cursor
+    return cursor.model_copy(update={"context": cursor.context.model_copy(update={"ledger_seen": row.ledger_seen})})
 
 
 async def _insert_new_facts(session: AsyncSession, observations: list[CodexUsageObservation]) -> None:
@@ -83,14 +95,14 @@ class CodexUsageJournalRepository:
     async def get_cursor(self, source_id: str) -> CodexUsageSourceCursor | None:
         async with get_session(self._db_url) as session:
             row = await session.get(CodexUsageSourceCursorModel, source_id)
-            return None if row is None else CodexUsageSourceCursor.model_validate(row.payload)
+            return None if row is None else _cursor(row)
 
     async def list_cursors(self, *, limit: int = 1000) -> list[CodexUsageSourceCursor]:
         async with get_session(self._db_url) as session:
             rows = await session.scalars(select(CodexUsageSourceCursorModel).order_by(
                 CodexUsageSourceCursorModel.source_id,
             ).limit(max(1, min(limit, 10000))))
-            return [CodexUsageSourceCursor.model_validate(row.payload) for row in rows]
+            return [_cursor(row) for row in rows]
 
     async def list_observations(self, *, limit: int = 1000) -> list[CodexUsageObservation]:
         async with get_session(self._db_url) as session:
@@ -129,7 +141,7 @@ class CodexUsageJournalRepository:
             if actual_revision != batch.expected_revision:
                 return False
             if row is not None:
-                previous = CodexUsageSourceCursor.model_validate(row.payload)
+                previous = _cursor(row)
                 if cursor.source_namespace != previous.source_namespace or (
                     cursor.generation < previous.generation
                     or (cursor.generation == previous.generation and cursor.offset < previous.offset)
@@ -142,7 +154,8 @@ class CodexUsageJournalRepository:
                 session.add(row)
             row.source_namespace = cursor.source_namespace
             row.revision = cursor.revision
-            row.payload = cursor.model_dump(mode="json")
+            row.payload = cursor.model_dump(mode="json", exclude=_CONTEXT_BESIDE_PAYLOAD)
+            row.ledger_seen = cursor.context.ledger_seen
             await session.flush()
             return True
 

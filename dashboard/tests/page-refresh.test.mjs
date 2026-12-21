@@ -57,7 +57,7 @@ async function queries() {
   load('api/notices').useNotices({ status: 'waiting', language: 'en' });
   load('api/briefings').useBriefings('pending', undefined, undefined, true);
   load('api/tasks').useProjectTaskWall('PROJECT');
-  load('api/events').useEvents({ limit: 50 });
+  load('api/events').useEvents({ tool_calls: true, limit: 50 });
   load('api/decisions').useDecisions('TEAM');
   load('api/workflows').useWorkflows();
   load('api/workflows').useWorkflow('RUN');

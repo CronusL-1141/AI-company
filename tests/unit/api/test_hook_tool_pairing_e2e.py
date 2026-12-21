@@ -5,7 +5,7 @@
 
 覆盖的现场：
 * 乱序：Post 先到、Pre 作为补投后到，只留一行且已完成，不留 running；
-* 复活：补投的 Pre 不把 waiting 的 agent 拉成 busy，也不动 last_active_at，事件落在 origin_at；
+* 复活：补投的 Pre 不把 waiting 的 agent 拉成 busy，也不动 last_active_at，活动行落在 origin_at；
 * 同名交错：两个 Bash 并行，Pre A、Pre B、Post A、Post B，各归各行；
 * 重启：Pre 之后 API 进程重启（内存 span 全丢），Post 仍按库里的行收尾；
 * 失败：PostToolUseFailure 把 running 行收成 error 并带错误文本；
@@ -159,6 +159,12 @@ class _Api:
     def sender(self, via: str):
         return {"client": self.hook, "api": self.deliver}[via]
 
+    def failures(self) -> list[dict]:
+        """The failed calls the activity page lists (derived from the activity table), oldest first."""
+        url = f"http://127.0.0.1:{self.port}/api/events?tool_calls=true&type=cc.tool_failed"
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return [event["data"] for event in reversed(json.load(response)["data"])]
+
     def rows(self, sql: str, *args) -> list[tuple]:
         con = sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)
         try:
@@ -274,11 +280,6 @@ def test_replayed_start_does_not_revive_a_waiting_agent(api):
         status, last_active = api.rows(
             "SELECT status, last_active_at FROM agents WHERE id = ?", agent_id)[0]
         assert (status, last_active) == ("waiting", "2020-01-01 00:00:00")
-        event_at, data = api.rows(
-            "SELECT timestamp, data FROM events WHERE type = 'cc.tool_use' AND data LIKE ?",
-            f"%{m}%")[0]
-        assert abs((_db_time(event_at) - origin).total_seconds()) < 0.01
-        assert json.loads(data)["hook_replay"]["attempt"] == 2
         assert abs((_db_time(_activities(api, m)[0][5]) - origin).total_seconds()) < 0.01
 
         # Control: the same call delivered live does revive it.
@@ -311,11 +312,8 @@ def test_bad_origin_falls_back_to_now(api):
         before = datetime.now(UTC)
         api.hook("PreToolUse", _tool(api, f"toolu_{m}", f"echo {m}", _hook_replay={
             "origin_at": future.isoformat(), "attempt": 1}))
-        event_at, data = api.rows(
-            "SELECT timestamp, data FROM events WHERE type = 'cc.tool_use' AND data LIKE ?",
-            f"%{m}%")[0]
-    assert before - timedelta(seconds=1) <= _db_time(event_at) <= datetime.now(UTC)
-    assert json.loads(data)["hook_replay"]["origin_valid"] is False
+    started = _db_time(_activities(api, m)[0][5])
+    assert before - timedelta(seconds=1) <= started <= datetime.now(UTC)
 
 
 def test_replay_counters(api):
@@ -336,8 +334,7 @@ def test_replay_counters(api):
     assert stats["replayed"] - before["replayed"] == 2
     assert stats["replay_duplicate"] - before["replay_duplicate"] == 1
     assert stats["replay_skipped"] - before["replay_skipped"] == 1
-    assert len(api.rows("SELECT 1 FROM events WHERE type = 'cc.tool_use' AND data LIKE ?",
-                        f"%{m}%")) == 1
+    assert len(_activities(api, m)) == 1
 
 
 # ------------------------------------------------------------------ 同名交错与重启
@@ -377,11 +374,10 @@ def test_failure_closes_the_running_row_as_error(api):
         api.hook("PreToolUse", _tool(api, f"toolu_{m}", f"exit 3 {m}"))
         api.hook("PostToolUseFailure", _tool(api, f"toolu_{m}", f"exit 3 {m}", error="Exit code 3",
                                              is_interrupt=False, duration_ms=40))
+        assert [f["error"] for f in api.failures()] == ["Exit code 3"]
     rows = _activities(api, m)
     assert [(r[0], r[3]) for r in rows] == [("error", "Exit code 3")]
     assert 0 < rows[0][4] < 10_000  # spans PreToolUse to the failure receipt
-    failed = api.rows("SELECT data FROM events WHERE type = 'cc.tool_failed'")
-    assert [json.loads(d)["error"] for (d,) in failed] == ["Exit code 3"]
 
 
 def test_failure_without_a_start_is_placed_by_the_host_duration(api):
@@ -424,8 +420,8 @@ def test_oversized_failure_keeps_its_error_and_interrupt_after_stripping(api):
                                                     is_interrupt=True, duration_ms=40,
                                                     tool_response=_HUGE_RESPONSE))
         assert "stripped to essentials" in sent.stderr
+        failed = api.failures()
     assert [(r[0], r[3]) for r in _activities(api, m)] == [("error", "interrupted: Exit code 137")]
-    failed = [json.loads(d) for (d,) in api.rows("SELECT data FROM events WHERE type = 'cc.tool_failed'")]
     assert [(f["error"], f["interrupted"]) for f in failed] == [("interrupted: Exit code 137", True)]
 
 
@@ -555,7 +551,7 @@ def test_failure_of_an_inert_tool_is_dropped_like_its_start(api):
         for event in ("PreToolUse", "PostToolUseFailure"):
             api.hook(event, {"session_id": SESSION, "cwd": str(api.home), "tool_name": "ToolSearch",
                              "tool_input": {"query": m}, "tool_use_id": f"toolu_{m}", "error": "no match"})
-    assert api.rows("SELECT data FROM events WHERE type = 'cc.tool_failed'") == []
+        assert api.failures() == []
     assert _activities(api, m) == []
 
 

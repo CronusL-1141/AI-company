@@ -669,7 +669,7 @@ class EventModel(OriginNodeMixin, Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    type: Mapped[str] = mapped_column(String(50), nullable=False)
     source: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     timestamp: Mapped[datetime] = mapped_column(UtcDateTime, default=utc_now)
@@ -804,10 +804,12 @@ class AgentActivityModel(OriginNodeMixin, Base):
         Index("ix_agent_activities_agent_time", "agent_id", "timestamp", "tool_name", "status", "duration_ms"),
         # Every agent's rows of a time window, and the latest failures.
         Index("ix_agent_activities_time", "timestamp", "agent_id", "status"),
+        # Tool calls whose events are read from their row, newest first (storage.tool_call_events).
+        Index("ix_agent_activities_tool_events_time", "timestamp", sqlite_where=text("tool_events IS NOT NULL")),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    agent_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(String(36), nullable=False)
     session_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     tool_name: Mapped[str] = mapped_column(String(100), nullable=False)
     input_summary: Mapped[str] = mapped_column(Text, default="")
@@ -819,6 +821,14 @@ class AgentActivityModel(OriginNodeMixin, Base):
     # 轮次身份（r5 §6.2）。CC 载荷无此概念 -> CC 行恒为 NULL；Codex 侧用它区分
     # "属于本会话主轮"与"挂不上任何主轮"的工具调用。nullable、无 UNIQUE。
     turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # When a Codex call was seen to end (Codex reports no duration, which stays NULL);
+    # NULL on CC rows, whose end is timestamp + duration_ms. The only record of it
+    # since tool events are no longer stored (aiteam.storage.tool_call_events).
+    ended_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # The call's events read from this row (aiteam.storage.tool_call_events): by phase,
+    # "start" and "end", the data each carries beyond the row. A phase not here has its
+    # event in the events table, where every tool event was stored before this column.
+    tool_events: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     def to_pydantic(self) -> AgentActivity:
         """Convert to Pydantic model."""
@@ -835,6 +845,7 @@ class AgentActivityModel(OriginNodeMixin, Base):
             status=self.status or "completed",
             error=self.error,
             turn_id=self.turn_id,
+            ended_at=self.ended_at,
         )
 
     @staticmethod
@@ -852,6 +863,7 @@ class AgentActivityModel(OriginNodeMixin, Base):
             status=activity.status,
             error=activity.error,
             turn_id=activity.turn_id,
+            ended_at=activity.ended_at,
         )
 
 
@@ -3102,8 +3114,8 @@ class CodexUsageObservationModel(OriginNodeMixin, Base):
     )
 
     observation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    source_namespace: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_namespace: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(64), nullable=False)
     saved_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -3127,6 +3139,9 @@ class CodexUsageSourceCursorModel(Base):
     source_namespace: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    # CodexUsageContext.ledger_seen, kept out of the payload: earlier releases validate
+    # the payload with unknown fields forbidden and would stop reading the file.
+    ledger_seen: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class PricingCatalogPeriodModel(Base):

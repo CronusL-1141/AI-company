@@ -55,7 +55,8 @@ def _queued(api) -> list[str]:  # noqa: F811
 
 
 def _tool_uses(api, marker: str) -> list[tuple]:  # noqa: F811
-    return api.rows("SELECT timestamp, data FROM events WHERE type = 'cc.tool_use' AND data LIKE ?",
+    """The tool call's activity rows: (when it started, its input)."""
+    return api.rows("SELECT timestamp, input_summary FROM agent_activities WHERE input_summary LIKE ?",
                     f"%{marker}%")
 
 
@@ -128,9 +129,8 @@ def test_refused_event_is_replayed_once_the_api_is_back(api):  # noqa: F811
         _stop_until_drained(api)
         rows = _tool_uses(api, m)
     assert len(rows) == 1
-    at, data = rows[0]
+    at, _ = rows[0]
     assert origin_floor - timedelta(milliseconds=5) <= _db_time(at) <= origin_ceiling
-    assert json.loads(data)["hook_replay"]["attempt"] == 1
     assert [e["replay"] for e in _ledger(api) if "replay" in e] == ["delivered"]
     assert _queued(api) == []
 

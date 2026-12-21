@@ -156,6 +156,10 @@ class ChannelIdentityObserver:
         self._known: set[str] = set()
         self._misses: dict[str, float] = {}
 
+    def knows(self, session_id: object) -> bool:
+        """Whether this process has seen the session's identity row (no lookup left to do)."""
+        return session_id in self._known
+
     async def observe(self, payload: dict, *, main: bool, at: datetime) -> None:
         """Record what one hook event of a session says about its channel identity."""
         session_id = _session_id(payload)

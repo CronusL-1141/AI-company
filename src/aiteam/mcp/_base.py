@@ -634,7 +634,7 @@ def resolve_session_id(ctx: Any = None) -> str | None:
 
 
 def _team_owned_by_session(team: dict[str, Any], session_id: str) -> bool:
-    """该队是否属于本会话（判据同 hook_translator._team_owned_by_session）。
+    """该队是否属于本会话（判据同 storage.repository._owned_by_session）。
 
     ① config.owner_session_id 命中（建队时盖的权威归属章）；
     ② 老行兜底：容器队名编码了会话 id 前 8 位（``session-<sid8>``）。

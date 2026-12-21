@@ -130,8 +130,9 @@
     },
     {
       "family": "events",
-      "request": "/api/events?limit=50",
+      "request": "/api/events?tool_calls=true&limit=50",
       "tables": [
+        "agent_activities",
         "events"
       ]
     },
@@ -267,7 +268,6 @@
       "changed": [
         "agent_activities",
         "agents",
-        "events",
         "hook_event_receipts"
       ],
       "events": [
@@ -276,15 +276,12 @@
       "tables": [
         "agent_activities",
         "agents",
-        "events",
         "hook_event_receipts"
       ]
     },
     "hook PostToolUse": {
       "changed": [
         "agent_activities",
-        "agents",
-        "events",
         "hook_event_receipts"
       ],
       "events": [
@@ -292,8 +289,6 @@
       ],
       "tables": [
         "agent_activities",
-        "agents",
-        "events",
         "hook_event_receipts"
       ]
     },

@@ -62,6 +62,7 @@ async def test_hook_commits_and_acknowledges_with_blocked_websocket(tmp_path, mo
     db_url = f"sqlite+aiosqlite:///{db_path}"
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
+    await repo.create_project(name="ack-latency", root_path=str(tmp_path))  # the session gets a Leader
     manager = ConnectionManager()
     slow = Peer(blocked=True)
     fast = Peer()
@@ -79,6 +80,7 @@ async def test_hook_commits_and_acknowledges_with_blocked_websocket(tmp_path, mo
     payload = {
         "hook_event_name": "PreToolUse",
         "session_id": "ack-latency-probe",
+        "cwd": str(tmp_path),
         "tool_name": "Read",
         "tool_input": {"file_path": "/tmp/synthetic-probe"},
     }
@@ -92,11 +94,10 @@ async def test_hook_commits_and_acknowledges_with_blocked_websocket(tmp_path, mo
                 await asyncio.wait_for(slow.started.wait(), timeout=2)
                 with sqlite3.connect(db_path) as reader:
                     count = reader.execute(
-                        "SELECT COUNT(*) FROM events WHERE type = ? AND source = ?",
-                        ("cc.tool_use", "session:ack-latency-probe"),
+                        "SELECT COUNT(*) FROM agent_activities WHERE session_id = ?", ("ack-latency-probe",),
                     ).fetchone()[0]
                 assert count == 1
-                print("independent SQLite read: cc.tool_use committed while WS blocked")
+                print("independent SQLite read: the tool call committed while WS blocked")
                 response = await asyncio.wait_for(request, timeout=1)
                 elapsed = perf_counter() - started
                 print(f"hook HTTP acknowledgement: {elapsed:.3f}s")
@@ -108,7 +109,6 @@ async def test_hook_commits_and_acknowledges_with_blocked_websocket(tmp_path, mo
                 assert manager.active_count == 1
                 assert len(fast.messages) == 1
                 assert json.loads(fast.messages[0])["channel"] == "cc.tool_use"
-                assert len(await repo.list_events(event_type="cc.tool_use")) == 1
             finally:
                 if not request.done():
                     request.cancel()

@@ -29,7 +29,7 @@ from aiteam.services.notices.detectors import DetectContext, NoDataError, run_de
 from aiteam.services.notices.detectors import codex_copies as copies
 from aiteam.services.notices.detectors import codex_trust as trust
 from aiteam.storage.connection import close_db, get_session
-from aiteam.storage.models import EventModel
+from aiteam.storage.models import AgentActivityModel, EventModel
 from aiteam.storage.repository import StorageRepository
 
 from .conftest import write_json
@@ -928,6 +928,28 @@ async def test_unverified_uses_recent_persisted_codex_events_without_declaring_h
     async with get_session(repo._db_url) as session:
         await session.execute(update(EventModel).where(EventModel.id == event.id).values(
             timestamp=utc_now() - timedelta(days=8)))
+    assert await detector.detect(_context(repo)) == [weak]
+
+
+async def test_unverified_counts_a_recent_codex_tool_call_in_the_activity_table(repo, codex_home):
+    # Tool calls are no longer stored as events: the activity row is the evidence.
+    _manifest(codex_home, futureField=True)
+    detector = trust.CodexTrustDetector()
+    [weak] = await detector.detect(_context(repo))
+    team = await repo.create_team("native-activity", mode="coordinate")
+    agent = await repo.create_agent(team_id=team.id, name="Codex", role="leader", session_id="act")
+    await repo.update_agent(agent.id, harness="codex")
+    activity = await repo.record_codex_tool_activity(
+        agent_id=agent.id, session_id="act", tool_call_id="call1", tool_name="exec_command", completed=True)
+    [run] = await run_detectors(_context(repo), [detector])
+    assert run.findings is None
+    async with get_session(repo._db_url) as session:
+        await session.execute(update(AgentActivityModel).where(AgentActivityModel.id == activity.id).values(
+            timestamp=utc_now() - timedelta(days=8)))
+    assert await detector.detect(_context(repo)) == [weak]
+    # Another host's calls are no evidence about Codex's hooks.
+    other = await repo.create_agent(team_id=team.id, name="Claude", role="member", session_id="cc")
+    await repo.create_activity(agent_id=other.id, session_id="cc", tool_name="Bash")
     assert await detector.detect(_context(repo)) == [weak]
 
 
