@@ -283,6 +283,7 @@ AI Team OS 作为"编排其他 MCP 的元 Plugin"，可以与外部开发工具�
 | GitHub | `@modelcontextprotocol/server-github` | PR 管理、Issue 同步、代码提交 | `find_skill(level=3, skill_id="github-integration")` |
 | Slack | `@modelcontextprotocol/server-slack` | 团队通知、告警推送、站会摘要 | `find_skill(level=3, skill_id="slack-integration")` |
 | Linear | `@modelcontextprotocol/server-linear` | 任务同步、Sprint↔Workflow 映射 | `find_skill(level=3, skill_id="linear-integration")` |
+| Floo | `https://api.getfloo.com/mcp`（远程） | 部署团队构建的应用、托管 Postgres/登录/定时任务 | `find_skill(level=3, skill_id="floo-integration")` |
 | 全栈团队 | GitHub + Slack + AI Team OS | 预设多角色团队一键启动 | `find_skill(level=3, skill_id="fullstack-team")` |
 
 ### 快速查询
