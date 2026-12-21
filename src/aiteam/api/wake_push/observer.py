@@ -54,6 +54,8 @@ READS = frozenset({"channel_read", ACK})
 # for the completion response within the sender's 1.5 s primary request.
 _HINT_MAX_AGE_S = 1.2
 _HINT_BUDGET_S = 0.15
+# How long the check of an acknowledged Codex input may take before the prompt goes through.
+_ACKNOWLEDGED_CHECK_S = 0.5
 
 
 class WakePushObserver:
@@ -139,7 +141,7 @@ async def skip_acknowledged_input(repo: StorageRepository, project: str, thread:
     if not (live_for(HarnessId.CODEX) and project and thread and wake_id and proof):
         return False
     try:
-        async with asyncio.timeout(0.5):
+        async with asyncio.timeout(_ACKNOWLEDGED_CHECK_S):
             store = WakePushStore(repo.db_url)
             rows = await store.acknowledged_queues(project, thread, wake_id=wake_id, intake=True)
             if not rows or len({row.queue_item_id for row in rows}) != 1:

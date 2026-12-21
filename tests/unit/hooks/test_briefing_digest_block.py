@@ -76,7 +76,7 @@ def test_an_api_from_before_the_counts_lends_its_digest_count_lines(home):
     assert "下列其中" not in briefing and "ROW-TITLE" not in briefing
 
 
-def test_a_digest_slower_than_the_budget_gets_one_line(home):
+def test_a_digest_slower_than_the_budget_gets_one_line(home, production_limits):
     def slow(_body):
         time.sleep(2.5)
         return 200, {"text": "=== 任务墙：too late ==="}

@@ -14,7 +14,7 @@ at (``transcript_path``), outside the API's own folder, and the pid is this test
 process. A Codex thread is present while its Leader row saw activity in the last
 12 hours.
 
-The notice detectors run without the production deadlines (testlib.unhurried_detectors):
+The notice detectors run without the production deadlines, as in every test (testlib.unhurried):
 on a busy machine the inbox count outlasts its 0.3s, the prompt carries no mention
 and the ack clears nothing, where an idle machine's would. ``slow_inbox_count`` makes
 the count that slow, with no real wait.

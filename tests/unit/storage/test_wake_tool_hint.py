@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import event, text
-from testlib import UNHURRIED_S, unhurried_wake_push
+from testlib import UNHURRIED_S
 
 from aiteam.storage import wake_push
 from aiteam.storage.channel_identities import ChannelIdentityStore
@@ -31,20 +31,13 @@ async def ledger(tmp_path):
 
 
 @pytest.fixture
-def unregistered_claim(ledger, monkeypatch):
-    # A busy machine changes no answer here: the limits have tests of their own.
-    unhurried_wake_push(monkeypatch)
-    return ledger
-
-
-@pytest.fixture
-async def claim_rules(unregistered_claim):
-    url, _ = unregistered_claim
+async def claim_rules(ledger):
+    url, _ = ledger
     identity = ChannelSessionIdentity(
         session_id=THREAD, project_id=PROJECT, harness=HarnessId.CODEX, base_name="target",
     )
     assert await ChannelIdentityStore(url).create(identity) == "created"
-    return unregistered_claim
+    return ledger
 
 
 async def _mention(url, *, channel="team:dev", project=PROJECT, thread=THREAD, window=WINDOW,
@@ -156,8 +149,8 @@ async def test_new_alias_for_already_hinted_message_does_not_add_to_next_batch(c
     )
 
 
-async def test_tool_hint_resolves_project_in_the_ledger_query_and_requires_the_same_window(unregistered_claim):
-    url, store = unregistered_claim
+async def test_tool_hint_resolves_project_in_the_ledger_query_and_requires_the_same_window(ledger):
+    url, store = ledger
     root, = await _mention(url)
     sibling, = await _mention(url, project="other")
     next_window, = await _mention(url, window="replacement")
@@ -272,7 +265,8 @@ async def test_concurrent_tool_hints_only_claim_once_even_after_restart(claim_ru
     ) is None
 
 
-async def test_default_deadline_cancels_a_stalled_read_without_spending_the_hint(ledger, monkeypatch):
+async def test_default_deadline_cancels_a_stalled_read_without_spending_the_hint(ledger, monkeypatch,
+                                                                                 production_limits):
     url, store = ledger
     root, = await _mention(url)
     await store.reserve_codex([root])

@@ -3,7 +3,8 @@
 Every test gets an isolated HOME (Claude Code config, OS data folder, release
 cache), a fresh per-process ledger memory and a file-backed SQLite database, so
 nothing here can read or write the real ~/.claude or the real database. The
-registered detectors run without the production deadlines (testlib.unhurried_detectors).
+registered detectors run without the production deadlines, as every test does
+(testlib.unhurried); a case tests a deadline through a StubDetector's own timeout.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from testlib import unhurried_detectors, use_home
+from testlib import use_home
 
 from aiteam.services.notices import ledger
 from aiteam.services.notices.detectors import DetectContext, Finding, Scope
@@ -54,8 +55,6 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setattr(release_updates, "release_checker", release_updates.ReleaseChecker(
         tmp_path / "cache" / "release-check.json", transport=httpx.MockTransport(offline),
     ))
-    # A busy machine changes no answer here: a case tests a deadline through a StubDetector's own timeout.
-    unhurried_detectors(monkeypatch)
     ledger.reset_memory()
     decisions_module._last_expiry.clear()
     registration_module._last_sweep.clear()

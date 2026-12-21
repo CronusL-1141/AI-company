@@ -12,10 +12,12 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from testlib import jump_loop_clock
 
 from aiteam.api import codex_turn, codex_windows, session_presence
 from aiteam.api.wake_push import codex, codex_withdraw, entry, registry
 from aiteam.api.wake_push.transport import TransportResult
+from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import HarnessId, WakeStage
 
 from ..identity.world import codex_thread
@@ -80,6 +82,17 @@ async def _ack(wake, window, message):
         "reader": window.name, "project_id": wake.project_id, "last_read_at": received["created_at"],
     })
     assert response.status_code == 200 and response.json()["data"]["advanced"]
+
+
+async def _prompt(wake, wake_id: str, turn: str, prompt: str) -> dict:
+    """The recipient's next prompt as its hook reports it: ``prompt`` in ``turn``, with ``wake_id``."""
+    response = await wake.client.post("/api/notices/pending", json={
+        "host": "codex", "event": "UserPromptSubmit", "session_id": THREAD, "cwd": str(wake.root),
+        "project_id": wake.project_id, "codex_wake_id": wake_id,
+        "codex_wake_proof": hashlib.sha256(f"{turn}\n{prompt}".encode()).hexdigest(),
+    })
+    assert response.is_success, response.text
+    return response.json()
 
 
 async def test_withdrawal_uses_the_writer_executable_even_when_api_discovery_finds_an_older_cli(wake, window):
@@ -175,12 +188,7 @@ async def test_a_new_message_reusing_a_previously_read_wake_is_still_unread(wake
     prompt = window.pending.pop(root["queue_item_id"])
     monkeypatch.setattr(codex_turn, "observe", lambda _: SimpleNamespace(id=turn, state="running", queued=True))
     monkeypatch.setattr(codex.codex_queue_observation, "still_queued", lambda *args: False)
-    result = await wake.client.post("/api/notices/pending", json={
-        "host": "codex", "event": "UserPromptSubmit", "session_id": THREAD, "cwd": str(wake.root),
-        "project_id": wake.project_id, "codex_wake_id": marker,
-        "codex_wake_proof": hashlib.sha256(f"{turn}\n{prompt}".encode()).hexdigest(),
-    })
-    assert result.is_success and not result.json().get("codex_skip_wake_id")
+    assert not (await _prompt(wake, marker, turn, prompt)).get("codex_skip_wake_id")
     assert all(row["turn_at"] for row in wake.rows())
 
 
@@ -365,16 +373,12 @@ async def test_only_complete_absence_retires_a_candidate_and_preserves_intake(wa
     turn = str(uuid4())
     monkeypatch.setattr(codex_turn, "observe", lambda _: SimpleNamespace(id=turn, state="running", queued=True))
     monkeypatch.setattr(codex.codex_queue_observation, "still_queued", lambda *args: False)
-    proof = hashlib.sha256((turn + "\n" + prompt).encode()).hexdigest()
-    result = await wake.client.post("/api/notices/pending", json={
-        "host": "codex", "event": "UserPromptSubmit", "session_id": THREAD, "cwd": str(wake.root),
-        "project_id": wake.project_id, "codex_wake_id": row["codex_wake_id"], "codex_wake_proof": proof,
-    })
-    assert result.json().get("codex_skip_wake_id") == row["codex_wake_id"]
+    assert (await _prompt(wake, row["codex_wake_id"], turn, prompt)).get("codex_skip_wake_id") == row["codex_wake_id"]
 
 
-@pytest.mark.parametrize("case", ["dequeued", "pasted", "edited", "unread", "another-turn", "still-queued"])
-async def test_only_an_already_dequeued_and_acknowledged_native_pointer_may_stop(wake, window, monkeypatch, case):
+async def _next_prompt(wake, window, monkeypatch, case: str) -> tuple[dict, dict]:
+    """The pointer's row and the answer to the recipient's next prompt, in ``case``: "dequeued"
+    (read, acknowledged, out of the queue and pasted by the host) or one way it is not."""
     message = await _send(wake, window)
     [row] = wake.rows()
     if case != "unread":
@@ -389,14 +393,43 @@ async def test_only_an_already_dequeued_and_acknowledged_native_pointer_may_stop
     prompt = window.pending[row["queue_item_id"]]
     if case == "edited":
         prompt = "please explain this\n" + prompt
-    proof = hashlib.sha256((turn + "\n" + prompt).encode()).hexdigest()
-    result = await wake.client.post("/api/notices/pending", json={
-        "host": "codex", "event": "UserPromptSubmit", "session_id": THREAD, "cwd": str(wake.root),
-        "project_id": wake.project_id, "codex_wake_id": row["codex_wake_id"], "codex_wake_proof": proof,
-    })
-    assert result.is_success, result.text
+    return row, await _prompt(wake, row["codex_wake_id"], turn, prompt)
+
+
+@pytest.mark.parametrize("case", ["dequeued", "pasted", "edited", "unread", "another-turn", "still-queued"])
+async def test_only_an_already_dequeued_and_acknowledged_native_pointer_may_stop(wake, window, monkeypatch, case):
+    row, answer = await _next_prompt(wake, window, monkeypatch, case)
     if case == "dequeued":
-        assert result.json().get("codex_skip_wake_id") == row["codex_wake_id"]
+        assert answer.get("codex_skip_wake_id") == row["codex_wake_id"]
         assert not wake.rows()[0]["turn_at"]
     else:
-        assert not result.json().get("codex_skip_wake_id")
+        assert not answer.get("codex_skip_wake_id")
+
+
+# Reading the acknowledged pointers takes this much of the event loop's time, with no real
+# wait: past production's limit on the whole check (0.5 s), well within UNHURRIED_S.
+SLOW_CHECK_S = 1.0
+
+
+def _slow_check(monkeypatch) -> None:
+    read = WakePushStore.acknowledged_queues
+
+    async def slow(self, *args, **kwargs):
+        await jump_loop_clock(SLOW_CHECK_S)
+        return await read(self, *args, **kwargs)
+
+    monkeypatch.setattr(WakePushStore, "acknowledged_queues", slow)
+
+
+async def test_a_slow_check_still_stops_a_dequeued_pointer(wake, window, monkeypatch):
+    _slow_check(monkeypatch)
+    row, answer = await _next_prompt(wake, window, monkeypatch, "dequeued")
+    assert answer.get("codex_skip_wake_id") == row["codex_wake_id"]
+
+
+async def test_a_check_past_its_limit_lets_the_prompt_through(wake, window, monkeypatch, production_limits):
+    """Incomplete evidence leaves the prompt alone: the pointer reaches the recipient as a turn."""
+    _slow_check(monkeypatch)
+    _row, answer = await _next_prompt(wake, window, monkeypatch, "dequeued")
+    assert not answer.get("codex_skip_wake_id")
+    assert wake.rows()[0]["turn_at"]

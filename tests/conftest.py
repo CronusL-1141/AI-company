@@ -16,6 +16,7 @@ from testlib import (  # standard library only: no aiteam import yet
     HOST_LOCATION_ENV,
     inherited_settings,
     runner_variables,
+    unhurried,
 )
 
 
@@ -327,6 +328,21 @@ def _no_price_table_download(monkeypatch):
 
     monkeypatch.setattr(pricing_refresh, "_start_child", refuse)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _unhurried(request, monkeypatch):
+    """Every test runs without production's time limits (testlib.unhurried), unless it asks
+    for ``production_limits``: a busy machine runs them out and changes the answer."""
+    if "production_limits" not in request.fixturenames:
+        unhurried(monkeypatch)
+    yield
+
+
+@pytest.fixture()
+def production_limits() -> None:
+    """Run this test with production's time limits, in the test process and in the hooks it
+    starts: ask for it in a test of such a limit (see testlib.unhurried)."""
 
 
 @pytest.fixture()

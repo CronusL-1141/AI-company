@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from testlib import UNHURRIED_S
 
 from aiteam.api import app as app_module
 from aiteam.api import debug_log, deps
@@ -46,7 +47,6 @@ from aiteam.storage.repository import StorageRepository
 ROOT = Path(__file__).resolve().parents[3]
 SEND_EVENT = ROOT / "plugin" / "hooks" / "send_event.py"
 SESSION = "00000000-0000-4000-8000-00000000b001"
-CLIENT_TIMEOUT_IN_PROCESS = 10.0
 
 
 @pytest.fixture()
@@ -133,7 +133,7 @@ class _Api:
 
     def deliver(self, event: str, payload: dict, check: bool = True) -> subprocess.CompletedProcess:
         """send_event's main() run in this process: the production body building and POST
-        (hook_delivery), with only the client's timeout widened to CLIENT_TIMEOUT_IN_PROCESS.
+        (hook_delivery), with only the client's timeout lifted to UNHURRIED_S, as in every test.
         These cases test pairing and storage, not how long the client waits."""
         self._entry = self._entry or _send_event_module(self._monkeypatch)
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode("utf-8")), encoding="utf-8")
@@ -145,7 +145,7 @@ class _Api:
             delivery = self._entry._load_sibling("hook_delivery", "")
             post = delivery._post
             patch.setattr(delivery, "_post", lambda data, url, timeout: post(
-                data, url, max(timeout, CLIENT_TIMEOUT_IN_PROCESS)))
+                data, url, max(timeout, UNHURRIED_S)))
             for name, value in (("argv", [str(SEND_EVENT), event]), ("stdin", stdin),
                                 ("stdout", stdout), ("stderr", stderr)):
                 patch.setattr(sys, name, value)

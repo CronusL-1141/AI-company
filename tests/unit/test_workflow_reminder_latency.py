@@ -427,7 +427,8 @@ class TestS4Deadline:
     # One worktree is assessed with two blocking probes (task 8fd94cd7), which a
     # 1s-per-call git fits into the budget; 2s per call does not.
     @pytest.mark.parametrize(("n", "seconds"), [(1, 2), (3, 1)], ids=["one-worktree", "three-worktrees"])
-    def test_slow_git_blocks_inside_the_hook_limit_with_a_timeout_message(self, tmp_path, n, seconds):
+    def test_slow_git_blocks_inside_the_hook_limit_with_a_timeout_message(self, tmp_path, n, seconds,
+                                                                          production_limits):
         repo, wts = _repo_with_clean_worktrees(tmp_path, n)
         shim = _slow_git_shim(tmp_path, seconds)
         home = tmp_path / "home"
