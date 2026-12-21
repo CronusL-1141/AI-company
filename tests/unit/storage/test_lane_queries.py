@@ -71,9 +71,9 @@ def _aliases(statement: str) -> dict[str, str]:
 
 
 @pytest.fixture()
-async def captured(tmp_path):
+async def captured(tmp_path, migrated_db):
     path = tmp_path / "plans.db"
-    url = f"sqlite+aiosqlite:///{path}"
+    url = migrated_db(path)
     await StorageRepository(db_url=url).init_db()
     statements: list[tuple[str, tuple]] = []
 

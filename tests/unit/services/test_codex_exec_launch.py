@@ -42,13 +42,13 @@ START = datetime(2026, 10, 13, tzinfo=UTC)
 
 
 @pytest.fixture
-async def context(tmp_path, monkeypatch):
+async def context(tmp_path, monkeypatch, migrated_db):
     home = tmp_path / ".codex"
     home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
     monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'os.sqlite'}"
+    db_url = migrated_db(tmp_path / 'os.sqlite')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     yield db_url, home, repo

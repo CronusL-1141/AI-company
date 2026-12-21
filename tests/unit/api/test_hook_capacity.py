@@ -26,14 +26,14 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def hook_app(tmp_path, monkeypatch):
+async def hook_app(tmp_path, monkeypatch, migrated_db):
     # Keep the production HTTP stack; omit unrelated MCP and shared file logging.
     # ASGITransport doesn't start lifespan: initialize only the isolated services.
     monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
     app = app_module.create_app()
     database = tmp_path / "capacity.sqlite"
-    database_url = f"sqlite+aiosqlite:///{database}"
+    database_url = migrated_db(database)
     repo = StorageRepository(db_url=database_url)
     await repo.init_db()
     bus = EventBus(repo=repo)

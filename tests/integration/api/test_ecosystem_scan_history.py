@@ -25,8 +25,8 @@ TEST_PROJECT_ID = "proj-scan-hist-test-001"
 
 
 @pytest_asyncio.fixture
-async def repo():
-    r = StorageRepository(db_url="sqlite+aiosqlite://", project_scope=TEST_PROJECT_ID)
+async def repo(migrated_db_url):
+    r = StorageRepository(db_url=migrated_db_url, project_scope=TEST_PROJECT_ID)
     await r.init_db()
     yield r
     await close_db()

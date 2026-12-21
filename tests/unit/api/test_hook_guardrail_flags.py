@@ -97,14 +97,14 @@ def _payload(shape) -> tuple[str, dict]:
 
 
 @pytest_asyncio.fixture
-async def hook_app(tmp_path, monkeypatch):
+async def hook_app(tmp_path, monkeypatch, migrated_db):
     # 生产 HTTP 栈照原样，只摘掉 MCP 挂载和共享的文件日志；ASGITransport 不跑 lifespan，
     # 依赖成套换成隔离库上的实例（RequestLedger 直接取 deps 单例，同步替换）。
     monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
     app = app_module.create_app()
     database = tmp_path / "guardrail-flags.sqlite"
-    database_url = f"sqlite+aiosqlite:///{database}"
+    database_url = migrated_db(database)
     repo = StorageRepository(db_url=database_url)
     await repo.init_db()
     bus = EventBus(repo=repo)

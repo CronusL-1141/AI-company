@@ -20,8 +20,8 @@ from aiteam.types import AGENT_STEP_TARGET_CHARS, AgentDispatch, DispatchKind, H
 
 
 @pytest.fixture
-async def client(tmp_path, monkeypatch) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository]]:
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'dashboard.db'}"
+async def client(tmp_path, monkeypatch, migrated_db) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository]]:
+    db_url = migrated_db(tmp_path / 'dashboard.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     # get_scoped_repository calls get_repository directly.

@@ -108,7 +108,7 @@ def run_db(awaitable):
 
 
 @pytest.fixture
-def make_launch(tmp_path, monkeypatch):
+def make_launch(tmp_path, monkeypatch, migrated_db):
     home, data, temp, bin_dir = (tmp_path / part for part in ("home", "data", "temp", "bin"))
     project = tmp_path / "project"
     work = project / "工作 '目录"
@@ -128,7 +128,7 @@ def make_launch(tmp_path, monkeypatch):
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{db_path}")
+    repo = StorageRepository(db_url=migrated_db(db_path))
     store = SessionLaunchStore(repo.db_url)
 
     def make(*, host="codex", manual=False, install_cli=True, dispatched=True):

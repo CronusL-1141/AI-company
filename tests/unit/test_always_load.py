@@ -169,8 +169,8 @@ def test_incumbent_full_slots_weak_challenger_stays_out():
 
 
 @pytest_asyncio.fixture()
-async def repo() -> StorageRepository:
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url) -> StorageRepository:
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r  # type: ignore[misc]
     await close_db()
@@ -246,9 +246,9 @@ async def test_sql_seven_day_window_and_prefix_filter(repo: StorageRepository):
 
 
 @pytest.fixture()
-def app_ctx():
-    """内存 SQLite 的 TestClient + repo。"""
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def app_ctx(migrated_db_url):
+    """本用例已迁移库副本上的 TestClient + repo。"""
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     manager = TeamManager(repository=repo, memory=memory)

@@ -33,8 +33,8 @@ def run(coro):
 
 
 @pytest.fixture()
-def world(tmp_path, monkeypatch):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'prefix.sqlite'}"
+def world(tmp_path, monkeypatch, migrated_db):
+    url = migrated_db(tmp_path / 'prefix.sqlite')
     repo = StorageRepository(db_url=url)
     run(repo.init_db())
     project = run(repo.create_project("当前项目", root_path=str(tmp_path / "project")))

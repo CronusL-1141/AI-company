@@ -31,9 +31,9 @@ def _stored(database: Path) -> list[tuple]:
 
 
 @pytest_asyncio.fixture()
-async def eco_scope(tmp_path, monkeypatch):
+async def eco_scope(tmp_path, monkeypatch, migrated_db):
     database = tmp_path / "profile-scope.sqlite"
-    database_url = f"sqlite+aiosqlite:///{database}"
+    database_url = migrated_db(database)
     repo = StorageRepository(db_url=database_url)
     await repo.init_db()
     monkeypatch.setattr(deps, "_repository", repo)

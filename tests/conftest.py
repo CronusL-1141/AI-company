@@ -177,8 +177,10 @@ def _guard_real_data_dir(event: str, args: tuple) -> None:
 
 sys.addaudithook(_guard_real_data_dir)
 
+import child_processes  # noqa: E402
 import hard_timeout  # noqa: E402
 import id_length_guard  # noqa: E402
+import migrated_database  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 
@@ -255,6 +257,9 @@ def pytest_terminal_summary(terminalreporter):
 def pytest_addoption(parser, pluginmanager):
     # Registered here rather than in pytest_configure, so its ini option exists for -o to set.
     pluginmanager.register(hard_timeout, "hard-timeout")
+    # And this one marks the run before xdist starts a worker (tests/child_processes.py).
+    pluginmanager.register(child_processes, "child-processes")
+    pluginmanager.register(migrated_database, "migrated-database")
 
 
 def pytest_configure(config):
@@ -362,12 +367,9 @@ def tmp_project_dir(tmp_path: Path) -> Path:
 
 
 @pytest_asyncio.fixture()
-async def db_repository() -> StorageRepository:
-    """创建内存 SQLite 的 StorageRepository 实例.
-
-    使用 sqlite+aiosqlite:// 内存数据库，测试结束后自动清理。
-    """
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+async def db_repository(migrated_db_url) -> StorageRepository:
+    """A StorageRepository on this test's own migrated database (tests/migrated_database.py)."""
+    repo = StorageRepository(db_url=migrated_db_url)
     await repo.init_db()
     yield repo  # type: ignore[misc]
     await close_db()

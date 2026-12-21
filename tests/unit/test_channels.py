@@ -21,9 +21,9 @@ from aiteam.types import ChannelSessionIdentity, HarnessId
 
 
 @pytest.fixture()
-def app_client():
-    """Create test client with in-memory SQLite."""
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def app_client(migrated_db_url):
+    """Create a test client on this test's copy of the migrated database."""
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     manager = TeamManager(repository=repo, memory=memory)

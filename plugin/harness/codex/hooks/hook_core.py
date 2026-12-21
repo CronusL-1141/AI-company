@@ -686,7 +686,19 @@ def _process_alive(pid: int) -> bool:
 # (I30b). "localhost" lets the resolver choose, and Windows answers ::1 first: every
 # call waited about 2s for that refusal (docs/atomic-install-design.md §8 item 32).
 API_HOST = "127.0.0.1"
-DEFAULT_API_PORT = 8000
+# The port a client tries when nothing names one (no AITEAM_API_URL, no port file) and the
+# service starts on first. DEFAULT_PORT_ENV moves it for one process tree: a test run gives
+# every process it starts a port nothing listens on, so none of them reaches the developer's
+# live service here (tests/child_processes.py). Anything but a port number is ignored.
+DEFAULT_PORT_ENV = "AITEAM_DEFAULT_API_PORT"
+
+
+def _default_port() -> int:
+    value = os.environ.get(DEFAULT_PORT_ENV, "").strip()
+    return int(value) if value.isdecimal() and 0 < int(value) < 65536 else 8000
+
+
+DEFAULT_API_PORT = _default_port()
 
 # The interface contract this code speaks (docs/shared-local-service-design.md 4.6): one
 # integer, raised when a REST route, a hook report or an MCP tool's REST call changes in

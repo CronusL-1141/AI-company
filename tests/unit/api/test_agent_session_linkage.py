@@ -36,8 +36,8 @@ OTHER_SESSION = "abff40af-58a1-4a7e-84ee-a68f07f72ed3"
 
 
 @pytest_asyncio.fixture()
-async def repo():
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url):
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r
     await close_db()

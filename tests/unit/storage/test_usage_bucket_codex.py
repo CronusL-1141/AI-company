@@ -79,9 +79,9 @@ class Ledger:
 
 
 @pytest_asyncio.fixture
-async def ledger(tmp_path):
+async def ledger(tmp_path, migrated_db):
     database = tmp_path / "codex-buckets.sqlite"
-    url = f"sqlite+aiosqlite:///{database}"
+    url = migrated_db(database)
     home = tmp_path / "codex"
     home.mkdir()
     built = Ledger(url, database, home)

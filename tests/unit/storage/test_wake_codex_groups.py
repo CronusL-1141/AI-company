@@ -17,8 +17,8 @@ SOURCES = frozenset({"channel", "other-local"})
 
 
 @pytest.fixture
-async def ledger(tmp_path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'wake.sqlite'}"
+async def ledger(tmp_path, migrated_db):
+    url = migrated_db(tmp_path / 'wake.sqlite')
     await init_db(url)
     yield url, WakePushStore(url)
     await get_engine(url).dispose()

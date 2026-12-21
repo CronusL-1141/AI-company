@@ -38,7 +38,7 @@ CAPTURE_FAILED_EVENT = "leader.usage_capture_failed"
 
 
 @pytest_asyncio.fixture()
-async def db_repository(tmp_path: Path):
+async def db_repository(tmp_path: Path, migrated_db):
     """文件库，覆盖 conftest 的内存库。
 
     用量采集挪到后台之后，上一个事件的写库会与下一个事件的处理并发 —— 这正是生产
@@ -46,7 +46,7 @@ async def db_repository(tmp_path: Path):
     会报 "cannot commit transaction - SQL statements in progress"，那是替身的局限，
     不是被测代码的错。
     """
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'leader-usage.sqlite'}")
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'leader-usage.sqlite'))
     await repo.init_db()
     yield repo
     await close_db()

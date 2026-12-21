@@ -30,8 +30,8 @@ def test_new_harness_requires_review_of_cc_specific_liveness():
 
 
 @pytest_asyncio.fixture
-async def state(tmp_path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'liveness.db'}"
+async def state(tmp_path, migrated_db):
+    url = migrated_db(tmp_path / 'liveness.db')
     repo, peer = StorageRepository(db_url=url), StorageRepository(db_url=url)
     await repo.init_db()
     team = await repo.create_team(name="native-test", mode="coordinate")

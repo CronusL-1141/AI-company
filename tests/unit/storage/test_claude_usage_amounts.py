@@ -28,8 +28,8 @@ CLAUDE = HarnessId.CLAUDE_CODE
 
 
 @pytest.fixture
-async def database(tmp_path: Path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'ledger.sqlite'}"
+async def database(tmp_path: Path, migrated_db):
+    url = migrated_db(tmp_path / 'ledger.sqlite')
     await init_db(url)
     try:
         yield url

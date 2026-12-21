@@ -160,7 +160,7 @@ class Stack:
 
 
 @pytest_asyncio.fixture
-async def stack(tmp_path, monkeypatch):
+async def stack(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
     monkeypatch.setattr(event_bus_module, "ws_manager", ConnectionManager())
@@ -168,7 +168,7 @@ async def stack(tmp_path, monkeypatch):
     monkeypatch.setattr(middleware, "_slow_hook_log", middleware._SlowHookLog())
     monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
     database = tmp_path / "buckets.sqlite"
-    url = f"sqlite+aiosqlite:///{database}"
+    url = migrated_db(database)
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     app = app_module.create_app()

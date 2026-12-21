@@ -46,9 +46,9 @@ def _run(coro):
 
 
 @pytest.fixture()
-def env():
+def env(migrated_db_url):
     # One repository behind every singleton, so hook writes and route reads meet.
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+    repo = StorageRepository(db_url=migrated_db_url)
     _run(repo.init_db())
     memory = MemoryStore(repository=repo)
     bus = EventBus(repo=repo)

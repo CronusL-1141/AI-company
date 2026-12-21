@@ -41,7 +41,7 @@ def _assert_tokens_never_travel_alone(node, path="$"):
 
 
 async def _seed_agent(agent_id: str, name: str, *, session_id: str | None = SESSION) -> None:
-    async with get_session("sqlite+aiosqlite://") as session:
+    async with get_session(deps.get_repository().db_url) as session:
         session.add(
             AgentModel(
                 id=agent_id,

@@ -189,6 +189,8 @@ hook 主链的归属（`CHAIN_OWNERS`）和 MCP 的提供方仍按配置目录�
 
 显式设置了 `AITEAM_API_URL` 的，仍然只连接、不启停（现状）。
 
+既没有 `AITEAM_API_URL` 也没有端口文件时，客户端先试、服务首次启动也先用的端口是 8000；`AITEAM_DEFAULT_API_PORT` 只为一棵进程树改这个默认值，不改别的判断。测试运行给它起的每个进程都设成一个没人监听的端口，这样任何一个子进程都碰不到开发机上正在用的服务（`tests/child_processes.py`）。
+
 **连接时的判断表**（MCP、CLI、helper、桌面共用）：
 
 | 看到的情况 | 做什么 |

@@ -13,8 +13,8 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest.fixture
-async def analytics_client(tmp_path, monkeypatch):
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'analytics.db'}"
+async def analytics_client(tmp_path, monkeypatch, migrated_db):
+    db_url = migrated_db(tmp_path / 'analytics.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     monkeypatch.setattr(deps, "_repository", repo)

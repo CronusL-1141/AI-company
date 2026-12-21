@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from child_processes import child_environment
 
 from aiteam import paths
 from aiteam.api.session_launch import windows
@@ -418,11 +419,13 @@ async def test_orca_opens_in_longest_registered_project_via_the_shell_function(
         assert environment["HOME"] == str(tmp_path)
         assert environment["LC_ALL"] == "C"
         assert str(tmp_path) not in environment["PATH"].split(":")
-    # macOS CPython creates an encoding variable during interpreter startup.
-    interpreter_variables = {"__CF_USER_TEXT_ENCODING"} if os.uname().sysname == "Darwin" else set()
+    # macOS CPython creates an encoding variable during interpreter startup, and the test run
+    # marks every process a test starts (tests/child_processes.py).
+    added_variables = {"__CF_USER_TEXT_ENCODING"} if os.uname().sysname == "Darwin" else set()
+    added_variables |= set(child_environment({}))
     for _, environment in calls:
         locale_variables = {name for name in environment if name.startswith("LC_")}
-        assert set(environment) <= allowed | locale_variables | interpreter_variables
+        assert set(environment) <= allowed | locale_variables | added_variables
         assert environment["HOME"] == str(tmp_path)
         assert environment["LC_ALL"] == "C"
     assert folder.is_dir()

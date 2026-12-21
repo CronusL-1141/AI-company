@@ -23,12 +23,12 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def stack(tmp_path, monkeypatch):
+async def stack(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
     monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
     database = tmp_path / "stop.sqlite"
-    url = f"sqlite+aiosqlite:///{database}"
+    url = migrated_db(database)
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     await repo.create_project(name="Stop capture", root_path=str(tmp_path))

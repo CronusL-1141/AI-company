@@ -33,8 +33,8 @@ WENGE_ROOT = "/Volumes/external/Wenge"
 
 
 @pytest_asyncio.fixture()
-async def repo():
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url):
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r
     await close_db()

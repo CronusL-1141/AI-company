@@ -30,8 +30,8 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture()
-async def repo() -> StorageRepository:
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url) -> StorageRepository:
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r  # type: ignore[misc]
     await close_db()
@@ -147,8 +147,8 @@ async def test_invisible_characters_skip_the_memo(repo):
 
 
 @pytest.fixture()
-def client_and_repo():
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def client_and_repo(migrated_db_url):
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     from aiteam.api.app import create_app
     from aiteam.api.event_bus import EventBus

@@ -37,8 +37,8 @@ T0 = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
 
 
 @pytest.fixture()
-async def node(tmp_path: Path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'node.db'}"
+async def node(tmp_path: Path, migrated_db):
+    url = migrated_db(tmp_path / 'node.db')
     repository = StorageRepository(db_url=url)
     await repository.init_db()
     yield url, tmp_path / "node.db"

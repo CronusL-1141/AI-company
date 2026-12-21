@@ -34,8 +34,8 @@ CANDIDATES = "/api/ecosystem/lifecycle/candidates?tags=memory_system&tags=mcp&mi
 
 
 @pytest.fixture
-async def service() -> AsyncIterator[AsyncClient]:
-    repo = StorageRepository(db_url="sqlite+aiosqlite://", project_scope=PROJECT)
+async def service(migrated_db_url) -> AsyncIterator[AsyncClient]:
+    repo = StorageRepository(db_url=migrated_db_url, project_scope=PROJECT)
     await repo.init_db()
     await _seed(repo)
     app = create_app()

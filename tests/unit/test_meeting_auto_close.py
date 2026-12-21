@@ -32,10 +32,10 @@ from aiteam.types import MeetingStatus
 
 
 @pytest_asyncio.fixture()
-async def repo():
+async def repo(migrated_db_url):
     from aiteam.storage.connection import close_db
 
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r
     await close_db()

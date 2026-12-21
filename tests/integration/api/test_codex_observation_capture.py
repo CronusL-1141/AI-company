@@ -37,14 +37,14 @@ OTHER = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 
 
 @pytest.fixture
-async def capture_api(tmp_path, monkeypatch):
+async def capture_api(tmp_path, monkeypatch, migrated_db):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("AITEAM_HOOK_RAW_DUMP", raising=False)
     monkeypatch.setattr(bus_module, "ws_manager", ConnectionManager())
     monkeypatch.setattr(bus_module.cfg, "SLACK_WEBHOOK_URL", "")
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'os.db'}"
+    db_url = migrated_db(tmp_path / 'os.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     bus = EventBus(repo)

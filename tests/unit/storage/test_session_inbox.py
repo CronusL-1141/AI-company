@@ -33,9 +33,9 @@ DROPPED_TASK = "9876abcd-0000-4000-8000-000000000001"
 
 
 @pytest.fixture
-async def inbox(tmp_path):
+async def inbox(tmp_path, migrated_db):
     database = tmp_path / "inbox.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{database}")
+    repo = StorageRepository(db_url=migrated_db(database))
     await repo.init_db()
     try:
         yield repo, database

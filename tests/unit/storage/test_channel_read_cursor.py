@@ -35,10 +35,10 @@ CHAN = "team:aiteam-os-bridge"
 
 
 @pytest.fixture
-async def file_repo(tmp_path):
+async def file_repo(tmp_path, migrated_db):
     """建在临时文件上的库：建表路径真跑一遍。"""
     db_file = tmp_path / "aiteam.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{db_file}")
+    repo = StorageRepository(db_url=migrated_db(db_file))
     await repo.init_db()
     yield repo, db_file
     await close_db()

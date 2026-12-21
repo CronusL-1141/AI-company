@@ -11,7 +11,6 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
-from aiteam.database_path import sqlite_url
 from aiteam.storage.connection import get_session, init_db
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import (
@@ -30,8 +29,8 @@ BUCKET = int(MOMENT.timestamp())
 
 
 @pytest_asyncio.fixture
-async def ledgers(tmp_path, monkeypatch):
-    urls = [sqlite_url(tmp_path / (key + ".sqlite")) for key in ("source", "dest")]
+async def ledgers(tmp_path, monkeypatch, migrated_db):
+    urls = [migrated_db(tmp_path / (key + ".sqlite")) for key in ("source", "dest")]
     monkeypatch.setattr(node, "hardware_uuid", lambda: "machine-A")
     for url in urls:
         await init_db(url)

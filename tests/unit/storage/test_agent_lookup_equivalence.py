@@ -25,9 +25,9 @@ STATUSES = ("busy", "waiting", "offline")
 
 
 @pytest_asyncio.fixture
-async def seeded(tmp_path):
+async def seeded(tmp_path, migrated_db):
     database = tmp_path / "lookup.sqlite"
-    url = f"sqlite+aiosqlite:///{database}"
+    url = migrated_db(database)
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     rng = random.Random(20260925)

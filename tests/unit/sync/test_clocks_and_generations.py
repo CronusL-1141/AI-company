@@ -25,9 +25,9 @@ from aiteam.sync import changelog, hlc
 
 
 @pytest.fixture()
-async def node(tmp_path: Path):
+async def node(tmp_path: Path, migrated_db):
     path = tmp_path / "node.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{path}")
+    repo = StorageRepository(db_url=migrated_db(path))
     await repo.init_db()
     yield repo, path
     await close_db()

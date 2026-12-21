@@ -62,8 +62,8 @@ def _record(pid: int, session_id: str) -> dict:
 
 
 @pytest.fixture()
-def client():
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def client(migrated_db_url):
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     deps._repository = repo

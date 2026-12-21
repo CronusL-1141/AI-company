@@ -74,7 +74,7 @@ class Api(FakeGh, DatabaseReads):
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch, fake_gh):
+def api(tmp_path, monkeypatch, fake_gh, migrated_db):
     monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
     monkeypatch.setattr(event_bus_module, "ws_manager", ConnectionManager())
@@ -85,7 +85,7 @@ def api(tmp_path, monkeypatch, fake_gh):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-mcp")
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    url = f"sqlite+aiosqlite:///{data_dir / 'aiteam.db'}"
+    url = migrated_db(data_dir / 'aiteam.db')
     app = app_module.create_app()
     world = Api(fake_gh.binary, fake_gh.state_path, fake_gh.log_path, database=data_dir / "aiteam.db")
     clock = world.clock

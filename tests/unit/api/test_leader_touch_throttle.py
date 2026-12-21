@@ -14,8 +14,8 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def translator():
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+async def translator(migrated_db_url):
+    repo = StorageRepository(db_url=migrated_db_url)
     await repo.init_db()
     yield HookTranslator(repo=repo, event_bus=EventBus(repo=repo))
     await close_db()

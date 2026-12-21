@@ -15,9 +15,9 @@ from aiteam.types import (
 
 
 @pytest_asyncio.fixture()
-async def repo() -> StorageRepository:
-    """内存 SQLite 仓库用于测试。"""
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url) -> StorageRepository:
+    """本用例自己的已迁移库副本上的仓库。"""
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r  # type: ignore[misc]
     await close_db()

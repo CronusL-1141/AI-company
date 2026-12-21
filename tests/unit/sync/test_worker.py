@@ -52,11 +52,11 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 @pytest.fixture()
-def edge(tmp_path: Path):
+def edge(tmp_path: Path, migrated_db):
     path = tmp_path / "edge.db"
 
     async def build() -> None:
-        await StorageRepository(db_url=f"sqlite+aiosqlite:///{path}").init_db()
+        await StorageRepository(db_url=migrated_db(path)).init_db()
         await close_db()
 
     asyncio.run(build())

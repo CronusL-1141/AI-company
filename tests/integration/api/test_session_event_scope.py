@@ -16,8 +16,8 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def session_api(tmp_path):
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'events.db'}")
+async def session_api(tmp_path, migrated_db):
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'events.db'))
     await repo.init_db()
     translator = HookTranslator(repo, EventBus(repo))
     app = FastAPI()

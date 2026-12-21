@@ -31,10 +31,10 @@ FAMILY = chr(0x1F468) + chr(0x200D) + chr(0x1F469)
 
 
 @pytest.fixture()
-def eco(tmp_path, monkeypatch):
+def eco(tmp_path, monkeypatch, migrated_db):
     loop = asyncio.get_event_loop()
     database = tmp_path / "eco-fields.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{database}")
+    repo = StorageRepository(db_url=migrated_db(database))
     loop.run_until_complete(repo.init_db())
     deps._repository = repo
 

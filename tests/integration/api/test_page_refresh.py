@@ -130,10 +130,10 @@ class _Service:
 
 
 @pytest.fixture
-async def service(tmp_path, monkeypatch) -> AsyncIterator[_Service]:
+async def service(tmp_path, monkeypatch, migrated_db) -> AsyncIterator[_Service]:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     db_path = tmp_path / "pages.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{db_path}")
+    repo = StorageRepository(db_url=migrated_db(db_path))
     await repo.init_db()
     bus = EventBus(repo=repo)
     for name, value in (("_repository", repo), ("_event_bus", bus),

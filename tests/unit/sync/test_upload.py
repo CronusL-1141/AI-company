@@ -22,9 +22,9 @@ EDGE = "air-ed9e"
 
 
 @pytest.fixture()
-async def edge(tmp_path: Path):
+async def edge(tmp_path: Path, migrated_db):
     path = tmp_path / "edge.db"
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{path}")
+    repository = StorageRepository(db_url=migrated_db(path))
     await repository.init_db()
     _sql(path, f"UPDATE sync_state SET capture = 3, node_id = '{EDGE}'")
     engine = create_engine(f"sqlite:///{path}")

@@ -66,11 +66,11 @@ class _Service:
 
 
 @pytest.fixture
-async def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Service]:
+async def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migrated_db) -> AsyncIterator[_Service]:
     # The session registry, transcripts and Codex records this machine has stay out.
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'overview.db'}")
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'overview.db'))
     await repo.init_db()
     bus = EventBus(repo=repo)
     for name, value in (("_repository", repo), ("_event_bus", bus),

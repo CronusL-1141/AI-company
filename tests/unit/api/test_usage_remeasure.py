@@ -46,8 +46,8 @@ def projects(tmp_path, monkeypatch):
 
 
 @pytest_asyncio.fixture()
-async def repo(tmp_path):
-    r = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'remeasure.sqlite'}")
+async def repo(tmp_path, migrated_db):
+    r = StorageRepository(db_url=migrated_db(tmp_path / 'remeasure.sqlite'))
     await r.init_db()
     yield r
     await close_db()

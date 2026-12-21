@@ -39,8 +39,8 @@ SAMPLES = {
 
 
 @pytest.fixture
-async def client(tmp_path: Path) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository]]:
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'tier.db'}"
+async def client(tmp_path: Path, migrated_db) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository]]:
+    db_url = migrated_db(tmp_path / 'tier.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     manager = TeamManager(repository=repo, memory=MemoryStore(repository=repo))
