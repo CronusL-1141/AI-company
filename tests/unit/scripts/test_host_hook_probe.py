@@ -352,6 +352,17 @@ def test_check_cc_reads_payloads_responses_and_the_transcript(kit, recorder, tmp
     assert payload_check.verdict == "不通过" and "tool_input" in " ".join(payload_check.evidence)
 
 
+def test_each_stop_of_a_session_pairs_with_its_own_turn(kit):
+    # Stop has no tool_use_id, agent_id, prompt or turn_id; prompt_id is what tells the turns apart.
+    stops = [
+        ("Stop", {"session_id": "s-1", "prompt_id": f"p-{n}", "last_assistant_message": f"turn {n}"})
+        for n in (1, 2)
+    ]
+    finding = kit["probe_check"].compare_payloads("CC-1", stops, list(stops))
+    assert finding.verdict == "通过", finding.evidence
+    assert "'Stop': 2" in finding.evidence[0]
+
+
 def test_check_codex_names_the_fields_a_template_cannot_carry(kit, recorder, tmp_path):
     root = tmp_path / "root"
     kit["probe_scaffold"].install_bin(root)

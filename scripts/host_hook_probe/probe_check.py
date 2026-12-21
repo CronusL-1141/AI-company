@@ -82,8 +82,10 @@ def _event(payload: Any) -> str:
 
 
 def _identity(event: str, payload: dict[str, Any]) -> tuple[str, ...]:
+    # Stop carries none of the first four, so without prompt_id every Stop of a session pairs with the last one.
     return (event, payload.get("session_id", ""), str(payload.get("tool_use_id") or payload.get("agent_id")
-                                                       or payload.get("prompt") or payload.get("turn_id") or ""))
+                                                       or payload.get("prompt") or payload.get("prompt_id")
+                                                       or payload.get("turn_id") or ""))
 
 
 def _tags_in(texts: list[str], tag: str) -> list[str]:
