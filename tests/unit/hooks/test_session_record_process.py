@@ -122,7 +122,7 @@ EXPECTED = {
 @pytest.mark.parametrize(("path", "item"), [
     pytest.param(path, item, id=f"{path}-{item}", marks=[REFUSAL_IS_SLOW] if item == "refused" else [])
     for path, item in EXPECTED])
-def test_each_path_meets_each_request_failing_once(home, path, item):
+def test_each_path_meets_each_request_failing_once(home, path, item, production_limits):
     host = path.split("-")[0]
     session = f"{path}-{item}"
     with FakeApi() as api:

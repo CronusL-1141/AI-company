@@ -32,8 +32,9 @@ def home(tmp_path):
 
 
 @pytest.fixture()
-def slow_api(home, tmp_path):
-    """A genuine API command/PID/TCP listener; a file turns HTTP delays on/off."""
+def slow_api(home, tmp_path, production_limits):
+    """A genuine API command/PID/TCP listener; a file turns HTTP delays on/off. It is slow
+    against the hooks' production limits, which every test using it therefore keeps."""
     if os.name != "posix":
         pytest.skip("the stdlib process inspection is POSIX-only")
     import shutil

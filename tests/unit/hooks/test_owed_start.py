@@ -293,7 +293,7 @@ def test_a_failing_ledger_says_e34_at_the_second_failure(home):
         assert record["misses"]["ledger"] == 0
 
 
-def test_a_slow_drip_api_ends_the_prompt_by_its_deadline(home):
+def test_a_slow_drip_api_ends_the_prompt_by_its_deadline(home, production_limits):
     """Every request of the prompt ends by 3.5s, a slow drip included; the hook is done well within 5s."""
     assert _start(home, hook_env(home))["systemMessage"] == STARTING_ZH
     with FakeApi() as api:

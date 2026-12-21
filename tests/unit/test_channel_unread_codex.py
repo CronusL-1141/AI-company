@@ -713,7 +713,7 @@ def test_the_first_reachable_prompt_brings_the_owed_start(tmp_path):
 E34_EN = "[AI Team OS] OS notices cannot be fetched right now; they will be added with a later message"
 
 
-def test_a_slow_start_fetch_says_e34_at_the_second_prompt_and_stays_owed(tmp_path):
+def test_a_slow_start_fetch_says_e34_at_the_second_prompt_and_stays_owed(tmp_path, production_limits):
     """The start's fetch runs the start detectors and can stay slower than the prompt budget.
 
     Each prompt tries again (the owed start is never dropped); the first miss is silent,

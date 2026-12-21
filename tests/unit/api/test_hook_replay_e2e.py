@@ -18,6 +18,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from testlib import production_socket_timeouts
 
 from aiteam.api import middleware as middleware_module
 from aiteam.api.hook_translator import HookTranslator
@@ -92,7 +93,8 @@ def test_timed_out_event_that_landed_is_answered_as_duplicate_on_replay(api):  #
         locker = sqlite3.connect(api.database, isolation_level=None, timeout=5)
         locker.execute("BEGIN IMMEDIATE")
         try:
-            proc = _hook(api, "PreToolUse", _tool(api, f"toolu_{m}", f"echo {m}"))
+            with production_socket_timeouts():
+                proc = _hook(api, "PreToolUse", _tool(api, f"toolu_{m}", f"echo {m}"))
             time.sleep(1.0)
         finally:
             locker.execute("COMMIT")

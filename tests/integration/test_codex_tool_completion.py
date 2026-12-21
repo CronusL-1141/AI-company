@@ -183,7 +183,7 @@ async def test_real_sender_recovers_failed_completion_on_later_hook(repo, tmp_pa
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="installed Codex adapter requires POSIX")
-async def test_trickling_replay_receipt_keeps_pending_attempt_for_later_hook(repo, tmp_path):
+async def test_trickling_replay_receipt_keeps_pending_attempt_for_later_hook(repo, tmp_path, production_limits):
     sender = tmp_path / "sender"
     outbox_path = sender / "completion-outbox.sqlite3"
     async with api(repo) as (url, control):
@@ -221,7 +221,7 @@ async def test_missing_call_id_keeps_codex_unknown_and_cc_legacy_unchanged(repo,
     assert activity.status == expected
 
 
-async def test_real_sender_lost_ack_replays_exact_tool_use_id_without_duplicate(repo, tmp_path):
+async def test_real_sender_lost_ack_replays_exact_tool_use_id_without_duplicate(repo, tmp_path, production_limits):
     async with api(repo) as (url, control):
         control["first_ack_delay"] = 1.7
         for event in ("PreToolUse", "PostToolUse"):

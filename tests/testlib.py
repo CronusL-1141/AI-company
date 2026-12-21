@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
+import importlib
 import importlib.util
 import io
 import json
@@ -245,18 +248,56 @@ def channel_framing(text: str) -> list[str]:
     return [phrase for phrase in CHANNEL_FRAMING if phrase in text]
 
 
+# ============================================================
+# Production's time limits - every test runs unhurried.
+# ============================================================
+
 # Production races some steps against a wall clock, and one that runs out answers
 # differently: a notice detector against its own ``timeout_s`` and its hook event's deadline
 # ("no data": nothing given or cleared), a channel send's reply against the wake decisions
-# ("pending"), a Codex tool hint against its lookup (no hint), a hook against its POST timeout
-# (timeout_after_send). A busy machine runs them out, so a case that only uses such a step
-# would answer differently under load. Its test world lifts them to UNHURRIED_S; the limits
-# themselves are covered by cases that run past them on purpose.
+# ("pending"), a Codex tool hint against its lookup (no hint), the check of an acknowledged
+# Codex input against its limit (the prompt goes through), a hook against its POST timeout
+# (timeout_after_send) or its own budgets (a completion stays queued). A busy machine runs
+# them out, so a test that only uses such a step would answer differently under load.
+#
+# So no test runs them by default: tests/conftest.py applies ``unhurried`` to every test, a
+# new one included. In the test process the limits listed below are at least UNHURRIED_S;
+# a hook script a test starts runs on a clock HOOK_SLOWDOWN times slower
+# (tests/unhurried_hook.py). A test of a limit itself asks for the ``production_limits``
+# fixture, or sets that one limit back to production's value, or moves the event loop's
+# clock past it (``jump_loop_clock``); a test of a hook's wait for the API starts that hook
+# inside ``production_socket_timeouts()``.
 UNHURRIED_S = 10.0
 
+#: How many times slower a hook started by a test keeps time: the shortest budget a hook
+#: gives its own work (0.1 s, a Codex outbox transaction) lasts UNHURRIED_S.
+HOOK_SLOWDOWN = 100
 
-def unhurried_detectors(monkeypatch) -> None:
-    """Lift every registered detector's timeout and every event deadline to ``UNHURRIED_S``."""
+#: The named limits in the test process: (module, attribute), each lifted to UNHURRIED_S.
+NAMED_LIMITS = (
+    ("aiteam.api.routes.channels", "_WAKE_RECEIPT_SECONDS"),  # a send's reply waits for wake decisions
+    ("aiteam.api.wake_push.receipts", "_TURN_LOOKUP_SECONDS"),
+    ("aiteam.api.wake_push.observer", "_HINT_BUDGET_S"),  # a Codex tool hint: claim, age
+    ("aiteam.api.wake_push.observer", "_HINT_MAX_AGE_S"),
+    ("aiteam.storage.wake_push", "_HINT_QUERY_TIMEOUT_S"),  # and its lookup in the store
+    ("aiteam.storage.wake_push", "_HINT_LOCK_WAIT_S"),
+    ("aiteam.api.wake_push.observer", "_ACKNOWLEDGED_CHECK_S"),  # the check of an acknowledged Codex input
+)
+
+_HOOK_RUNNER = Path(__file__).with_name("unhurried_hook.py")
+
+
+def unhurried(monkeypatch) -> None:
+    """Lift production's time limits for this test: in the test process (NAMED_LIMITS,
+    every notice detector's) and in every hook script it starts."""
+    for module, name in NAMED_LIMITS:
+        monkeypatch.setattr(importlib.import_module(module), name, UNHURRIED_S)
+    _lift_notice_limits(monkeypatch)
+    monkeypatch.setattr(subprocess, "Popen", _UnhurriedPopen)
+
+
+def _lift_notice_limits(monkeypatch) -> None:
+    """Every registered detector's timeout and every hook event's notice deadline."""
     from aiteam.services.notices import detectors, ledger
 
     for detector in detectors.REGISTRY:
@@ -265,16 +306,43 @@ def unhurried_detectors(monkeypatch) -> None:
         monkeypatch.setitem(ledger.DEADLINE_S, event, UNHURRIED_S)
 
 
-def unhurried_wake_push(monkeypatch) -> None:
-    """Lift the send reply's wait for wake decisions, its turn lookup and the tool hint's limits to ``UNHURRIED_S``."""
-    from aiteam.api.routes import channels
-    from aiteam.api.wake_push import observer, receipts
-    from aiteam.storage import wake_push
+#: How many times longer than production a hook started now waits for the API.
+_socket_slowdown = contextvars.ContextVar("socket_slowdown", default=HOOK_SLOWDOWN)
 
-    for module, name in ((channels, "_WAKE_RECEIPT_SECONDS"), (receipts, "_TURN_LOOKUP_SECONDS"),
-                         (observer, "_HINT_BUDGET_S"), (observer, "_HINT_MAX_AGE_S"),
-                         (wake_push, "_HINT_QUERY_TIMEOUT_S"), (wake_push, "_HINT_LOCK_WAIT_S")):
-        monkeypatch.setattr(module, name, UNHURRIED_S)
+
+@contextlib.contextmanager
+def production_socket_timeouts():
+    """Hooks started inside wait for the API only as long as production does; the rest of
+    their clock stays slow, so their other budgets do not run out on a busy machine."""
+    token = _socket_slowdown.set(1)
+    try:
+        yield
+    finally:
+        _socket_slowdown.reset(token)
+
+
+def unhurried_command(args, cwd=None):
+    """The command a test's process runs for ``args`` (started in ``cwd``): a hook script run by
+    Python moves onto the slow clock (tests/unhurried_hook.py), any other command stays as it is.
+
+    A hook script is a ``.py`` file in a folder holding hook_core.py, as every hooks folder
+    does (the plugin's, the package's, Codex's, an installed copy).
+    """
+    if isinstance(args, (str, bytes, os.PathLike)) or len(args) < 2:
+        return args
+    python, script = (os.fsdecode(part) for part in args[:2])
+    folder = os.path.join(os.fsdecode(cwd or os.curdir), os.path.dirname(script))
+    if not (Path(python).name.lower().startswith("python") and script.endswith(".py")
+            and os.path.isfile(os.path.join(folder, "hook_core.py"))):
+        return args
+    return [python, str(_HOOK_RUNNER), str(HOOK_SLOWDOWN), str(_socket_slowdown.get()), *args[1:]]
+
+
+class _UnhurriedPopen(subprocess.Popen):
+    """subprocess.Popen while a test runs unhurried: what it starts goes through ``unhurried_command``."""
+
+    def __init__(self, args, *rest, **kwargs):
+        super().__init__(unhurried_command(args, kwargs.get("cwd")), *rest, **kwargs)
 
 
 async def jump_loop_clock(seconds: float) -> None:
@@ -297,27 +365,6 @@ async def jump_loop_clock(seconds: float) -> None:
     clock.jumped += seconds
     await asyncio.sleep(0)  # the loop's next turn runs the timers now due
     await asyncio.sleep(0)  # and a cancellation from them lands here
-
-
-# Runs a hook script as ``python <script> <args>`` does, with hook_delivery's POST timeout
-# raised to argv[2] seconds.
-_UNHURRIED_HOOK = """
-import importlib.util, os, runpy, sys
-script, lift = sys.argv[1], float(sys.argv[2])
-folder = os.path.dirname(os.path.abspath(script))
-sys.argv, sys.path[0] = [script, *sys.argv[3:]], folder
-spec = importlib.util.spec_from_file_location("hook_delivery", os.path.join(folder, "hook_delivery.py"))
-delivery = sys.modules["hook_delivery"] = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(delivery)
-post = delivery._post
-delivery._post = lambda data, url, timeout: post(data, url, max(timeout, lift))
-runpy.run_path(script, run_name="__main__")
-"""
-
-
-def unhurried_hook(script: Path, *args: str) -> list[str]:
-    """The command running hook ``script`` with ``args`` as a host does, its POST timeout lifted to UNHURRIED_S."""
-    return [sys.executable, "-c", _UNHURRIED_HOOK, str(script), str(UNHURRIED_S), *args]
 
 
 # The config folder, Codex home and data directory of whoever runs the tests: tests/conftest.py

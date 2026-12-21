@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from testlib import serve_in_background
+from testlib import production_socket_timeouts, serve_in_background
 
 HOOK = Path(__file__).resolve().parents[2] / "plugin/harness/codex/hooks/send_event_codex.py"
 HEADER = "X-Aiteam-Codex-Unread"
@@ -93,7 +93,7 @@ def serve():
 def _run(codex_home: Path, url: str, payload: dict, event: str = "PostToolUse"):
     result = subprocess.run(
         [sys.executable, str(HOOK), event], input=json.dumps(payload), text=True,
-        encoding="utf-8", capture_output=True, timeout=5, cwd=codex_home.parent,
+        encoding="utf-8", capture_output=True, timeout=30, cwd=codex_home.parent,
         env={
             "HOME": os.environ["HOME"],
             "AITEAM_API_URL": url,
@@ -306,7 +306,8 @@ def test_slow_primary_response_keeps_the_existing_timeout_and_pending_completion
 
     url, posts = serve(blocked_reply)
     try:
-        result = _run(codex_home, url, PAYLOAD)
+        with production_socket_timeouts():
+            result = _run(codex_home, url, PAYLOAD)
     finally:
         release.set()
     assert len(posts) == 1 and posts[0][1] == "1"
