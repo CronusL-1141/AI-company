@@ -34,8 +34,8 @@ def _git(args: list[str], cwd) -> None:
 
 
 @pytest.fixture()
-def app_client():
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def app_client(migrated_db_url):
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     manager = TeamManager(repository=repo, memory=memory)

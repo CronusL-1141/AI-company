@@ -39,9 +39,9 @@ FRESH = "a1a1a1a1-0000-4000-8000-00000000000a"
 
 
 @pytest_asyncio.fixture()
-async def repo(tmp_path):
+async def repo(tmp_path, migrated_db):
     # A file database: the concurrency case needs real connection interleaving.
-    r = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'birth.sqlite'}")
+    r = StorageRepository(db_url=migrated_db(tmp_path / 'birth.sqlite'))
     await r.init_db()
     await r.create_project(name="AI Team OS", root_path=ROOT)
     yield r

@@ -49,10 +49,10 @@ def _clean(token: str) -> str:
 
 
 @pytest.fixture()
-def env(tmp_path):
+def env(tmp_path, migrated_db):
     loop = asyncio.get_event_loop()
     database = tmp_path / "fields.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{database}")
+    repo = StorageRepository(db_url=migrated_db(database))
     loop.run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     bus = EventBus(repo=repo)

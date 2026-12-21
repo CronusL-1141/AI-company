@@ -22,8 +22,8 @@ READER = "agent-1"
 
 
 @pytest.fixture
-async def repo(tmp_path, monkeypatch):
-    url = f"sqlite+aiosqlite:///{tmp_path}/turn.db"
+async def repo(tmp_path, monkeypatch, migrated_db):
+    url = migrated_db(tmp_path / "turn.db")
     await init_db(url)
     monkeypatch.setattr(observer, "live", lambda: {HarnessId.CLAUDE_CODE})
     monkeypatch.setattr(observer, "live_for", lambda host: host == HarnessId.CLAUDE_CODE)

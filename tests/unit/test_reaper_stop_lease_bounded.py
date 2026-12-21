@@ -26,9 +26,9 @@ LOCK_HOLD = 6.0
 
 
 @pytest_asyncio.fixture
-async def reaper_on_file(tmp_path):
+async def reaper_on_file(tmp_path, migrated_db):
     database = tmp_path / "lease.sqlite"
-    url = f"sqlite+aiosqlite:///{database}"
+    url = migrated_db(database)
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     try:
@@ -46,7 +46,7 @@ def _holder(database) -> str:
 
 
 @pytest.mark.asyncio
-async def test_stop_gives_up_the_lease_release_on_a_locked_database_in_time(reaper_on_file):
+async def test_stop_gives_up_the_lease_release_on_a_locked_database_in_time(reaper_on_file, production_limits):
     reaper, repo, database = reaper_on_file
     assert await repo.try_acquire_governance_lease(reaper._lease_holder, ttl_seconds=180)
     locked = threading.Event()

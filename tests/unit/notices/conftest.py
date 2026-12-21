@@ -63,8 +63,8 @@ def isolated_home(tmp_path, monkeypatch):
 
 
 @pytest_asyncio.fixture()
-async def repo(tmp_path):
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'notices.db'}")
+async def repo(tmp_path, migrated_db):
+    repository = StorageRepository(db_url=migrated_db(tmp_path / 'notices.db'))
     await repository.init_db()
     yield repository
     await close_db()

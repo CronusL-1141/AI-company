@@ -34,9 +34,9 @@ USAGE, PRICING = UsageTimeBucketModel.__table__, PricingUsageBucketModel.__table
 
 
 @pytest.fixture
-async def databases(tmp_path: Path):
+async def databases(tmp_path: Path, migrated_db):
     with TemporaryDirectory(dir=tmp_path) as directory:
-        urls = tuple(f"sqlite+aiosqlite:///{Path(directory) / (name + '.db')}" for name in (EDGE, CENTER))
+        urls = tuple(migrated_db(Path(directory) / (name + '.db')) for name in (EDGE, CENTER))
         for url, name in zip(urls, (EDGE, CENTER), strict=True):
             await init_db(url)
             async with get_engine(url).begin() as conn:

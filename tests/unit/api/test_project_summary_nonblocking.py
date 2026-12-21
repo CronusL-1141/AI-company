@@ -47,7 +47,7 @@ def _git(args: list[str], cwd: Path) -> None:
 
 
 @pytest.fixture()
-def summary_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+def summary_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migrated_db) -> Iterator[SimpleNamespace]:
     isolated_home = tmp_path / "home"
     isolated_home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: isolated_home))
@@ -82,7 +82,7 @@ def summary_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
         "pid": os.getpid(), "sessionId": transcript.stem, "cwd": str(project_root), "status": "busy",
     }), encoding="utf-8")
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'summary.db'}"
+    db_url = migrated_db(tmp_path / 'summary.db')
     repo = StorageRepository(db_url=db_url)
     memory = MemoryStore(repository=repo)
     bus = EventBus(repo=repo)

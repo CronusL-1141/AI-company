@@ -23,10 +23,10 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest.fixture()
-def integration_client(tmp_path, monkeypatch):
-    """创建集成测试客户端，每个测试独立的内存SQLite数据库."""
+def integration_client(migrated_db_url):
+    """创建集成测试客户端，每个测试独立的已迁移 SQLite 数据库（tests/migrated_database.py）."""
     # 初始化独立的存储层
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     manager = TeamManager(repository=repo, memory=memory)

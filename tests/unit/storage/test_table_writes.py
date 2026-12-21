@@ -49,8 +49,8 @@ class _Told:
 
 
 @pytest.fixture
-async def repo(tmp_path) -> AsyncIterator[StorageRepository]:
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'writes.sqlite'}")
+async def repo(tmp_path, migrated_db) -> AsyncIterator[StorageRepository]:
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'writes.sqlite'))
     await repo.init_db()
     yield repo
     await close_db()

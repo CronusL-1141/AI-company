@@ -74,13 +74,13 @@ class World:
 
 
 @pytest.fixture
-async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migrated_db) -> AsyncIterator[World]:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     codex_home = tmp_path / "codex"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     # Live probing is the summary's other source of sessions; these tests are about titles.
     monkeypatch.setattr(session_probe, "detect_live_sessions", lambda root_path: [])
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'titles.db'}"
+    db_url = migrated_db(tmp_path / 'titles.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     app = FastAPI()

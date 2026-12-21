@@ -273,8 +273,16 @@ UNHURRIED_S = 10.0
 #: gives its own work (0.1 s, a Codex outbox transaction) lasts UNHURRIED_S.
 HOOK_SLOWDOWN = 100
 
-#: The named limits in the test process: (module, attribute), each lifted to UNHURRIED_S.
+#: The named limits in the test process: (module, attribute), each lifted to UNHURRIED_S. A limit
+#: is a step raced against the wall clock that answers differently once its time runs out (a
+#: timeout, a budget, a lock wait, a threshold on how long a step took), set below UNHURRIED_S in
+#: production and read where it is used, so the module named is the one that reads it. Not here:
+#: intervals, pauses, grace periods before a kill, cache lifetimes, ages and windows, which
+#: answer the same however busy the machine is; limits of UNHURRIED_S or more; a share of
+#: another limit (the state reaper's per-step reserve, the port probe's per-attempt slice); and
+#: the sync nodes', which run in processes of their own.
 NAMED_LIMITS = (
+    # A channel send's reply, a Codex tool hint and the check of an acknowledged Codex input.
     ("aiteam.api.routes.channels", "_WAKE_RECEIPT_SECONDS"),  # a send's reply waits for wake decisions
     ("aiteam.api.wake_push.receipts", "_TURN_LOOKUP_SECONDS"),
     ("aiteam.api.wake_push.observer", "_HINT_BUDGET_S"),  # a Codex tool hint: claim, age
@@ -282,6 +290,34 @@ NAMED_LIMITS = (
     ("aiteam.storage.wake_push", "_HINT_QUERY_TIMEOUT_S"),  # and its lookup in the store
     ("aiteam.storage.wake_push", "_HINT_LOCK_WAIT_S"),
     ("aiteam.api.wake_push.observer", "_ACKNOWLEDGED_CHECK_S"),  # the check of an acknowledged Codex input
+    # Wake pushes: a Claude Code inbox write, a Codex first turn's database, a withdrawal, Orca.
+    ("aiteam.api.wake_push.claude_code", "WRITE_BUDGET_S"),
+    ("aiteam.api.wake_push.codex_first_turn", "_BUSY_TIMEOUT_SECONDS"),
+    ("aiteam.api.wake_push.codex_withdraw", "_WITHDRAW_TIMEOUT_SECONDS"),
+    ("aiteam.api.wake_push.orca", "ORCA_TIMEOUT_SECONDS"),
+    # Lock waits.
+    ("aiteam.api.launch_arrivals", "_START_LOCK_WAIT_S"),  # a Codex session start's arrival
+    ("aiteam.services.notices.identity_note", "LOCK_WAIT_S"),
+    ("aiteam.storage.local_service", "LOCK_PATIENCE_S"),  # the local service's lock file
+    ("aiteam.api.state_reaper", "EXIT_WRITE_BUDGET_SECONDS"),  # the reaper's lease release
+    # The API's shutdown: background work drained, diagnostics flushed, the WAL checkpointed.
+    ("aiteam.api.deps", "BACKGROUND_DRAIN_TIMEOUT_SECONDS"),
+    ("aiteam.api.deps", "ASSET_DRAIN_TIMEOUT_SECONDS"),
+    ("aiteam.api.routes.system", "DIAGNOSTICS_FLUSH_SECONDS"),
+    ("aiteam.api.routes.system", "WAL_CHECKPOINT_TIMEOUT_SECONDS"),
+    # How long a hook request may take before the ingest ledger calls it slow.
+    ("aiteam.api.middleware", "_HOOK_SLOW_SECONDS"),
+    # Reads with a budget: git in a worktree, listeners of a port, the MCP host's hold probe and
+    # its report, the data-directory walk, Codex usage on disk, an account capture's usage read
+    # and its lease release.
+    ("aiteam.api.worktree_probe", "_GIT_TIMEOUT"),
+    ("aiteam.runtime.listeners", "_LOOKUP_SECONDS"),
+    ("aiteam.mcp._base", "_HOLD_PROBE_TIMEOUT_S"),
+    ("aiteam.mcp._alwaysload", "_REPORT_TIMEOUT_S"),
+    ("aiteam.cli.commands.paths_cmd", "_WALK_SECONDS"),
+    ("aiteam.services.codex_local_usage", "_MAX_SCAN_SECONDS"),
+    ("aiteam.services.codex_account_capture", "_USAGE_TIMEOUT_SECONDS"),
+    ("aiteam.services.account_monitor", "_RELEASE_DEADLINE_SECONDS"),
 )
 
 _HOOK_RUNNER = Path(__file__).with_name("unhurried_hook.py")
@@ -289,11 +325,14 @@ _HOOK_RUNNER = Path(__file__).with_name("unhurried_hook.py")
 
 def unhurried(monkeypatch) -> None:
     """Lift production's time limits for this test: in the test process (NAMED_LIMITS,
-    every notice detector's) and in every hook script it starts."""
+    every notice detector's) and in every hook script it starts (through the command every
+    process the test starts runs, tests/child_processes.py)."""
+    import child_processes  # not at the top: tests/conftest.py imports this module before aiteam may load
+
     for module, name in NAMED_LIMITS:
         monkeypatch.setattr(importlib.import_module(module), name, UNHURRIED_S)
     _lift_notice_limits(monkeypatch)
-    monkeypatch.setattr(subprocess, "Popen", _UnhurriedPopen)
+    monkeypatch.setattr(child_processes, "rewrite", unhurried_command)
 
 
 def _lift_notice_limits(monkeypatch) -> None:
@@ -336,13 +375,6 @@ def unhurried_command(args, cwd=None):
             and os.path.isfile(os.path.join(folder, "hook_core.py"))):
         return args
     return [python, str(_HOOK_RUNNER), str(HOOK_SLOWDOWN), str(_socket_slowdown.get()), *args[1:]]
-
-
-class _UnhurriedPopen(subprocess.Popen):
-    """subprocess.Popen while a test runs unhurried: what it starts goes through ``unhurried_command``."""
-
-    def __init__(self, args, *rest, **kwargs):
-        super().__init__(unhurried_command(args, kwargs.get("cwd")), *rest, **kwargs)
 
 
 async def jump_loop_clock(seconds: float) -> None:

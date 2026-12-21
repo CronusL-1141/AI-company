@@ -27,9 +27,9 @@ Usage, Pricing = UsageTimeBucketModel, PricingUsageBucketModel
 
 
 @pytest.fixture
-async def database(tmp_path: Path):
+async def database(tmp_path: Path, migrated_db):
     with TemporaryDirectory(dir=tmp_path) as directory:
-        url = f"sqlite+aiosqlite:///{Path(directory) / 'usage.db'}"
+        url = migrated_db(Path(directory) / 'usage.db')
         await init_db(url)
         try:
             yield url

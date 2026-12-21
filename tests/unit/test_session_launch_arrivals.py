@@ -28,7 +28,7 @@ from aiteam.types import HarnessId, SessionLaunch
 
 
 @pytest.fixture
-async def arrivals(tmp_path, monkeypatch):
+async def arrivals(tmp_path, monkeypatch, migrated_db):
     # The complete hook and roster routes run over an isolated database and home.
     home = tmp_path / "home"
     (home / ".aiteam").mkdir(parents=True)
@@ -38,7 +38,7 @@ async def arrivals(tmp_path, monkeypatch):
     monkeypatch.delenv("AITEAM_HOOK_RAW_DUMP", raising=False)
     monkeypatch.setattr(event_bus, "ws_manager", ConnectionManager())
     monkeypatch.setattr(event_bus.cfg, "SLACK_WEBHOOK_URL", "")
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'os.db'}"
+    db_url = migrated_db(tmp_path / 'os.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     cwd = (tmp_path / "project").resolve()
@@ -323,7 +323,7 @@ async def test_manual_launch_round_trip_through_a_standin_host(arrivals, tmp_pat
     windows._run.assert_not_awaited()
 
 
-async def test_codex_prompt_recovers_start_blocked_by_writer(arrivals):
+async def test_codex_prompt_recovers_start_blocked_by_writer(arrivals, production_limits):
     _, repo, project = arrivals
     store = SessionLaunchStore(repo.db_url)
     launch = await store.create(SessionLaunch(host="codex", project_id=project.id, cwd=project.root_path,

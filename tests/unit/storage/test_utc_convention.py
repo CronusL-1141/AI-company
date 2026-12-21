@@ -25,8 +25,8 @@ SRC = Path(__file__).resolve().parents[3] / "src" / "aiteam"
 
 
 @pytest_asyncio.fixture()
-async def repo() -> StorageRepository:
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url) -> StorageRepository:
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r  # type: ignore[misc]
     await close_db()

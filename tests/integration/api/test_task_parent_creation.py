@@ -30,8 +30,8 @@ def _run(coro):
 
 
 @pytest.fixture()
-def world(tmp_path, monkeypatch):
-    database_url = f"sqlite+aiosqlite:///{tmp_path / 'parents.sqlite'}"
+def world(tmp_path, monkeypatch, migrated_db):
+    database_url = migrated_db(tmp_path / 'parents.sqlite')
     repo = StorageRepository(db_url=database_url)
     _run(repo.init_db())
     memory = MemoryStore(repository=repo)

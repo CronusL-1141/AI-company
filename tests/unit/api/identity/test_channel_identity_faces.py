@@ -129,7 +129,7 @@ class _LockAtTheNote:
             self._locker = None
 
 
-async def test_the_prompt_never_waits_on_the_write_lock_for_the_identity_note(api, monkeypatch):
+async def test_the_prompt_never_waits_on_the_write_lock_for_the_identity_note(api, monkeypatch, production_limits):
     """Nothing due: answered at once. Something due: answered at once all the same, told at the next prompt."""
     session = cc_session("e500")
     api.register_cc(session)

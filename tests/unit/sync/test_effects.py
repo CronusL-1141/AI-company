@@ -35,9 +35,9 @@ CENTER, EDGE, OTHER = "mini-c0de", "air-ed9e", "pro-0b0e"
 
 
 @pytest.fixture()
-async def node(tmp_path: Path):
+async def node(tmp_path: Path, migrated_db):
     path = tmp_path / "node.db"
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{path}")
+    repository = StorageRepository(db_url=migrated_db(path))
     await repository.init_db()
     yield repository, path
     sync_context.set_process_node("", "standalone")

@@ -43,8 +43,8 @@ def _drop(db_path: Path) -> None:
 
 
 @pytest.fixture
-async def repo(tmp_path: Path):
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'log.sqlite'}")
+async def repo(tmp_path: Path, migrated_db):
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'log.sqlite'))
     await repo.init_db()
     yield repo
     await close_db()

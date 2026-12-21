@@ -19,11 +19,11 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def setup(tmp_path, monkeypatch):
+async def setup(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
     db = tmp_path / "capture.sqlite"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{db}")
+    repo = StorageRepository(db_url=migrated_db(db))
     await repo.init_db()
     await repo.create_project(name="Usage", root_path=str(tmp_path))
     translator = HookTranslator(repo, EventBus(repo))

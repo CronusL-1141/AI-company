@@ -101,7 +101,7 @@ class World:
 
 
 @pytest_asyncio.fixture
-async def world(tmp_path, monkeypatch):
+async def world(tmp_path, monkeypatch, migrated_db):
     projects = tmp_path / "projects"
     projects.mkdir()
     monkeypatch.setattr(agent_context, "_projects_dir", lambda: projects)
@@ -109,6 +109,7 @@ async def world(tmp_path, monkeypatch):
     home = tmp_path / "codex"
     home.mkdir()
     built = World(tmp_path / "backfill.sqlite", projects, home)
+    migrated_db(built.database)
     await built.repo.init_db()
     yield built
     await engine_pool.get_engine(built.url).dispose()

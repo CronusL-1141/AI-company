@@ -17,13 +17,13 @@ from aiteam.types import LaunchOutcome, SessionLaunch
 
 
 @pytest.fixture
-async def launches(tmp_path, monkeypatch):
+async def launches(tmp_path, monkeypatch, migrated_db):
     use_home(monkeypatch, tmp_path)
     monkeypatch.setattr(files, "os_data_dir", lambda: tmp_path)
     monkeypatch.setattr(launch_arrivals, "_db_url", None)
     monkeypatch.setattr(launch_arrivals, "_pending", False)
     monkeypatch.setattr(settings, "_unavailable", None)
-    db = f"sqlite+aiosqlite:///{tmp_path / 'history.db'}"
+    db = migrated_db(tmp_path / 'history.db')
     repo = StorageRepository(db_url=db)
     await repo.init_db()
     store = SessionLaunchStore(db)

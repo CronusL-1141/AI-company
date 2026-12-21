@@ -289,5 +289,5 @@ async def test_windows_is_unsupported(monkeypatch):
     assert answer == WakeUnavailable.PLATFORM_UNSUPPORTED
 
 
-def test_the_budget_stays_within_three_seconds():
+def test_the_budget_stays_within_three_seconds(production_limits):
     assert 0 < claude_code.WRITE_BUDGET_S <= 3

@@ -266,7 +266,7 @@ def test_concurrent_sessions_get_one_lease_and_write_one_summary(world):
 
 
 @pytest.fixture()
-def logged_api(tmp_path, monkeypatch):
+def logged_api(tmp_path, monkeypatch, migrated_db):
     """A real uvicorn at log level info with production's debug.log wiring.
 
     hook_server runs at warning with debug.log switched off, so access lines never
@@ -278,7 +278,7 @@ def logged_api(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
     monkeypatch.setattr(event_bus_module, "ws_manager", ConnectionManager())
     monkeypatch.setattr(event_bus_module.cfg, "SLACK_WEBHOOK_URL", "")
-    database_url = f"sqlite+aiosqlite:///{tmp_path / 'logged.sqlite'}"
+    database_url = migrated_db(tmp_path / 'logged.sqlite')
     app = app_module.create_app()
 
     @asynccontextmanager

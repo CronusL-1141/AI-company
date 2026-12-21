@@ -49,7 +49,7 @@ class _Server:
 
 
 @pytest.fixture()
-def hook_server(tmp_path, monkeypatch):
+def hook_server(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setenv("AITEAM_DIAGNOSTICS_ENABLED", "0")
     monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
@@ -57,7 +57,7 @@ def hook_server(tmp_path, monkeypatch):
     monkeypatch.setattr(event_bus_module.cfg, "SLACK_WEBHOOK_URL", "")
     monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
     database = tmp_path / "ingest.sqlite"
-    database_url = f"sqlite+aiosqlite:///{database}"
+    database_url = migrated_db(database)
     app = app_module.create_app()
 
     @asynccontextmanager

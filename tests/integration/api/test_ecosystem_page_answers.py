@@ -47,8 +47,8 @@ REQUESTS = {
 
 
 @pytest.fixture
-async def service() -> AsyncIterator[tuple[AsyncClient, StorageRepository]]:
-    repo = StorageRepository(db_url="sqlite+aiosqlite://", project_scope=PROJECT)
+async def service(migrated_db_url) -> AsyncIterator[tuple[AsyncClient, StorageRepository]]:
+    repo = StorageRepository(db_url=migrated_db_url, project_scope=PROJECT)
     await repo.init_db()
     app = create_app()
     app.dependency_overrides[get_repository] = lambda: repo

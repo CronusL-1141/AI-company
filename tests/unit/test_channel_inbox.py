@@ -34,9 +34,9 @@ PARAMS = {
 
 
 @pytest.fixture
-async def inbox_client(tmp_path):
+async def inbox_client(tmp_path, migrated_db):
     db_file = tmp_path / "inbox.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{db_file}")
+    repo = StorageRepository(db_url=migrated_db(db_file))
     await repo.init_db()
     app = FastAPI()
     app.include_router(router)

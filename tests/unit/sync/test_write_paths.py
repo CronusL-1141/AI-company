@@ -35,8 +35,8 @@ from aiteam.types import OpOutcome, RouteSurface, SyncOperation, SyncOpResult
 
 
 @pytest.fixture()
-async def repo(tmp_path: Path):
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'node.db'}")
+async def repo(tmp_path: Path, migrated_db):
+    repository = StorageRepository(db_url=migrated_db(tmp_path / 'node.db'))
     await repository.init_db()
     yield repository, tmp_path / "node.db"
     await close_db()

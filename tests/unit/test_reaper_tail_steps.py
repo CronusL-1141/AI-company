@@ -27,8 +27,8 @@ FRONT = (
 
 
 @pytest_asyncio.fixture
-async def reaper():
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+async def reaper(migrated_db_url):
+    repo = StorageRepository(db_url=migrated_db_url)
     await repo.init_db()
     yield StateReaper(repo, EventBus(repo=repo))
     await close_db()

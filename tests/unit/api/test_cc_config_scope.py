@@ -28,10 +28,10 @@ def _fresh(monkeypatch, tmp_path):
 
 
 @pytest.fixture()
-async def database(tmp_path, monkeypatch):
+async def database(tmp_path, monkeypatch, migrated_db):
     """The API's database, as the middleware finds it once the API has started."""
     path = tmp_path / "scope.db"
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{path}")
+    repo = StorageRepository(db_url=migrated_db(path))
     await repo.init_db()
     monkeypatch.setattr(deps, "_repository", repo)
     yield path

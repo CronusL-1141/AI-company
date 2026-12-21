@@ -259,7 +259,7 @@ async def test_oversized_reply_is_discarded_and_child_reaped(app_server, caplog)
         os.kill(int(pid.read_text()), 0)
 
 
-async def test_deadline_cancels_the_claim_and_reaps_the_child(app_server, caplog):
+async def test_deadline_cancels_the_claim_and_reaps_the_child(app_server, caplog, production_limits):
     binary, env, trace, pid = app_server(("thread/queue/list", page(item())))
     entered_claim = asyncio.Event()
 

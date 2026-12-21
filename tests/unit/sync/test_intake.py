@@ -25,9 +25,9 @@ CENTER, EDGE, OTHER = "mini-c0de", "air-ed9e", "pro-0b0e"
 
 
 @pytest.fixture()
-async def center(tmp_path: Path):
+async def center(tmp_path: Path, migrated_db):
     path = tmp_path / "center.db"
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{path}")
+    repository = StorageRepository(db_url=migrated_db(path))
     await repository.init_db()
     _sql(path, f"UPDATE sync_state SET capture = 1, node_id = '{CENTER}'")
     yield Intake(repository.db_url, CENTER), path

@@ -41,8 +41,8 @@ OTHER_PROJECT = "22222222-2222-4222-8222-222222222222"
 
 
 @pytest.fixture()
-def api():
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def api(migrated_db_url):
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     deps._repository = repo

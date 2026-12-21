@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta
 
+from aiteam.api import deps
 from aiteam.clock import from_timestamp
 from aiteam.storage.connection import get_session
 from aiteam.storage.models import AgentModel, PricingUsageBucketModel, UsageTimeBucketModel
@@ -38,7 +39,7 @@ class Page:
 
     def add(self, row) -> None:
         async def write():
-            async with get_session("sqlite+aiosqlite://") as session:
+            async with get_session(deps.get_repository().db_url) as session:
                 session.add(row)
 
         asyncio.get_event_loop().run_until_complete(write())

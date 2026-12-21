@@ -112,14 +112,14 @@ class _HardExit:
 
 
 @pytest_asyncio.fixture
-async def shutdown_stack(tmp_path, monkeypatch):
+async def shutdown_stack(tmp_path, monkeypatch, migrated_db):
     """Production HTTP stack over a temporary SQLite file; the hard exit and WAL checkpoint are stubbed."""
     monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
     monkeypatch.setenv("AITEAM_DIAGNOSTICS_ENABLED", "0")
     app = app_module.create_app()
     database = tmp_path / "shutdown.sqlite"
-    database_url = f"sqlite+aiosqlite:///{database}"
+    database_url = migrated_db(database)
     repo = StorageRepository(db_url=database_url)
     await repo.init_db()
     bus = EventBus(repo=repo)

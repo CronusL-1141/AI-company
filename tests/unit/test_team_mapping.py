@@ -21,9 +21,9 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture()
-async def translator():
-    """Create a HookTranslator with in-memory DB."""
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+async def translator(migrated_db_url):
+    """Create a HookTranslator on this test's copy of the migrated database."""
+    repo = StorageRepository(db_url=migrated_db_url)
     await repo.init_db()
     event_bus = EventBus(repo=repo)
     ht = HookTranslator(repo=repo, event_bus=event_bus)

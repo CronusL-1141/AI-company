@@ -14,14 +14,14 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def container(tmp_path, monkeypatch):
+async def container(tmp_path, monkeypatch, migrated_db):
     from pathlib import Path
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     # Rebased native Start now also launches the real capture subprocess.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'container.db'}")
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'container.db'))
     await repo.init_db()
     project = await repo.create_project(name="test", root_path=str(tmp_path))
     native = str(uuid4())

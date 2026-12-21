@@ -208,7 +208,7 @@ def test_every_scheduled_job_kind_has_a_recovery_note():
     assert kinds <= set(hook_translator._CANCELLED_JOB_RECOVERY)  # noqa: SLF001
 
 
-def test_drain_bound_leaves_room_inside_the_restart_budget():
+def test_drain_bound_leaves_room_inside_the_restart_budget(production_limits):
     """os_restart_api 给旧进程 10s 退出，_delayed_exit 在里面依次走完：让出响应、drain、
     退出写库（exit_writes 预算）、WAL checkpoint（sqlite3 连接超时）、停价格目录刷新、诊断 flush。
     库被锁时前三段都会用满自己的上限，checkpoint 因退出写被放下而跳过；最坏情形（写库
@@ -232,7 +232,7 @@ def test_drain_bound_leaves_room_inside_the_restart_budget():
 
 
 @pytest.mark.asyncio
-async def test_cleanup_drains_background_work_before_closing_the_database(monkeypatch):
+async def test_cleanup_drains_background_work_before_closing_the_database(monkeypatch, production_limits):
     calls: list[tuple[str, object]] = []
 
     class _Translator:
@@ -254,7 +254,7 @@ async def test_cleanup_drains_background_work_before_closing_the_database(monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("drain_raises", [False, True], ids=["drains", "drain-raises"])
-async def test_http_shutdown_drains_before_checkpoint_and_exit(monkeypatch, drain_raises):
+async def test_http_shutdown_drains_before_checkpoint_and_exit(monkeypatch, drain_raises, production_limits):
     """os_restart_api 走的 HTTP shutdown 硬退、不经 lifespan：drain 得在它自己的退出序列里，
     排在 WAL checkpoint 与 os._exit 之前；drain 抛错也绝不能拦住退出。整栈落库版本见
     test_http_shutdown_drain.py。"""

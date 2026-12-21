@@ -56,8 +56,8 @@ def payload(event: str, call_id: str | None = "call-native-one") -> dict:
 
 
 @pytest.fixture
-async def repo(tmp_path):
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'events.sqlite3'}")
+async def repo(tmp_path, migrated_db):
+    repository = StorageRepository(db_url=migrated_db(tmp_path / 'events.sqlite3'))
     await repository.init_db()
     team = await repository.create_team(name="completion-test", mode="coordinate")
     await repository.create_agent(

@@ -23,8 +23,8 @@ from aiteam.types import SyncEffectKind
 
 
 @pytest.fixture()
-async def repo(tmp_path: Path):
-    repository = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'uow.db'}")
+async def repo(tmp_path: Path, migrated_db):
+    repository = StorageRepository(db_url=migrated_db(tmp_path / 'uow.db'))
     await repository.init_db()
     yield repository, tmp_path / "uow.db"
     await close_db()

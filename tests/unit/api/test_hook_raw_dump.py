@@ -68,9 +68,9 @@ class _Harness:
 
 
 @pytest.fixture()
-def hooks_api(monkeypatch):
-    """接收端 + 内存库 + 记账替身；装配整套换，避免一半写真库一半写内存库。"""
-    repo = StorageRepository(db_url="sqlite+aiosqlite://")
+def hooks_api(monkeypatch, migrated_db_url):
+    """接收端 + 已迁移库的副本 + 记账替身；装配整套换，避免一半写真库一半写测试库。"""
+    repo = StorageRepository(db_url=migrated_db_url)
     asyncio.get_event_loop().run_until_complete(repo.init_db())
     memory = MemoryStore(repository=repo)
     event_bus = EventBus(repo=repo)

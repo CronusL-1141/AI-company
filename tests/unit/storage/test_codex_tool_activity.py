@@ -15,9 +15,9 @@ from aiteam.types import SyncFace
 
 
 @pytest.fixture
-async def activity_db(tmp_path):
+async def activity_db(tmp_path, migrated_db):
     path = tmp_path / "activities.db"
-    url = f"sqlite+aiosqlite:///{path}"
+    url = migrated_db(path)
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     engine = get_engine(url)

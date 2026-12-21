@@ -29,9 +29,9 @@ JUST_NOW = timedelta(minutes=1)
 
 
 @pytest.fixture
-async def repo(tmp_path, monkeypatch):
+async def repo(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'briefs.sqlite'}")
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'briefs.sqlite'))
     await repo.init_db()
     yield repo
     await close_db()

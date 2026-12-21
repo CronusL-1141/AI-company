@@ -19,8 +19,8 @@ from aiteam.types import MeetingStatus, WorkflowRun
 
 
 @pytest.fixture
-async def client(tmp_path, monkeypatch) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository]]:
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'pages.db'}")
+async def client(tmp_path, monkeypatch, migrated_db) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository]]:
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'pages.db'))
     await repo.init_db()
     app = FastAPI()
     app.dependency_overrides[deps.get_repository] = lambda: repo

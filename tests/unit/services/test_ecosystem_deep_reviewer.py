@@ -30,9 +30,9 @@ from aiteam.types import (
 
 
 @pytest_asyncio.fixture()
-async def repo() -> StorageRepository:
-    """In-memory SQLite-backed StorageRepository."""
-    r = StorageRepository(db_url="sqlite+aiosqlite://")
+async def repo(migrated_db_url) -> StorageRepository:
+    """A StorageRepository on this test's copy of the migrated database."""
+    r = StorageRepository(db_url=migrated_db_url)
     await r.init_db()
     yield r  # type: ignore[misc]
     await close_db()

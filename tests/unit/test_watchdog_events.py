@@ -19,9 +19,9 @@ from tests.unit.storage.test_cancelled_write import _OtherWriter
 
 
 @pytest_asyncio.fixture
-async def watchdog_repo(tmp_path, monkeypatch):
+async def watchdog_repo(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setattr(settings, "SLACK_WEBHOOK_URL", "")
-    url = f"sqlite+aiosqlite:///{tmp_path / 'watchdog.sqlite'}"
+    url = migrated_db(tmp_path / 'watchdog.sqlite')
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     try:

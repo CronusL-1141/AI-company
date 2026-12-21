@@ -30,8 +30,8 @@ from aiteam.storage.repository import StorageRepository
 
 
 @pytest_asyncio.fixture
-async def reaper_on_file(tmp_path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'reaper.sqlite'}"
+async def reaper_on_file(tmp_path, migrated_db):
+    url = migrated_db(tmp_path / 'reaper.sqlite')
     repo = StorageRepository(db_url=url)
     await repo.init_db()
     try:

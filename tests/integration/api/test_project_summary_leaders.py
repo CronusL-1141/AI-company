@@ -31,7 +31,7 @@ CODEX_SESSION = "11111111-2222-3333-4444-555555555555"
 
 @pytest.fixture
 async def summary_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migrated_db,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, StorageRepository, Path]]:
     isolated_home = tmp_path / "home"
     isolated_home.mkdir()
@@ -40,7 +40,7 @@ async def summary_client(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(isolated_home / ".claude"))
     monkeypatch.setattr(projects, "utc_now", lambda: NOW)
     monkeypatch.setattr(session_probe, "utc_now", lambda: NOW)
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'leaders.db'}"
+    db_url = migrated_db(tmp_path / 'leaders.db')
     repo = StorageRepository(db_url=db_url)
     await repo.init_db()
     app = FastAPI()

@@ -15,8 +15,8 @@ from aiteam.types import LaunchOutcome, SessionLaunch
 
 
 @pytest.fixture
-async def db_url(tmp_path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'launches.db'}"
+async def db_url(tmp_path, migrated_db):
+    url = migrated_db(tmp_path / 'launches.db')
     await init_db(url)
     yield url
     await close_db()

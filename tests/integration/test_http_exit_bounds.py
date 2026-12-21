@@ -76,7 +76,7 @@ def _write_transcript(path: Path) -> None:
             handle.write(json.dumps(row) + "\n")
 
 
-def test_http_shutdown_leaves_a_locked_background_job_and_exits_in_budget(tmp_path):
+def test_http_shutdown_leaves_a_locked_background_job_and_exits_in_budget(tmp_path, production_limits):
     api = _Api(tmp_path, _free_port())
     session = str(uuid.uuid4())
     cwd = str(tmp_path / "work")

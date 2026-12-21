@@ -35,8 +35,8 @@ def register_body(project_id=None, task_id=None):
 
 
 @pytest.fixture
-def client(tmp_path):
-    url = f"sqlite+aiosqlite:///{tmp_path / 'api.sqlite'}"
+def client(tmp_path, migrated_db):
+    url = migrated_db(tmp_path / 'api.sqlite')
     storage = StorageRepository(url)
     external = ExternalExecRepository(url)
     seed = {}

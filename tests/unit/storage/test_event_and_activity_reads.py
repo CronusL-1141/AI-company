@@ -20,8 +20,8 @@ START = datetime(2026, 9, 1, tzinfo=UTC)
 
 
 @pytest.fixture
-async def repo(tmp_path):
-    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'reads.sqlite'}")
+async def repo(tmp_path, migrated_db):
+    repo = StorageRepository(db_url=migrated_db(tmp_path / 'reads.sqlite'))
     await repo.init_db()
     yield repo
     await close_db()
