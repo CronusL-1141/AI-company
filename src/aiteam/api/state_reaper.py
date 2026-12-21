@@ -21,6 +21,7 @@ from typing import NamedTuple
 from aiteam.api import agent_context, hook_receipts, usage_remeasure
 from aiteam.api.event_bus import EventBus
 from aiteam.api.exit_writes import EXIT_WRITE_BUDGET_SECONDS
+from aiteam.api.request_ledger import cpu_meter
 from aiteam.clock import from_timestamp, utc_now
 from aiteam.config.settings import (
     CONTAINER_TEAM_PURGE_MAX_PER_CYCLE,
@@ -981,7 +982,8 @@ class StateReaper:
                 budget = min(budget, max(remaining - reserve, remaining / left))
             started = time.monotonic()
             try:
-                await asyncio.wait_for(factory(), timeout=budget)
+                with cpu_meter.scope(f"state_reaper.{name}"):
+                    await asyncio.wait_for(factory(), timeout=budget)
             except TimeoutError:
                 logger.warning(
                     "Reap step %s exceeded its %.1fs budget - skipped this round", name, budget

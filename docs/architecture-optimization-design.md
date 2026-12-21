@@ -432,6 +432,12 @@
 
 判据写死：免进程的做法在载荷、输出、失败行为三项上都满足，才采用；任何一项不满足，该宿主退到 `curl` 直发，其余设计不变。
 
+**第 0 批的落点**
+
+- 两项验证：工具包在 `scripts/host_hook_probe/`。`README.md` 是两个窗口各自的逐步输入与通过判据；`probe.py check cc|codex` 读记录器日志、进程型记录与会话记录，逐项给结论（CC-1…CC-10、CX-1…CX-5，与上面两段的问题一一对应）；`probe.py replay` 用窗口录下的载荷对三种做法回放。所有注册只写在探针自己的目录与独立的 Codex home 里。
+- CPU 计量：`src/aiteam/api/cpu_meter.py`，API 生命周期内装在事件循环上。读数随每小时的请求汇总入库（`api.request_rollup` 事件的 `cpu` 字段），按后台任务、请求路由与命名步骤给出次数、循环线程 CPU 与线程池 CPU，另带进程、循环线程与子进程总量；开销用 `scripts/bench_cpu_meter.py` 测。
+- 基线复测：`scripts/arch_baseline/`，输出与基线报告的表一一对应；重的步骤经 testlock 跑。
+
 ### 4.2 新装、升级、回退
 
 **新装**

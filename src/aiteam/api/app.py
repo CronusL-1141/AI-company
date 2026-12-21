@@ -36,6 +36,7 @@ from aiteam.api.lifecycle_diagnostics import (
     record_lifecycle_event,
 )
 from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddleware
+from aiteam.api.request_ledger import CpuMeterMiddleware, cpu_meter
 from aiteam.api.routes import api_router
 from aiteam.api.table_changes import table_change_feed
 from aiteam.local_access import configured_hosts
@@ -273,6 +274,14 @@ def _service_url(server: tuple | None) -> str | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Callable[[], Awaitable[None]]], None]:
+    """Meter the process's CPU (installed first, so every task it starts is metered), then serve."""
+    with cpu_meter.installed(asyncio.get_running_loop()):
+        async with _service_lifespan(app) as state:
+            yield state
+
+
+@asynccontextmanager
+async def _service_lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Callable[[], Awaitable[None]]], None]:
     """Serve as the database's only API process and observe lifecycle boundaries.
 
     The service lock is the first step and is held until the process exits; a second
@@ -392,7 +401,7 @@ def create_app() -> FastAPI:
     app.add_middleware(EdgeSyncMiddleware)
 
     # L1 input guardrails. 后加的中间件包在外层：实际顺序是
-    # Diagnostics -> LocalBoundary -> CORS -> AddressPublisher -> Contract -> SQLite -> Ledger
+    # CpuMeter -> Diagnostics -> LocalBoundary -> CORS -> AddressPublisher -> Contract -> SQLite -> Ledger
     # -> CcConfigScope -> Guardrail -> EdgeSync，扫描发生在 DB 限流放行之后、路由之前。
     from aiteam.api.middleware import InputGuardrailMiddleware, SQLiteConcurrencyMiddleware
 
@@ -435,10 +444,13 @@ def create_app() -> FastAPI:
     # handshake, is refused before any business layer runs (aiteam.api.local_boundary).
     app.add_middleware(LocalBoundaryMiddleware, extra_hosts=configured_hosts())
 
-    # Outermost: the request observer sees refused requests too.
+    # The request observer sees refused requests too.
     from aiteam.api.request_diagnostics import RequestDiagnosticsMiddleware
 
     app.add_middleware(RequestDiagnosticsMiddleware)
+
+    # Outermost: each request's CPU, every layer's share included, by route (aiteam.api.cpu_meter).
+    app.add_middleware(CpuMeterMiddleware)
 
     # Register routes
     app.include_router(api_router)

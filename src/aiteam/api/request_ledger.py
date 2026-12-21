@@ -27,6 +27,11 @@ rollup 落库、进程退出时（lifespan 收尾与 HTTP 硬退两条路径）�
 接口代号的声明计数（``CONTRACTS``，``aiteam.api.contract`` 记）同样搭这条 rollup：按「声明的代号
 （没带请求头记 undeclared）× 来源」计，被拒的另标 refused。什么时候停止服务不报代号的旧客户端，
 看的就是这份计数。
+
+进程的 CPU 计量（``cpu_meter``，``aiteam.api.cpu_meter``）也按小时分桶搭这条 rollup（``cpu``）：
+每个请求路由、每个后台任务、每个具名步骤各用了多少 CPU，外加整个进程、事件循环线程与已回收
+子进程的总量。CPU 按它发生的小时分桶，不按下一个请求何时到来：空闲几小时后的第一个请求把
+那几个小时一并落库。
 """
 
 from __future__ import annotations
@@ -38,7 +43,9 @@ from datetime import datetime, timedelta
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from aiteam.api.cpu_meter import CpuMeter
 from aiteam.clock import utc_now
 
 logger = logging.getLogger(__name__)
@@ -55,13 +62,15 @@ HOOK_INGEST_COUNTERS = (
 # Interface contracts the requests declared, by caller bucket (aiteam.api.contract):
 # how many clients still send none is what decides when to stop serving them.
 CONTRACTS = "contracts"
+# The hour's CPU by unit of work (aiteam.api.cpu_meter).
+CPU = "cpu"
 
 # Paths that say nothing about who uses which capability.
 _SKIP_PREFIXES = ("/assets", "/docs", "/openapi", "/favicon", "/ws")
 
 
 def classify_source(headers, user_agent: str) -> str:
-    """Coarse caller bucket — deliberately 4 values, not a fingerprint.
+    """Coarse caller bucket - deliberately 4 values, not a fingerprint.
 
     The point is only to tell "nobody calls this" apart from "one surface calls
     it a lot", so anything finer would be noise.
@@ -87,11 +96,21 @@ def hour_bucket(now: datetime | None = None) -> str:
     return (now or utc_now()).strftime("%Y-%m-%dT%H")
 
 
+def route_template(scope: Scope) -> str | None:
+    """The route a finished request matched (/api/tasks/{task_id}); None when none did.
+
+    The router fills ``scope["route"]`` while the request runs, which is what turns
+    /api/tasks/<uuid> back into /api/tasks/{task_id}.
+    """
+    return getattr(scope.get("route"), "path", None)
+
+
 class RequestLedger:
     """In-memory counters + lazy hourly rollover into the event stream."""
 
-    def __init__(self, event_bus) -> None:
+    def __init__(self, event_bus, meter: CpuMeter | None = None) -> None:
         self._bus = event_bus
+        self._meter = meter
         self._bucket: str | None = None
         self._counts: dict[str, int] = {}
         # Counts noted beside the requests, by bucket and kind (a key of the rollup's
@@ -134,9 +153,18 @@ class RequestLedger:
                 totals[name] = totals.get(name, 0) + value
         return totals
 
+    def _open_buckets(self) -> set[str]:
+        """Every bucket with something not rolled up yet."""
+        buckets = {b for b in (self._bucket, *self._tallies) if b is not None}
+        if self._meter is not None:
+            buckets.update(self._meter.closed_labels())
+        return buckets
+
     async def observe_bucket(self, bucket: str) -> None:
         """Called on every request; flushes the buckets that bucket has rolled past."""
-        stale = sorted(b for b in {self._bucket, *self._tallies} if b is not None and b < bucket)
+        if self._meter is not None:
+            self._meter.poll()  # close the CPU bucket of an hour that has just ended
+        stale = sorted(b for b in self._open_buckets() if b < bucket)
         if not stale:
             return
         for old in stale:
@@ -173,7 +201,9 @@ class RequestLedger:
         side tells a process that exited cleanly from one killed before its last
         counts reached the database.
         """
-        buckets = sorted(b for b in {self._bucket, *self._tallies} if b is not None)
+        if self._meter is not None:
+            self._meter.rotate()
+        buckets = sorted(self._open_buckets())
         for bucket in buckets[:-1]:
             await self._flush(bucket)
         await self._flush(buckets[-1] if buckets else hour_bucket(), final=True)
@@ -181,10 +211,11 @@ class RequestLedger:
     async def _flush(self, bucket: str, *, final: bool = False) -> None:
         counts = self._counts if bucket == self._bucket else {}
         tallies = self._tallies.pop(bucket, {})
+        cpu = self._meter.take(bucket) if self._meter is not None else None
         # Clear first: a failing flush must not make the next one double-count.
         if bucket == self._bucket:
             self._counts = {}
-        if not counts and not tallies and not final and not self._announce:
+        if not counts and not tallies and cpu is None and not final and not self._announce:
             return
         self._announce = False
         endpoints = {key.split("|", 1)[0] for key in counts}
@@ -197,6 +228,8 @@ class RequestLedger:
             "process_started_at": self.started_at.isoformat(),
         }
         data.update(tallies)
+        if cpu is not None:
+            data[CPU] = cpu
         if final:
             data["final"] = True
         try:
@@ -283,9 +316,11 @@ def summarize_hook_ingest(
     }
 
 
-# The process-wide ledger: one per API process, so its counts can be flushed on
-# exit and read by the ingest-stats route.
-request_ledger = RequestLedger(_LazyBus())
+# The process-wide meter and ledger: one per API process, so their counts can be
+# flushed on exit and read by the ingest-stats route. The meter is installed for the
+# API's lifespan (aiteam.api.app) and buckets by the ledger's hour.
+cpu_meter = CpuMeter(label=hour_bucket)
+request_ledger = RequestLedger(_LazyBus(), meter=cpu_meter)
 
 
 async def flush_request_ledger() -> None:
@@ -314,10 +349,7 @@ class RequestLedgerMiddleware(BaseHTTPMiddleware):
 
         response = await call_next(request)
         try:
-            # The router fills scope["route"] during call_next, which is what
-            # turns /api/tasks/<uuid> back into /api/tasks/{task_id}.
-            route = request.scope.get("route")
-            template = getattr(route, "path", None) or path
+            template = route_template(request.scope) or path
             source = classify_source(request.headers, request.headers.get("user-agent", ""))
             bucket = hour_bucket()
             # Roll the previous hour first, so the first request of a new hour is
@@ -327,3 +359,26 @@ class RequestLedgerMiddleware(BaseHTTPMiddleware):
         except Exception:  # noqa: BLE001
             logger.debug("request ledger record failed", exc_info=True)
         return response
+
+
+class CpuMeterMiddleware:
+    """Charges each request's CPU to ``request <METHOD> <route template>`` (outermost layer).
+
+    Outermost so the other layers' work, refused requests included, counts as the
+    request's; what uvicorn does around it stays with its connection task. Requests
+    no route matched share one key, so stray paths cannot grow the rollup.
+    """
+
+    def __init__(self, app: ASGIApp, meter: CpuMeter | None = None) -> None:
+        self.app = app
+        self._meter = meter or cpu_meter
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        with self._meter.unit() as unit:
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                unit.key = f"request {scope.get('method', '')} {route_template(scope) or '(no route)'}"
