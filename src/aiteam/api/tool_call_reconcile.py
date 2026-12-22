@@ -2,8 +2,17 @@
 
 A tool event is posted once, as it happens; one the service was not there for, or too busy
 for, is not sent again. The call is in the session's transcript all the same. This module
-reads every transcript on from where it was last read and adds what the activity table
-lacks (docs/architecture-optimization-design.md §3.2).
+reads every transcript on from where it was last read and adds what the database lacks
+(docs/architecture-optimization-design.md §3.2).
+
+What a call leaves is its activity row and, for a few tools, records beside it
+(services.tool_call_records): who was dispatched, what was sent, asked or decided. The
+rows are written here, in one transaction with the position. The records beside them are
+the translator's: it is handed the payload of each event that never came, and writes what
+that event would have left at the time, and nothing that speaks of the present. An event
+came if its call's row is marked with it, which live handling does last. The records are
+written before the position is, and each is identified by its call: a process killed in
+between does it over, and leaves one of each.
 
 It runs when something ended, never on a timer:
 
@@ -30,16 +39,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from aiteam import one_shot_child
-from aiteam.clock import utc_now
+from aiteam.clock import parse_utc, utc_now
 from aiteam.services import claude_backfill_sources, transcript_tool_calls
+from aiteam.services.tool_call_records import IGNORED_TOOLS, leaves_records
 from aiteam.services.transcript_path import TranscriptRef, parse_transcript_path
-from aiteam.services.transcript_tool_calls import Batch, Position
+from aiteam.services.transcript_tool_calls import Batch, CallEnd, CallStart, Position
 from aiteam.storage.cc_session_config_dirs import CcSessionConfigDirStore
 from aiteam.storage.transcript_tool_calls import TranscriptToolCallStore
 from aiteam.types import Agent
@@ -48,6 +59,8 @@ logger = logging.getLogger(__name__)
 
 # The agent a transcript's calls belong to, registered if its own events were lost; None for none.
 OwnerOf = Callable[[str, TranscriptRef, Batch], Awaitable[Agent | None]]
+# Records what a tool event leaves beside its call's row: its payload, when it happened, the caller.
+RecordBeside = Callable[[dict[str, Any], datetime, Agent | None], Awaitable[None]]
 
 # Calls (starts and ends) of one read, written in one transaction.
 CALLS_PER_READ = 1000
@@ -58,12 +71,13 @@ _CHILD_TIMEOUT_S = 120.0
 
 
 class ToolCallReconciler:
-    """Reads transcripts on and fills in the calls the activity table lacks."""
+    """Reads transcripts on and fills in what the database lacks of their calls."""
 
-    def __init__(self, db_url: str, owner_of: OwnerOf) -> None:
+    def __init__(self, db_url: str, owner_of: OwnerOf, record_beside: RecordBeside) -> None:
         self._store = TranscriptToolCallStore(db_url)
         self._config_dirs = CcSessionConfigDirStore(db_url)
         self._owner_of = owner_of
+        self._record_beside = record_beside
         # One transcript at a time: the reads are CPU work, and a position has one writer.
         self._reading = asyncio.Lock()
         self._since: datetime | None = None
@@ -106,15 +120,49 @@ class ToolCallReconciler:
             batch = await _read(path, ref.session_id, position, since)
             if batch.position == position:
                 return
-            missing = await self._store.unrecorded(ref.session_id, batch.starts)
-            owner = await self._owner_of(path, ref, batch) if missing else None
-            await self._store.record(
-                path, batch.position, session_id=ref.session_id, agent_name=batch.agent_type,
-                agent_id=owner.id if owner else "", starts=missing if owner else [], ends=batch.ends)
-            if owner:
-                logger.info("Filled in %d tool calls of session %s from its transcript",
-                            len(missing), ref.session_id[:8])
+            await self._take_in(path, ref, batch)
             position, more = batch.position, batch.more
+
+    async def _take_in(self, path: str, ref: TranscriptRef, batch: Batch) -> None:
+        """Add what the database lacks of the calls of one read."""
+        starts = [call for call in batch.starts if call.tool_name not in IGNORED_TOOLS]
+        recorded = await self._store.recorded(ref.session_id, {call.tool_use_id for call in [*starts, *batch.ends]})
+        missing = [call for call in starts if call.tool_use_id not in recorded]
+        lost = _lost_events(starts, batch.ends, recorded)
+        payloads = await asyncio.to_thread(_payloads, path, ref, batch.agent_type, lost) if lost else []
+        owner = await self._owner_of(path, ref, batch) if missing or payloads else None
+        for payload, at in payloads:
+            await self._record_beside(payload, at, owner)
+        await self._store.record(
+            path, batch.position, session_id=ref.session_id, agent_name=batch.agent_type,
+            agent_id=owner.id if owner else "", starts=missing if owner else [], ends=batch.ends)
+        if owner:
+            logger.info("Filled in %d tool calls of session %s from its transcript, and what %d lost events "
+                        "leave beside theirs", len(missing), ref.session_id[:8], len(payloads))
+
+
+def _lost_events(
+    starts: Iterable[CallStart], ends: Iterable[CallEnd], recorded: Mapping[str, Collection[str]],
+) -> list[CallStart | CallEnd]:
+    """The starts and ends the host posted that did not get here."""
+
+    def came(phase: str, call: CallStart | CallEnd) -> bool:
+        return phase in recorded.get(call.tool_use_id, ())
+
+    turned_down = {end.tool_use_id for end in ends if not end.ran}
+    return [*(call for call in starts if not came("start", call) and call.tool_use_id not in turned_down),
+            *(call for call in ends if not came("end", call) and call.ran and call.started is not None)]
+
+
+def _payloads(
+    path: str, ref: TranscriptRef, agent_type: str, events: Iterable[CallStart | CallEnd],
+) -> list[tuple[dict[str, Any], datetime]]:
+    """The payloads of those events that leave more than their call's row, and when each happened."""
+    agent = {"agent_id": ref.cc_agent_id, "agent_type": agent_type} if ref.cc_agent_id else {}
+    with open(path, "rb") as file:
+        posted = [(transcript_tool_calls.hook_payload(file, ref.session_id, call, leaves_records), parse_utc(call.at))
+                  for call in events]
+    return [({**payload, **agent}, at) for payload, at in posted if payload is not None]
 
 
 async def _read(path: str, session_id: str, position: Position, since: datetime) -> Batch:

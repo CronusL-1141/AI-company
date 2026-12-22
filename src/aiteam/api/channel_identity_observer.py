@@ -42,13 +42,13 @@ from datetime import datetime
 
 from aiteam.api import channel_identity
 from aiteam.services.notices import ledger
+from aiteam.services.tool_call_records import CHANNEL_IDENTITY_TOOL as TOOL
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import SHARED_NAMES, TASK_MENTION_PREFIX, ChannelDeclarationState, ChannelSessionIdentity, HarnessId
 
 logger = logging.getLogger(__name__)
 
-TOOL = "channel_identity"
 ACK_TOOL = "channel_read_ack"
 # How each host names this server's tools: Claude Code keeps the server name, Codex
 # turns its dashes into underscores.

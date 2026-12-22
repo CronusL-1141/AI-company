@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from datetime import timedelta
 
 import pytest
 
 from aiteam.clock import parse_utc
-from aiteam.services.transcript_tool_calls import Position, read
+from aiteam.services.transcript_tool_calls import Position, hook_payload, read
 from tests.cc_transcripts import Call, Transcript
 
 SESSION = "11111111-2222-4333-8444-555555555555"
@@ -58,6 +59,58 @@ def test_a_failed_call_says_why(main, content, error):
                                     "content": content}]}, toolUseResult="Error: x")
     (end,) = _read(main).ends
     assert (end.error, end.output_summary) == (error, "")
+
+
+def test_a_call_the_host_turned_down_never_ran(main):
+    main.run(Call("toolu_1", text="<tool_use_error>File has not been read yet.</tool_use_error>", failed=True))
+    main.run(Call("toolu_2", text="Exit code 1", failed=True))
+    assert [end.ran for end in _read(main).ends] == [False, True]
+
+
+@pytest.mark.parametrize("call", [
+    Call("toolu_1", "SendMessage", {"to": "main", "message": "x" * 100_000}, {"success": True, "message": "sent"}),
+    Call("toolu_1", "mcp__x__y", {}, [{"type": "text", "text": "blocks"}]),
+    Call("toolu_1", failed=True, text="Exit code 1"),
+], ids=["long", "blocks", "failed"])
+@pytest.mark.parametrize("agent", [False, True], ids=["main session", "sub-agent"])
+def test_what_the_host_posted_is_read_again_from_the_calls_lines(main, call, agent):
+    transcript = main.subagent("a0", "builder") if agent else main
+    transcript.start(Call("toolu_0"), call)
+    transcript.end(Call("toolu_0"))
+    transcript.end(call)
+    batch = _read(transcript)
+    start, end = batch.starts[1], batch.ends[1]
+    assert len(json.dumps(asdict(batch))) < 2_000  # nothing whole is carried along
+    with transcript.path.open("rb") as file:
+        started, ended = (hook_payload(file, SESSION, which, lambda payload: True) for which in (start, end))
+        assert hook_payload(file, SESSION, end, lambda payload: payload["tool_name"] == "Glob") is None
+    its_own = {"transcript_path", "agent_id", "agent_type"}  # known from the file's place, not its lines
+    posted = [{key: value for key, value in transcript.live(event, call).items() if key not in its_own}
+              for event in ("PreToolUse", "PostToolUseFailure" if call.failed else "PostToolUse")]
+    assert started == posted[0] and ended == posted[1] | {"duration_ms": 500}
+
+
+def test_the_calls_without_a_result_yet_go_with_the_position(main):
+    main.run(Call("toolu_0"))
+    line = main.path.stat().st_size
+    main.start(Call("toolu_1"))
+    first = _read(main)
+    assert first.position.open == {"toolu_1": line}
+    main.run(Call("toolu_2"))
+    second = _read(main, first.position)
+    assert second.position.open == {"toolu_1": line}
+    main.end(Call("toolu_1"))
+    last = _read(main, second.position)
+    assert [end.started for end in last.ends] == [line] and last.position.open == {}
+
+
+def test_a_call_that_is_no_longer_where_it_was_is_not_taken_for_another(main):
+    main.run(Call("toolu_1"))
+    start = _read(main).starts[0]
+    main.path.unlink()
+    main.run(Call("toolu_2"))
+    with main.path.open("rb") as file, pytest.raises(ValueError, match="no longer"):
+        hook_payload(file, SESSION, start, lambda payload: True)
 
 
 def test_calls_quoted_by_other_lines_are_not_calls(main):
@@ -131,6 +184,7 @@ def test_what_was_written_before_the_cutoff_is_passed_over(main):
     batch = _read(main, since=since)
     assert _started(batch) == ["toolu_new"]
     assert _ended(batch) == ["toolu_straddling", "toolu_new"]  # may close a row that is still running
+    assert [end.started is None for end in batch.ends] == [True, False]
 
 
 @pytest.mark.parametrize("mark", [{"requestSessionId": ANOTHER}, {"forkedFrom": {"sessionId": ANOTHER}},

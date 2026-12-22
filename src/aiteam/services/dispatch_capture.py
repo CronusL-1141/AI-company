@@ -101,7 +101,8 @@ def _duration_ms(payload: dict) -> int:
 
 def _record(payload: dict, kind: DispatchKind, at: datetime, *, activity_id: str | None,
             caller_agent_id: str | None, subject_host_id: str | None, title: Any = "",
-            agent_type: Any = "", model: Any = "", body: Any = "") -> AgentDispatch:
+            agent_type: Any = "", model: Any = "", body: Any = "",
+            source: DispatchSource = DispatchSource.HOOK) -> AgentDispatch:
     session_id = str(payload.get("session_id") or "")
     if payload.get("harness") == HarnessId.CODEX:
         harness = HarnessId.CODEX
@@ -115,7 +116,7 @@ def _record(payload: dict, kind: DispatchKind, at: datetime, *, activity_id: str
         subject_host_id=subject_host_id, harness=harness,
         title=_text(title, DISPATCH_TITLE_CHARS), agent_type=_text(agent_type, 100),
         model=_text(model, 100), body_head=_text(body, DISPATCH_BODY_CHARS),
-        occurred_at=at, source=DispatchSource.HOOK,
+        occurred_at=at, source=source,
     )
 
 
@@ -141,17 +142,18 @@ def _cc_dispatch(payload: dict, tool_input: dict, response: dict, at: datetime,
     return [_record(payload, DispatchKind.DISPATCH, at, body=prompt, **common)]
 
 
-def dispatch_records(payload: dict, *, caller_agent_id: str | None, activity_id: str | None,
-                     at: datetime) -> list[AgentDispatch]:
+def dispatch_records(payload: dict, *, caller_agent_id: str | None, activity_id: str | None, at: datetime,
+                     source: DispatchSource = DispatchSource.HOOK) -> list[AgentDispatch]:
     """The records one completed tool call makes; empty for any other tool call.
 
     ``activity_id`` is the agent_activities row the hook keeps for this call (None
-    when the call has no id to key it by); ``at`` is when the call completed.
+    when the call has no id to key it by); ``at`` is when the call completed; ``source``
+    is who read it.
     """
     tool_name = payload.get("tool_name")
     if tool_name not in DISPATCH_TOOLS or not payload.get("session_id"):
         return []
-    common: dict[str, Any] = {"activity_id": activity_id, "caller_agent_id": caller_agent_id}
+    common: dict[str, Any] = {"activity_id": activity_id, "caller_agent_id": caller_agent_id, "source": source}
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     response = payload.get("tool_response")

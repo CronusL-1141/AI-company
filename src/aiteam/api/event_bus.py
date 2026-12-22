@@ -13,7 +13,7 @@ from aiteam.config import settings as cfg
 from aiteam.integrations.notifier import send_webhook
 from aiteam.storage.connection import after_commit
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import Event
+from aiteam.types import Event, EventType
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,9 @@ class EventBus:
         entity_type: str | None = None,
         state_snapshot: dict | None = None,
         timestamp: datetime | None = None,
-    ) -> Event:
+        event_id: str | None = None,
+        tell: bool = True,
+    ) -> Event | None:
         """Emit an event: 1) write to database 2) broadcast via WS and notify.
 
         Inside a unit of work (aiteam.storage.connection) 2) waits for its commit.
@@ -70,20 +72,34 @@ class EventBus:
                             Keep small: include only id, status, title, assigned_to etc.
             timestamp: When it happened, if not now (a redelivered hook event
                        carries its original time).
+            event_id: The id to store it under, for an event that can come more than
+                      once: with one there already, nothing is written and nobody told.
+                      Such an event has no state_snapshot.
+            tell: False for an event that is recorded long after it happened: 2) is left out.
 
         Returns:
-            The persisted Event object.
+            The persisted Event object; None when ``event_id`` was there already.
         """
-        event = await self._repo.create_event(
-            event_type, source, data,
-            entity_id=entity_id,
-            entity_type=entity_type,
-            state_snapshot=state_snapshot,
-            **({"timestamp": timestamp} if timestamp is not None else {}),
-        )
-        announce = partial(_announce, event_type, source, data, event.timestamp)
-        if not after_commit(announce):
-            await announce()
+        if event_id is None:
+            event = await self._repo.create_event(
+                event_type, source, data,
+                entity_id=entity_id,
+                entity_type=entity_type,
+                state_snapshot=state_snapshot,
+                **({"timestamp": timestamp} if timestamp is not None else {}),
+            )
+        else:
+            event = Event(id=event_id, type=EventType(event_type), source=source, data=data,
+                          entity_id=entity_id, entity_type=entity_type, timestamp=timestamp or utc_now())
+            if not await self._repo.create_event_once(
+                event_id, event_type, source, data, entity_id=entity_id, entity_type=entity_type,
+                timestamp=event.timestamp,
+            ):
+                return None
+        if tell:
+            announce = partial(_announce, event_type, source, data, event.timestamp)
+            if not after_commit(announce):
+                await announce()
         return event
 
 

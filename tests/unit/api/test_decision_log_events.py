@@ -93,8 +93,5 @@ async def test_unrelated_tool_emits_no_decision(translator):
 @pytest.mark.asyncio
 async def test_retired_meeting_start_name_is_gone(translator):
     """旧字面量 meeting_start 不是真工具名，不该再有任何分支认它。"""
-    import inspect
-
-    src = inspect.getsource(HookTranslator._on_pre_tool_use)
-    assert '"meeting_start"' not in src
-    assert '"meeting_create"' in src
+    captured = await _run(translator, "mcp__ai-team-os__meeting_start", {"topic": "旧名"})
+    assert not [t for t, _ in captured if t.startswith("decision.")]
