@@ -69,13 +69,13 @@ class SelfChecks:
 
     def __init__(self, monkeypatch):
         from aiteam.runtime import restart
-        from aiteam.storage.schema_generation import SCHEMA_GENERATION
+        from aiteam.storage.schema_generation import READABLE_GENERATION
 
         self.checked = []
         self.broken = {}
-        self.known = {}
+        self.known = {}  # Build -> the highest database structure it reads, where not this code's.
         self.contracts = {}
-        self._newest = SCHEMA_GENERATION
+        self._newest = READABLE_GENERATION
         monkeypatch.setattr(restart, "subprocess", SimpleNamespace(**vars(subprocess) | {"run": self._run}))
 
     def _run(self, command, *, env, check, timeout, **_options):
@@ -88,7 +88,7 @@ class SelfChecks:
         known = self.known.get(build, self._newest)
         error = self.broken.get(build, "")
         try:
-            with mock.patch.object(schema_generation, "SCHEMA_GENERATION", known):
+            with mock.patch.object(schema_generation, "READABLE_GENERATION", known):
                 schema_generation.refuse_newer(Path(command[-1]))
         except schema_generation.SchemaTooNew as exc:
             error = f"aiteam.storage.schema_generation.SchemaTooNew: {exc}"
@@ -97,7 +97,7 @@ class SelfChecks:
         return subprocess.CompletedProcess(command, 0, stderr="", stdout=json.dumps({
             "source_file": str((code / "aiteam/api/app.py").resolve()),
             "launcher_file": str((code / "aiteam/runtime/serve.py").resolve()),
-            "version": "1.19.0", "schema_generation": known,
+            "version": "1.19.0", "schema_generation": schema_generation.SCHEMA_GENERATION,
             "contract": self.contracts.get(build, CONTRACT_WINDOW.model_dump()),
         }))
 

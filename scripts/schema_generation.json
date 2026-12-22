@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "c370471f1f1a7d026c59af72b0ddf449d04b2b5c2caad96324228bf67420f1e5",
-  "reason": "agent_activities 加可空列 ended_at 与 tool_events（工具事件读自活动行的阶段及其额外字段）和 tool_events 非空行上的局部索引；codex_usage_source_cursors 加可空列 ledger_seen（放在 payload 外，旧版本校验 payload 时不会遇到不认识的字段）；删 4 个多余索引（三个复合索引的左前缀、一个只有一个取值的列），旧代码不建也不用它们；启动时删掉读路径不再取的旧身份游标行，旧代码同样不读（任务 c1ab91a7）。旧代码不读新列，照旧写工具事件到 events 表，新代码照样列出，都是旧代码处理得了的改动，结构代号不动"
+  "migration_digest": "271ba4086876d775a6e438f7d448dff811b2c2648072e2f3e16d07ed682fd156",
+  "reason": "agent_activities 的 input_summary、output_summary 与 codex_usage_observations.payload 换成能读压缩值的列类型（storage/compressed_columns.py），建出的列声明仍是 TEXT 与 JSON，表、索引、触发器都不变；本版写入的仍全是文本，旧代码照旧能读写，代号不动（任务 e689f6c2）。开始写压缩值的那一版抬到第 2 代，本版已能打开第 2 代的库（READABLE_GENERATION）"
 }

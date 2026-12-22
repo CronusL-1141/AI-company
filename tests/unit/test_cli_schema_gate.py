@@ -20,7 +20,7 @@ from aiteam.cli.app import app
 from aiteam.storage.connection import close_db
 from aiteam.storage.local_service import hold_service_lock
 from aiteam.storage.repository import StorageRepository
-from aiteam.storage.schema_generation import SCHEMA_GENERATION
+from aiteam.storage.schema_generation import READABLE_GENERATION
 from aiteam.sync import cli as sync_cli
 from aiteam.sync import node as sync_node
 from unit._data_dir_migration_fixtures import (
@@ -34,7 +34,7 @@ from unit._data_dir_migration_fixtures import (
 )
 
 FUTURE_VERSION = "future-test-install"
-FUTURE_GENERATION = SCHEMA_GENERATION + 1
+FUTURE_GENERATION = READABLE_GENERATION + 1
 
 
 def _write_future_generation(conn: sqlite3.Connection) -> None:

@@ -101,6 +101,16 @@ def test_verdict_names_what_moved_alone():
     assert "SCHEMA_GENERATION 是 4" in generation_alone
 
 
+@pytest.mark.parametrize(("readable", "holds"), [(2, False), (3, True), (4, True), (5, False)])
+def test_the_readable_generation_is_this_codes_or_the_next(tmp_path, readable, holds):
+    """Lower, the code would refuse its own database; two higher, it would claim one nobody has defined."""
+    source = tmp_path / "schema_generation.py"
+    source.write_text(f"SCHEMA_GENERATION = 3\n\nREADABLE_GENERATION = {readable}\n", encoding="utf-8")
+    problems = checker.readable_problems(checker.code_generation(source), checker.readable_generation(source))
+    assert (problems == []) is holds
+    assert holds or f"READABLE_GENERATION 是 {readable}" in problems[0]
+
+
 def test_the_recorded_digest_is_this_trees():
     record = json.loads(checker.RECORD.read_text(encoding="utf-8"))
     assert checker.verdict(record, checker.migration_digest(), checker.code_generation()) == []

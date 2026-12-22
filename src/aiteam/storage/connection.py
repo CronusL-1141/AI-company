@@ -1294,8 +1294,8 @@ def _unmarked_empty_database(sync_conn: object) -> bool:
 async def init_db(db_url: str | None = None) -> None:
     """Initialize the database and create all tables.
 
-    A database of a later schema generation than this code is refused first
-    (``SchemaTooNew``), read-only, before anything connects to it; otherwise its
+    A database of a later schema generation than this code reads is refused first
+    (``SchemaTooNew``), read-only, before anything connects to it; otherwise a lower
     generation is raised to this code's along with the tables (aiteam.storage.schema_generation).
     If using SQLite and the parent directory of the database file does not exist,
     the directory is created automatically. A SQLite database built here from

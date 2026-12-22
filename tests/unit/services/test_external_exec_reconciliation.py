@@ -5,6 +5,7 @@ import json
 from sqlalchemy import insert
 
 from aiteam.mcp.tools import external_exec as mcp_module
+from aiteam.storage.codex_usage_journal import observation_row
 from aiteam.storage.connection import get_session
 from aiteam.storage.models import CodexUsageObservationModel
 from aiteam.types import CodexUsageObservation, CodexUsageTokens, ExternalExecReconciliation
@@ -124,15 +125,7 @@ def test_complete_pricing_metadata_is_not_misreported_as_missing_fields(client):
             usage=CodexUsageTokens(input_tokens=100),
         )
         async with get_session(repository._db_url) as session:
-            session.add(
-                CodexUsageObservationModel(
-                    observation_id=observation.observation_id,
-                    source_id=observation.source_id,
-                    source_namespace=observation.source_namespace,
-                    saved_at=observation.saved_at,
-                    payload=observation.model_dump(mode="json"),
-                )
-            )
+            session.add(CodexUsageObservationModel(**observation_row(observation, 1)))
 
     connected.portal.call(populate)
     data = connected.get("/api/external-execs/reconciliation").json()["data"]

@@ -1,7 +1,8 @@
 """Rows of synced tables as they travel between nodes: their shape, key and stored form.
 
 A row travels as its stored columns (``SELECT *``: text, numbers, NULL; JSON columns
-as their text), keyed like its change-log entries (aiteam.sync.tables ``sync_key``).
+as their text; a text stored compressed as that text), keyed like its change-log entries
+(aiteam.sync.tables ``sync_key``).
 ``Rows`` reads them on one synchronous SQLAlchemy connection inside the caller's
 transaction; what a node does with a row it receives depends on the face: an edge's
 replica takes the center's shared rows (aiteam.sync.replica), the center takes an
@@ -11,7 +12,8 @@ edge's session rows by their owner (aiteam.sync.intake).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from functools import cache
 from typing import Any, NamedTuple
 
 from sqlalchemy import Table
@@ -100,12 +102,12 @@ class Rows:
         return json.dumps([row[c] for c in columns], separators=(",", ":"), ensure_ascii=False)
 
     def read(self, table: str, pk: str) -> dict[str, Any] | None:
-        """The stored row under this sync key, or None."""
+        """The row under this sync key as it travels, or None."""
         table_shape = self.shape(table)
         result = self.conn.exec_driver_sql(
             f"SELECT * FROM {quote(table)} WHERE {table_shape.where_key()}", tuple(table_shape.key_values(pk)))
         row = result.mappings().first()
-        return dict(row) if row is not None else None
+        return as_text(table, row) if row is not None else None
 
     def upsert(self, table: str, row: Mapping[str, Any], columns: list[str],
                keep: frozenset[str] = frozenset()) -> None:
@@ -136,6 +138,27 @@ class Rows:
             f"SELECT {columns} FROM {quote(table)}").mappings()}
 
 
+@cache
+def _compressible(table: str) -> dict[str, Callable[[Any], Any]]:
+    """The table's columns that may hold compressed text, each with what reads a stored value of it."""
+    # Not at the top: the storage package imports this module (through its change log).
+    from aiteam.storage.compressed_columns import CompressedJSON, CompressedText
+    from aiteam.storage.models import Base
+
+    return {column.name: column.type.plain for column in Base.metadata.tables[table].columns
+            if isinstance(column.type, (CompressedJSON, CompressedText))}
+
+
+def as_text(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A row read with ``SELECT *``, with the text of every value stored compressed.
+
+    The form in which a row leaves its node, so that the other side reads it whatever its
+    version (and JSON carries it: it has no bytes), and in which rows of two databases are
+    compared, where one text may be compressed on one side only.
+    """
+    return dict(row) | {name: read(row[name]) for name, read in _compressible(table).items() if name in row}
+
+
 def stored_form(table: Table, values: Mapping[str, Any]) -> dict[str, Any]:
     """``values`` (attribute values of an ORM row) as the database stores them.
 
@@ -148,4 +171,4 @@ def stored_form(table: Table, values: Mapping[str, Any]) -> dict[str, Any]:
     for name, value in values.items():
         processor = table.columns[name].type.dialect_impl(_DIALECT).bind_processor(_DIALECT)
         stored[name] = processor(value) if processor is not None else value
-    return stored
+    return as_text(table.name, stored)

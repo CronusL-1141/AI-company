@@ -33,11 +33,14 @@ function Row({ item, onOpen, lead, trail }: {
   );
 }
 
-function List({ title, count, empty, children }: { title: string; count?: number; empty: string | false; children: React.ReactNode }) {
+/** `led`: every row begins with a lead, so the rows share their columns. */
+function List({ title, count, empty, led = false, children }: {
+  title: string; count?: number; empty: string | false; led?: boolean; children: React.ReactNode;
+}) {
   return (
     <section className="d-block" aria-label={title}>
       <h3>{title}{count ? <span className="num"> {count}</span> : null}</h3>
-      <div className="d-rows">{empty ? <p className="d-none">{empty}</p> : children}</div>
+      <div className={cn('d-rows', led && !empty && 'led')}>{empty ? <p className="d-none">{empty}</p> : children}</div>
     </section>
   );
 }
@@ -90,7 +93,7 @@ export function WallSummary({ digest, filter, onFilter, onOpen, onShowDone }: {
         <span>{t.tasks.metaCreated(digest.created_7d)}</span>
       </p>
       <div className="d-sides three">
-        <List title={t.tasks.overviewRecent} empty={digest.recent.length === 0 && t.tasks.overviewRecentEmpty}>
+        <List led title={t.tasks.overviewRecent} empty={digest.recent.length === 0 && t.tasks.overviewRecentEmpty}>
           {digest.recent.map((item) => {
             const status = statusConfig(item.status, t);
             return (
@@ -117,7 +120,7 @@ export function WallSummary({ digest, filter, onFilter, onOpen, onShowDone }: {
             </FoldToggle>
           )}
         </List>
-        <List title={t.desk.next} empty={digest.top.length === 0 && t.tasks.overviewTopEmpty}>
+        <List led title={t.desk.next} empty={digest.top.length === 0 && t.tasks.overviewTopEmpty}>
           {digest.top.map((item) => (
             <Row key={item.id} item={item} onOpen={onOpen} lead={<PriorityTag priority={item.priority} />}
               trail={<span className="lead num end">{t.tasks.wallDays(days(item.wall_days))}</span>} />

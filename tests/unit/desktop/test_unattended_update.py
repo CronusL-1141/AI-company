@@ -536,17 +536,24 @@ def test_an_open_window_does_not_update_under_running_tasks_or_change_the_databa
     page, opened = window("1.3.0", "newer")
     assert page["ok"] and "任务" in page["notice"] and opened == ["old", "old"]
     program.busy = False
-
-    def generation(root, build):
-        package = layout.code_root(root / "versions" / build) / "aiteam/storage/schema_generation.py"
-        package.write_text(f"SCHEMA_GENERATION = {2 if build == 'migrating' else 1}\n")
-
-    build_payload(program.root.parent / "migrating", "migrating", "2.0.0")
-    generation(program.root.parent / "migrating", "migrating")
-    generation(program.root, "old")
+    _migrating_release(program, installed="SCHEMA_GENERATION = 1\n")
     page, opened = window("2.0.0", "migrating")
     assert "升级后不能退回旧版" in page["notice"] and opened == ["old", "old"]
     assert not program.effects and layout.selected_version(program.root).name == "old"
+
+
+def _migrating_release(program, *, installed):
+    """An installer whose release raises the database to generation 2, over a program that declares *installed*."""
+    medium = program.root.parent / "migrating"
+    build_payload(medium, "migrating", "2.0.0")
+    for root, build, declared in ((medium, "migrating", "SCHEMA_GENERATION = 2\n"), (program.root, "old", installed)):
+        (layout.code_root(root / "versions" / build) / "aiteam/storage/schema_generation.py").write_text(declared)
+
+
+def test_an_open_window_updates_when_the_installed_release_reads_what_the_new_one_writes(program, window):
+    _migrating_release(program, installed="SCHEMA_GENERATION = 1\nREADABLE_GENERATION = 2\n")
+    page, opened = window("2.0.0", "migrating")
+    assert page["notice"] == "已更新到 2.0.0。" and opened == ["old", "migrating"]
 
 
 def test_the_structure_a_release_writes_is_read_without_running_it():

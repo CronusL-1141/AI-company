@@ -261,7 +261,7 @@ def test_tables_read_past_the_deadline_never_answer_empty(procfs, monkeypatch):
 @pytest.mark.parametrize("answer", [
     subprocess.TimeoutExpired(["lsof"], 3),
     FileNotFoundError("lsof"),
-    Mock(returncode=1, stdout="", stderr="lsof: WARNING: can't stat() nfs file system\n"),
+    Mock(returncode=1, stdout="", stderr="lsof: WARNING: compiled for a different kernel\n"),
     Mock(returncode=2, stdout="", stderr=""),
     Mock(returncode=0, stdout="pnot-a-pid\n", stderr=""),
     Mock(returncode=0, stdout="p111\nn10.0.0.1:43123\n", stderr="lsof: can't read process 222\n"),
@@ -286,6 +286,41 @@ def test_lsof_warning_with_some_listeners_reports_partial_result(monkeypatch):
     with pytest.raises(listeners.UnverifiedListenersError, match="lsof") as raised:
         listeners._lsof_listener_pids(PORT)
     assert raised.value.pids == {111}
+
+
+# As lsof 4.91 on macOS prints them for two disk images the system mounted as root.
+_MOUNT_WARNINGS = "".join(
+    f"lsof: WARNING: can't stat() hfs file system /private/var/folders/zz/x_n0000000000000/T/{image}.ioamount\n"
+    f"      Output information may be incomplete.\n"
+    f'      assuming "dev={device}" from mount table\n'
+    for image, device in (("D6A3AE8D-1DE0", "100001c"), ("BB40F9E6-42FF", "100001e")))
+
+
+def _lsof_answers(monkeypatch, returncode: int, stdout: str, stderr: str) -> None:
+    monkeypatch.setattr(listeners.subprocess, "run", Mock(return_value=Mock(
+        returncode=returncode, stdout=stdout, stderr=stderr)))
+
+
+def test_mounts_lsof_cannot_stat_leave_the_listeners_verified(monkeypatch):
+    _lsof_answers(monkeypatch, 0, f"p111\nn127.0.0.1:{PORT}\n", _MOUNT_WARNINGS)
+    assert listeners._lsof_listener_pids(PORT) == {111}
+    _lsof_answers(monkeypatch, 1, "", _MOUNT_WARNINGS)
+    assert listeners._lsof_listener_pids(PORT) == set()
+
+
+@pytest.mark.parametrize("stderr", [
+    _MOUNT_WARNINGS + "lsof: can't read process 222\n",
+    "lsof: can't read process 222\n" + _MOUNT_WARNINGS,
+    _MOUNT_WARNINGS + "      process 222 skipped\n",
+], ids=["after", "before", "indented"])
+def test_another_complaint_among_the_mount_warnings_is_unverified(monkeypatch, stderr):
+    _lsof_answers(monkeypatch, 0, f"p111\nn127.0.0.1:{PORT}\n", stderr)
+    with pytest.raises(listeners.UnverifiedListenersError, match="process 222") as raised:
+        listeners._lsof_listener_pids(PORT)
+    assert raised.value.pids == {111}
+    _lsof_answers(monkeypatch, 1, "", stderr)
+    with pytest.raises(listeners.UnverifiedListenersError, match="process 222"):
+        listeners._lsof_listener_pids(PORT)
 
 
 @needs_permissions

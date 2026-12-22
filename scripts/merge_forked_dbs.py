@@ -108,7 +108,7 @@ from aiteam.storage.models import Base, TaskMemoModel  # noqa: E402
 from aiteam.storage.partition import claude_agent_source, import_origin, is_imported  # noqa: E402
 from aiteam.storage.usage_imports import available_name  # noqa: E402
 from aiteam.sync.merge import STATUS_RANKS, decode, revision_of  # noqa: E402
-from aiteam.sync.rows import quote, stored_form  # noqa: E402
+from aiteam.sync.rows import as_text, quote, stored_form  # noqa: E402
 from aiteam.sync.tables import (  # noqa: E402
     DEAD_TABLES,
     LOCAL_COLUMNS,
@@ -644,7 +644,11 @@ class Merger:
         join = f"FROM {edge} e JOIN {center} x ON {on} WHERE {differs} ORDER BY {order}"
         edge_rows = self._rows(f"SELECT e.* {join}")
         center_rows = self._rows(f"SELECT x.* {join}")
-        return zip(edge_rows, center_rows, strict=True)
+        for edge_row, center_row in zip(edge_rows, center_rows, strict=True):
+            # The same text may be stored compressed on one side only: no difference.
+            edge_text, center_text = as_text(table, edge_row), as_text(table, center_row)
+            if any(edge_text[c] != center_text[c] for c in compared):
+                yield edge_row, center_row
 
     def _lone_sql(self, table: str, key: tuple[str, ...], here: str, there: str, what: str) -> str:
         return (f"SELECT {what} FROM {self._source_rows(table, here)} h WHERE NOT EXISTS "
@@ -680,7 +684,8 @@ class Merger:
         clocks = (_session_clock(table, edge_row, lambda team: self._team_activity("e", team)),
                   _session_clock(table, center_row, lambda team: self._team_activity("c", team)))
         center_wins = _center_later(*clocks)
-        winner, chosen, other = (CENTER, center_row, edge_row) if center_wins else (EDGE, edge_row, center_row)
+        edge_text, center_text = as_text(table, edge_row), as_text(table, center_row)
+        winner, chosen, other = (CENTER, center_text, edge_text) if center_wins else (EDGE, edge_text, center_text)
         for name in compared:
             if chosen[name] != other[name]:
                 self._conflict(table, key, edge_row, name, winner, chosen[name], other[name], "session_owner")

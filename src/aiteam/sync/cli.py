@@ -339,7 +339,7 @@ def session_face_differences(edge_db: Path, center_db: Path, node: str) -> list[
     per database (SESSION_RENUMBERED) is compared by the edge's number.
     """
     from aiteam.storage.partition import driver_sql, edge_origins
-    from aiteam.sync.rows import Rows
+    from aiteam.sync.rows import Rows, as_text
     from aiteam.sync.tables import SESSION_RENUMBERED, SESSION_TABLES
 
     owned, owners = driver_sql(edge_origins(node))
@@ -351,7 +351,7 @@ def session_face_differences(edge_db: Path, center_db: Path, node: str) -> list[
             local, kept = SESSION_RENUMBERED.get(table, ("", ""))
             found = {}
             for row in conn.exec_driver_sql(f'SELECT * FROM "{table}" WHERE {owned}', owners).mappings():
-                image = dict(row)
+                image = as_text(table, row)
                 if local:
                     number = image.pop(kept)
                     image[local] = number if number is not None else image[local]
