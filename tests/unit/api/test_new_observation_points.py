@@ -14,6 +14,7 @@ import pytest_asyncio
 
 from aiteam.api import background_jobs
 from aiteam.api.hook_translator import HookTranslator
+from aiteam.services.tool_call_text import input_summary
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import EventType
@@ -67,17 +68,14 @@ class TestInputSummaries:
         ],
     )
     def test_the_identifying_field_wins(self, tool, tool_input, expected):
-        t = HookTranslator(repo=None, event_bus=None)  # type: ignore[arg-type]
-        assert t._extract_input_summary(tool, tool_input) == expected
+        assert input_summary(tool, tool_input) == expected
 
     def test_unknown_tools_keep_the_old_fallback(self):
-        t = HookTranslator(repo=None, event_bus=None)  # type: ignore[arg-type]
-        assert t._extract_input_summary("Bash", {"command": "ls"}) == "ls"
-        assert t._extract_input_summary("Edit", {"file_path": "/a/b.py"}) == "/a/b.py"
+        assert input_summary("Bash", {"command": "ls"}) == "ls"
+        assert input_summary("Edit", {"file_path": "/a/b.py"}) == "/a/b.py"
 
     def test_summaries_are_capped(self):
-        t = HookTranslator(repo=None, event_bus=None)  # type: ignore[arg-type]
-        assert len(t._extract_input_summary("ExitPlanMode", {"plan": "x" * 9999})) == 200
+        assert len(input_summary("ExitPlanMode", {"plan": "x" * 9999})) == 200
 
 
 class TestDecisionMoments:

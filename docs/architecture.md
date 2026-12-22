@@ -87,6 +87,28 @@ I17（授信锁与清单一致）、I18（AGENTS.md ≡ CLAUDE.md + 标准头）
 
 所有跨模块共享类型只定义/引用 `src/aiteam/types.py`（CLAUDE.md 核心约束）。
 
+## 工具调用的记录与补账
+
+一次 Claude Code 工具调用是活动表（`agent_activities`）里的一行，主键由会话 id 与宿主的工具调用 id 派生
+（`aiteam.ids.cc_tool_activity_id`），开始与结束两个事件写的是同一行。事件只发一次，服务不在或太忙时丢掉的，
+由服务端从会话记录（transcript）补上（`src/aiteam/api/tool_call_reconcile.py`）：
+
+- **什么时候读**：每轮结束与会话结束（Stop、SessionEnd）读该会话及其子 agent 的会话记录，子 agent 结束
+  （SubagentStop）读它自己的那份，服务启动时读停机期间写过的全部会话记录。没有定时器。
+- **从哪接着读**：本机表 `cc_transcript_positions` 记着每份文件读到哪、之前那段内容的摘要。位置与补的行在同一个
+  事务里提交，进程随时被杀都不漏不重。只算写完整的行，事件到达时还没落盘的几行由下一次读到。
+- **补什么**：库里没有的调用补一行；还停在 running、记录里已有结果的，用结果收尾；已结束的行一律不改。没有结果的
+  调用保持 running。补的内容与实时记录同一套取法（`src/aiteam/services/tool_call_text.py`），归属也走同一条路；
+  派工事件整个丢了的子 agent，按会话记录旁边的 `.meta.json` 补登记，状态是 waiting，不当作正在工作。
+- **怎么认出来**：补的那一相在 `tool_events` 里带 `recorded_from: "transcript"`，事件列表里也看得到。补的行不实时推送。
+- **不补历史**：只算这份数据库第一次由带本功能的版本启动之后开始的调用，那个时刻存在 `cc_transcript_cutoff`。用时刻
+  而不是「第一次见到时的文件末尾」作界线，是因为文件可能很晚才被见到（某个配置目录还没有会话报过），那时它的末尾
+  已经越过了该补的部分。
+- **分叉来的行不算**：分叉会话与分叉子 agent 的文件开头带着原会话的行，按宿主写的标记跳过，规则在
+  `src/aiteam/services/transcript_tool_calls.py`。
+
+只补活动表。派工记录（`agent_dispatches`）与 `decision.*`、`cc.message_sent` 这类由工具事件带出的旁路记录不在其中。
+
 ## 可能压缩存放的列
 
 `codex_usage_observations.payload` 与 `agent_activities` 的 `input_summary`、`output_summary`：同一列里，
