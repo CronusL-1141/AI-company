@@ -488,31 +488,40 @@ function boardAt(href) {
   return { board, walls: [...new Set(board.queries.filter((q) => q.queryKey[0] === 'project-task-wall').map((q) => q.queryKey[1]))] };
 }
 
-test("the overview's project and a project's page each lead to its task board, from the line of its facts", () => {
-  /** The one link a page shows in the task board's words, and the line of facts it ends. */
+test("the overview's project and a project's page each lead to its task board, by a button beside the page's other one", () => {
+  const isLink = (node) => node.type === 'a';
+  /** The one link a page shows in the task board's words, and the heading it stands in. */
   const toWall = (h) => {
     const title = h.load('components/layout/Header.tsx').pageTitle('/tasks', h.t.nav);
-    const named = (node) => node.type === 'a' && textOf(node) === title;
-    const lines = all(h.render(), (node) => node.type === 'p' && all(node, named).length > 0);
-    assert.equal(lines.length, 1, 'one way to the task board, in a line of facts');
-    return { href: all(lines[0], named)[0].props.href, line: textOf(lines[0]).slice(0, -title.length) };
+    const tree = h.render();
+    const named = (node) => isLink(node) && textOf(node) === title;
+    assert.equal(all(tree, named).length, 1, 'one way to the task board');
+    const [header] = all(tree, (node) => node.type === 'header' && all(node, named).length > 0);
+    assert.ok(header, 'in the heading');
+    return { link: all(header, named)[0], header };
   };
   for (const lang of ['zh', 'en']) {
     // Given the overview with Beta picked, its week's pace read or not (yet)
     for (const pace of [digest, undefined]) {
       const h = deskPage({ lang, pace });
-      // When the way to the task board is followed, Then it ends the pace line and opens Beta's board
-      const { href, line } = toWall(h);
+      // Then the way to Beta's board is the same button as the one that opens the project, just before it
+      const { link, header } = toWall(h);
+      const links = all(header, isLink);
+      const open = links.findIndex((node) => textOf(node) === h.t.desk.openProject);
+      assert.equal(links[open - 1], link, lang);
+      assert.equal(link.props.className, links[open].props.className, lang);
+      assert.deepEqual(boardAt(link.props.href).walls, ['p2'], lang);
       const p = h.t.desk.pace;
-      assert.equal(line, pace ? [p.created(6), p.closed(4), p.stale(1), p.failed(1)].join('') : '', `${lang}: the pace line`);
-      assert.deepEqual(boardAt(href).walls, ['p2'], lang);
+      const line = [p.created(6), p.closed(4), p.stale(1), p.failed(1)].join('');
+      assert.equal(all(h.render(), (node) => node.type === 'p' && textOf(node) === line).length, pace ? 1 : 0, `${lang}: the pace line`);
     }
-    // Given a project's page, When the way to the task board is followed, Then it ends the line of the project's facts
+    // Given a project's page, Then its board is a button in the heading, and the line of facts says facts only
     const h = projectPage({ lang });
     const d = h.t.projectDetail;
-    const { href, line } = toWall(h);
-    assert.ok(line.startsWith(`${d.activeTeams} `) && line.endsWith(d.createdOn('2026/12/1')), `${lang}: ${line}`);
-    assert.deepEqual(boardAt(href).walls, ['p1'], lang);
+    const { link } = toWall(h);
+    assert.deepEqual(boardAt(link.props.href).walls, ['p1'], lang);
+    assert.equal(all(h.render(), (node) => node.type === 'p' && textOf(node).startsWith(`${d.activeTeams} `)
+      && textOf(node).endsWith(d.createdOn('2026/12/1'))).length, 1, lang);
   }
 });
 

@@ -3,8 +3,10 @@ import { AlertTriangle, CheckCircle2, ChevronLeft, Lock } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { figures } from '@/components/desk/deskModel';
-import { FactsToWall, FiguresToWall } from '@/components/desk/ToWall';
+import { FiguresToWall } from '@/components/desk/ToWall';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
+import { wallHref } from '@/components/tasks/wallAddress';
+import { buttonVariants } from '@/components/ui/button';
 import { EcosystemSettingsPanel } from '@/components/ecosystem/EcosystemSettingsPanel';
 import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
 import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
@@ -228,17 +230,18 @@ export function ProjectDetailPage() {
           <h2>{project.name}</h2>
           {project.description && <p className="desc">{project.description}</p>}
         </div>
+        <Link className={buttonVariants({ variant: 'outline' })} to={wallHref(project.id)}>{t.nav.tasks}</Link>
         <SessionLaunchButton key={project.id} cwd={project.root_path} />
       </header>
 
       <section className="d-panel" aria-label={d.standing}>
         <FiguresToWall projectId={project.id} counts={counts} />
-        <FactsToWall projectId={project.id}>
+        <p className="d-meta num">
           <span>{d.activeTeams} {activeTeams?.length ?? '—'}</span>
           <span>{d.historyTeams} {historyPage?.total ?? '—'}</span>
           <span>{d.sessionsCount} {sessionCount}</span>
           <span>{d.createdOn(formatDate(project.created_at))}</span>
-        </FactsToWall>
+        </p>
       </section>
 
       <Tabs value={activeTab} onValueChange={(value: string) => setSearch(withParam('tab', value === 'teams' ? '' : value), { replace: true })}>
