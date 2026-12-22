@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "cf20c652e1cfefba06dc5286bb37246cb4a3a64ad37eb10a2d4f46852021fc02",
+  "migration_digest": "acc7676003df5c4fd86b1e0ba648ce6fb2798aef9c25046fa65c968a551ea5ce",
   "reason": "新增两张本机小表 cc_transcript_positions（会话记录读到哪、哪些调用还没有结果）与 cc_transcript_cutoff（起算时刻），供会话记录对账用（任务 50359b93），旧代码不读不写它们"
 }
