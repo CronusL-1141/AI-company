@@ -17,16 +17,18 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aiteam.api import background_jobs, cc_config_scope, hook_receipts
 from aiteam.api import request_ledger as request_ledger_module
+from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.contract import declared_answer
 from aiteam.api.deps import asset_backup_if_started, get_hook_translator, get_repository
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
 from aiteam.api.middleware import note_hook_ingest
 from aiteam.clock import utc_now
 from aiteam.paths import DEFAULT_DATA_DIR
+from aiteam.services.codex_usage_recorder import CodexUsageRecorder
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.text_safety import clean_text
-from aiteam.types import HookEventAnswer, RouteSurface, SurrogateTolerantBody
+from aiteam.types import HarnessId, HookEventAnswer, RouteSurface, SurrogateTolerantBody
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +267,7 @@ async def receive_hook_event(
     payload: HookEventPayload,
     request: Request,
     translator: HookTranslator = Depends(get_hook_translator),
+    recorder: CodexUsageRecorder | None = Depends(get_usage_recorder),
 ) -> dict:
     """Unified receiver for Claude Code hook events.
 
@@ -300,6 +303,10 @@ async def receive_hook_event(
     if request.headers.get("X-Aiteam-Codex-Unread") == "1":
         data[CODEX_UNREAD_CAPABLE] = True
     replayed = isinstance(data.get(HOOK_REPLAY_FIELD), dict)
+    if recorder is not None and data.get("harness") == HarnessId.CODEX:
+        # Whatever becomes of the event itself, its session is writing to this log.
+        if isinstance(log := data.get("transcript_path"), str) and log:
+            recorder.mark(log)
     # The event's files (transcripts, session registry) are in its session's config
     # folder: where its transcript is, else what the session reported (cc_config_scope).
     # Bound only: the translator keeps it for the session when a live event has passed

@@ -4,14 +4,11 @@ import asyncio
 import json
 import os
 import subprocess
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from testlib import use_home
 
-from aiteam.clock import from_timestamp
-from aiteam.services import codex_activity
 from aiteam.services import codex_rollout_usage as reader
 from aiteam.services.codex_usage_sources import SourceSweep
 
@@ -69,13 +66,13 @@ def read(home, path=None, sid="s"):
 
 
 @pytest.mark.parametrize("configured", [None, "", "relative", "symlink"], ids=["unset", "empty", "relative", "symlink"])
-async def test_activity_and_usage_share_canonical_configured_home(tmp_path, monkeypatch, configured):
+async def test_usage_is_read_from_the_canonical_configured_home(tmp_path, monkeypatch, configured):
     user_home = tmp_path / "user-home"
     use_home(monkeypatch, user_home)
     monkeypatch.chdir(tmp_path)
     actual = user_home / ".codex" if configured in (None, "") else tmp_path / "codex-data"
     actual = actual.resolve()
-    p = log(actual, [meta(), ledger()])
+    log(actual, [meta(), ledger()])
     if configured is None:
         monkeypatch.delenv("CODEX_HOME", raising=False)
     elif configured == "relative":
@@ -87,10 +84,7 @@ async def test_activity_and_usage_share_canonical_configured_home(tmp_path, monk
     else:
         monkeypatch.setenv("CODEX_HOME", configured)
 
-    assert codex_activity.codex_home() == reader.resolve_codex_home() == actual
-    written = from_timestamp(p.stat().st_mtime)
-    assert await codex_activity.active_since(written - timedelta(seconds=1)) is True
-    assert await codex_activity.active_since(written) is False
+    assert reader.resolve_codex_home() == actual
     assert reader.parse_codex_rollout_usage(None, expected_session_id="s")["input_tokens"] == 40
     assert (await reader.read_codex_rollout_usage(None, expected_session_id="s"))["input_tokens"] == 40
 

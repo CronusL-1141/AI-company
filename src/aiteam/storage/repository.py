@@ -15,13 +15,14 @@ import itertools
 import json
 import logging
 import string
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import (
+    ColumnElement,
     Integer,
     Select,
     and_,
@@ -313,30 +314,55 @@ _TOKEN_LEDGER_COLUMNS: tuple[str, ...] = (
 )
 
 
-def _carries_token_ledger(agent: Any) -> bool:
-    """True when this agent row holds token attribution that cannot be re-measured."""
-    if getattr(agent, "tokens_measured_at", None) is not None:
-        return True
-    return any((getattr(agent, col, None) or 0) > 0 for col in _TOKEN_LEDGER_COLUMNS)
+def _token_ledger_carried() -> ColumnElement[bool]:
+    """The agent row holds token attribution that cannot be re-measured."""
+    return or_(AgentModel.tokens_measured_at.is_not(None),
+               *(getattr(AgentModel, column) > 0 for column in _TOKEN_LEDGER_COLUMNS))
 
 
-def _holds_unharvested_transcript(agent: Any) -> bool:
-    """True when this row is the only pointer to a transcript not yet harvested.
+def _transcript_on_disk(path: str) -> bool:
+    """Whether a row's transcript is still there to be harvested (blocking).
 
     ``transcript_path`` 只记在 agent 行上：行一删，即使 transcript 还躺在磁盘上，
     回采也永远找不到它——窗口静默关闭，与销毁已记账是同一失败模式，只是早一步。
     文件已被 CC 清掉的行不受此保护：没有可采的东西，回落为普通 husk。
     路径读不了（权限等）时取宽当作还在——宁可多留一行，不可误关窗口。
     """
-    if getattr(agent, "tokens_measured_at", None) is not None:
-        return False
-    path = getattr(agent, "transcript_path", None)
-    if not path:
-        return False
     try:
         return Path(path).expanduser().exists()
     except OSError:
         return True
+
+
+def _teams_with_transcript_on_disk(rows: Iterable[tuple[str, str | None]]) -> set[str]:
+    """The teams of ``(team id, transcript path or None)`` rows with a file left to harvest (blocking)."""
+    return {team_id for team_id, path in rows if path is not None and _transcript_on_disk(path)}
+
+
+def _agent_activity() -> ColumnElement[datetime]:
+    """When an agent was last active, else when its row was created."""
+    return func.coalesce(AgentModel.last_active_at, AgentModel.created_at)
+
+
+def _cc_transcript_rows(since: datetime, *columns: Any) -> Select:
+    """What locates the CC sub-agent transcript of each row active since ``since``, then ``columns``.
+
+    Codex rows are left out: their file is a rollout, which no reader of CC transcripts
+    gets anything from. So are rows without a cc id, which have no transcript to locate.
+    Only the columns needed are read, so a reaper cycle does not hydrate thousands of rows.
+    """
+    return (
+        select(AgentModel.id, AgentModel.cc_tool_use_id, AgentModel.session_id, AgentModel.transcript_path,
+               ProjectModel.root_path, *columns)
+        .outerjoin(ProjectModel, ProjectModel.id == AgentModel.project_id)
+        .where(
+            or_(AgentModel.harness.is_(None), AgentModel.harness != HarnessId.CODEX.value),
+            AgentModel.cc_tool_use_id.is_not(None),
+            AgentModel.cc_tool_use_id != "",
+            _agent_activity() >= since,
+        )
+    )
+
 
 # Payload keys that carry an identity worth guarding.
 _IDENTITY_KEYS: tuple[str, ...] = ("session_id", "task_id", "agent_id", "team_id")
@@ -726,6 +752,19 @@ class UsageRemeasureCandidate(NamedTuple):
     project_root: str | None
     measured_at: datetime | None
     last_active_at: datetime | None
+
+
+class WatermarkCandidate(NamedTuple):
+    """A row with a CC sub-agent transcript whose context watermark the reaper may have to read."""
+
+    agent_id: str
+    cc_tool_use_id: str
+    session_id: str | None
+    stored_path: str | None
+    project_root: str | None
+    measured_at: datetime | None
+    status: str
+    active_at: datetime  # last activity, else creation
 
 
 class HookReceiptClaim(NamedTuple):
@@ -1382,6 +1421,17 @@ class StorageRepository:
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows]
 
+    async def list_completed_teams_with_busy_members(
+        self, *, origins: Collection[str] | None = None,
+    ) -> list[Team]:
+        """Teams recorded as completed while one of their agents is busy (``origins``: see _narrow_to_origins)."""
+        busy = select(AgentModel.team_id).where(AgentModel.status == AgentStatus.BUSY.value)
+        stmt = select(TeamModel).where(TeamModel.status == TeamStatus.COMPLETED.value, TeamModel.id.in_(busy))
+        stmt = self._apply_project_filter(stmt, TeamModel)
+        stmt = self._narrow_to_origins(stmt, TeamModel, origins)
+        async with get_session(self._db_url) as session:
+            return [row.to_pydantic() for row in (await session.execute(stmt)).scalars()]
+
     async def list_teams_by_project(self, project_id: str) -> list[Team]:
         """List all teams under a project."""
         async with get_session(self._db_url) as session:
@@ -1593,101 +1643,18 @@ class StorageRepository:
             return []
 
         now = utc_now()
-        cutoff = now - timedelta(days=retention_days)
-        age_basis = func.coalesce(
-            TeamModel.completed_at, TeamModel.updated_at, TeamModel.created_at
-        )
+        spent = self._spent_containers(now - timedelta(days=retention_days), origins)
+        due = (await self._without_unharvested_transcripts(spent))[:limit]
+        if not due:
+            return []
         purged: list[dict[str, Any]] = []
-
         async with get_session(self._db_url) as session:
-            candidates = (
-                (
-                    await session.execute(
-                        self._narrow_to_origins(select(TeamModel), TeamModel, origins)
-                        .where(
-                            TeamModel.status == "completed",
-                            TeamModel.name.like("session-%"),
-                            age_basis < cutoff,
-                        )
-                        .order_by(age_basis)
-                    )
-                )
-                .scalars()
-                .all()
-            )
-
-            for team in candidates:
-                if (team.config or {}).get("kind") != "session":
-                    continue
-
-                members = (
-                    (
-                        await session.execute(
-                            select(AgentModel).where(AgentModel.team_id == team.id)
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                # 成员还在忙 / 刚活跃过 = 这支队还在用，比队上任何时间戳都硬。
-                if any(m.status == "busy" for m in members):
-                    continue
-                if any(m.last_active_at and m.last_active_at >= cutoff for m in members):
-                    continue
-                # 成员行上挂着用量账，或还指着一份没采过账、仍在磁盘上的 transcript
-                # = 永不清理。这道闸与上面六张表的判据不同：那些问"这支队挂着谁还会去
-                # 看的记录"，这一条问"删掉这些行会不会毁掉再也采不回来的数据"。token
-                # 五列是 transcript 解析出来的，路径又只记在行自己身上——行没了，账与
-                # 回采窗口一起永久消失，不像任务/报告还能从别处重建。
-                # 时序是这个缺口的根因：purge 随 v1.11.0（2026-07-27）上线，token 五列
-                # 直到 v1.11.1（2026-07-29）才落到 agents 行上，清理闸从未回头补这一条。
-                if any(
-                    _carries_token_ledger(m) or _holds_unharvested_transcript(m)
-                    for m in members
-                ):
-                    continue
-                # 打了归因排除标记的成员行 = 永不清理。标记是"这一行不是真实派工/会话"
-                # 的审计结论（按用户 09-30 的裁定：行不删、打标留痕），页面上"已排除 N 条"
-                # 数的就是它们；行被清掉，这份留痕与那个数一起悄悄消失。
-                if any(m.attribution_exclusion is not None for m in members):
-                    continue
-
-                member_ids = [m.id for m in members]
-                # 成员行是某条 agent 出边（今天只有 worked_on）的起点 = 永不清理。
-                # knowledge_links 是 append-only，边不随行删除：行一没，边就悬空，
-                # agent->task 归因永久断开，连"这个空壳是哪次会话的"这条重指线索也
-                # 一起丢掉（清理事件只留 8 位队名）。实录（2026-09-30）：resume 后 MCP
-                # 带的是启动时的一次性会话 id，Leader 的边全绑到空壳 Leader 行上，
-                # 316 条 worked_on 边里 281 条已随清理悬空。
-                if member_ids:
-                    linked = (
-                        await session.execute(
-                            select(func.count())
-                            .select_from(KnowledgeLinkModel)
-                            .where(
-                                KnowledgeLinkModel.from_kind == AGENT_TASK_LINK_FROM_KIND,
-                                KnowledgeLinkModel.from_id.in_(member_ids),
-                            )
-                        )
-                    ).scalar_one()
-                    if linked:
-                        continue
-
-                has_records = False
-                for model, column in self._CONTAINER_KEEP_IF_ANY:
-                    count = (
-                        await session.execute(
-                            select(func.count())
-                            .select_from(model)
-                            .where(getattr(model, column) == team.id)
-                        )
-                    ).scalar_one()
-                    if count:
-                        has_records = True
-                        break
-                if has_records:
-                    continue
-
+            if not dry_run:
+                await begin_write(session)
+            # Asked again now that nothing else can write: a team taken up since is kept.
+            for team in (await session.scalars(spent.where(TeamModel.id.in_(due)))).all():
+                member_ids = list(await session.scalars(
+                    select(AgentModel.id).where(AgentModel.team_id == team.id)))
                 activities = 0
                 if member_ids:
                     activities = (
@@ -1728,10 +1695,69 @@ class StorageRepository:
                         )
                     await session.execute(delete(TeamModel).where(TeamModel.id == team.id))
 
-                if len(purged) >= limit:
-                    break
-
         return purged
+
+    def _spent_containers(self, cutoff: datetime, origins: Collection[str] | None) -> Select:
+        """The container teams the purge may delete as far as the database can say, oldest first.
+
+        Closed and left alone since ``cutoff``; no member still in use or holding what
+        cannot be got back, no link from a member, no record of ``_CONTAINER_KEEP_IF_ANY``.
+        """
+        members = select(AgentModel.id).where(AgentModel.team_id == TeamModel.id).correlate(TeamModel)
+        keeping = members.where(or_(
+            # 成员还在忙 / 刚活跃过 = 这支队还在用，比队上任何时间戳都硬。
+            AgentModel.status == AgentStatus.BUSY.value,
+            AgentModel.last_active_at >= cutoff,
+            # 成员行上挂着用量账 = 永不清理。这道闸与下面六张表的判据不同：那些问"这支
+            # 队挂着谁还会去看的记录"，这一条问"删掉这些行会不会毁掉再也采不回来的数据"。
+            # token 五列是 transcript 解析出来的，路径又只记在行自己身上——行没了，账与
+            # 回采窗口一起永久消失，不像任务/报告还能从别处重建。
+            # 时序是这个缺口的根因：purge 随 v1.11.0（2026-07-27）上线，token 五列
+            # 直到 v1.11.1（2026-07-29）才落到 agents 行上，清理闸从未回头补这一条。
+            _token_ledger_carried(),
+            # 打了归因排除标记的成员行 = 永不清理。标记是"这一行不是真实派工/会话"
+            # 的审计结论（按用户 09-30 的裁定：行不删、打标留痕），页面上"已排除 N 条"
+            # 数的就是它们；行被清掉，这份留痕与那个数一起悄悄消失。
+            AgentModel.attribution_exclusion.is_not(None),
+        ))
+        # 成员行是某条 agent 出边（今天只有 worked_on）的起点 = 永不清理。
+        # knowledge_links 是 append-only，边不随行删除：行一没，边就悬空，
+        # agent->task 归因永久断开，连"这个空壳是哪次会话的"这条重指线索也
+        # 一起丢掉（清理事件只留 8 位队名）。实录（2026-09-30）：resume 后 MCP
+        # 带的是启动时的一次性会话 id，Leader 的边全绑到空壳 Leader 行上，
+        # 316 条 worked_on 边里 281 条已随清理悬空。
+        linked = select(KnowledgeLinkModel.id).where(
+            KnowledgeLinkModel.from_kind == AGENT_TASK_LINK_FROM_KIND, KnowledgeLinkModel.from_id.in_(members))
+        records = (select(getattr(model, column)).where(getattr(model, column).is_not(None))
+                   for model, column in self._CONTAINER_KEEP_IF_ANY)
+        age_basis = func.coalesce(TeamModel.completed_at, TeamModel.updated_at, TeamModel.created_at)
+        return (
+            self._narrow_to_origins(select(TeamModel), TeamModel, origins)
+            .where(
+                TeamModel.status == TeamStatus.COMPLETED.value,
+                TeamModel.name.like("session-%"),
+                func.json_extract(TeamModel.config, "$.kind") == "session",
+                age_basis < cutoff,
+                ~keeping.exists(),
+                ~linked.exists(),
+                *(TeamModel.id.not_in(teams) for teams in records),
+            )
+            .order_by(age_basis)
+        )
+
+    async def _without_unharvested_transcripts(self, teams: Select) -> list[str]:
+        """The ids of ``teams``, in order, without those a member of which has a transcript on disk.
+
+        None of these members was measured (``_token_ledger_carried``), so such a file
+        is still to be harvested (``_transcript_on_disk``).
+        """
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(
+                teams.with_only_columns(TeamModel.id, AgentModel.transcript_path)
+                .outerjoin(AgentModel, and_(AgentModel.team_id == TeamModel.id, AgentModel.transcript_path != ""))
+            )).all()
+        kept = await asyncio.to_thread(_teams_with_transcript_on_disk, rows)
+        return [team_id for team_id in dict.fromkeys(team_id for team_id, _ in rows) if team_id not in kept]
 
     # ================================================================
     # Agents
@@ -1772,14 +1798,18 @@ class StorageRepository:
             row = result.scalar_one_or_none()
             return row.to_pydantic() if row else None
 
-    async def list_agents(self, team_id: str, *, origins: Collection[str] | None = None) -> list[Agent]:
-        """List all Agents in a team (``origins``: see _narrow_to_origins)."""
+    async def list_agents(
+        self, team_id: str, *, origins: Collection[str] | None = None, status: AgentStatus | None = None,
+    ) -> list[Agent]:
+        """List all Agents in a team, or those in one status (``origins``: see _narrow_to_origins)."""
         async with get_session(self._db_url) as session:
             stmt = (
                 select(AgentModel)
                 .where(AgentModel.team_id == team_id)
                 .order_by(AgentModel.created_at)
             )
+            if status is not None:
+                stmt = stmt.where(AgentModel.status == status.value)
             stmt = self._apply_project_filter(stmt, AgentModel)
             stmt = self._narrow_to_origins(stmt, AgentModel, origins)
             result = await session.execute(stmt)
@@ -3953,45 +3983,21 @@ class StorageRepository:
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows]
 
-    async def get_expired_meetings(self, hours: int = 24) -> list[Meeting]:
-        """Get active meetings with no new messages for more than the specified hours.
+    async def list_active_meetings(self, *, team_id: str | None = None) -> list[tuple[Meeting, datetime]]:
+        """Active meetings of existing teams (or of one), each with when it was last written in.
 
-        Determination logic:
-        - Meetings with messages: last message timestamp is more than `hours` ago
-        - Meetings without messages: creation time is more than `hours` ago
+        That is its latest message, or its creation while it has none.
         """
-        cutoff = utc_now() - timedelta(hours=hours)
+        teams = self._apply_project_filter(select(TeamModel.id), TeamModel)
+        if team_id is not None:
+            teams = teams.where(TeamModel.id == team_id)
+        latest = select(func.max(MeetingMessageModel.timestamp)).where(
+            MeetingMessageModel.meeting_id == MeetingModel.id).scalar_subquery()
+        stmt = select(MeetingModel, func.coalesce(latest, MeetingModel.created_at)).where(
+            MeetingModel.status == MeetingStatus.ACTIVE.value, MeetingModel.team_id.in_(teams))
+        stmt = self._apply_project_filter(stmt, MeetingModel)
         async with get_session(self._db_url) as session:
-            # Subquery: last message time for each meeting
-            last_msg_subq = (
-                select(
-                    MeetingMessageModel.meeting_id,
-                    func.max(MeetingMessageModel.timestamp).label("last_msg_time"),
-                )
-                .group_by(MeetingMessageModel.meeting_id)
-                .subquery()
-            )
-
-            # Main query: active meetings LEFT JOIN last message time
-            stmt = (
-                select(MeetingModel)
-                .outerjoin(
-                    last_msg_subq,
-                    MeetingModel.id == last_msg_subq.c.meeting_id,
-                )
-                .where(
-                    MeetingModel.status == MeetingStatus.ACTIVE.value,
-                    # Use last message time if available, otherwise use creation time
-                    func.coalesce(
-                        last_msg_subq.c.last_msg_time,
-                        MeetingModel.created_at,
-                    )
-                    < cutoff,
-                )
-            )
-            result = await session.execute(stmt)
-            rows = result.scalars().all()
-            return [r.to_pydantic() for r in rows]
+            return [(row.to_pydantic(), written_at) for row, written_at in (await session.execute(stmt)).all()]
 
     async def conclude_meeting(self, meeting_id: str) -> Meeting | None:
         """Conclude a meeting, setting its status to concluded."""
@@ -4108,31 +4114,12 @@ class StorageRepository:
     ) -> list[UsageRemeasureCandidate]:
         """Offline CC sub-agent rows active since ``since``: never-measured first, then newest.
 
-        Read-only. Codex rows are left out: their usage comes from the rollout parser
-        path, not from CC transcripts. So are rows without a cc id, which have no
-        transcript to locate. Only the columns the re-measure needs are read, so a
-        cycle does not hydrate thousands of rows.
+        Read-only; which rows have a CC transcript at all: ``_cc_transcript_rows``.
         """
-        activity = func.coalesce(AgentModel.last_active_at, AgentModel.created_at)
+        activity = _agent_activity()
         stmt = (
-            select(
-                AgentModel.id,
-                AgentModel.cc_tool_use_id,
-                AgentModel.session_id,
-                AgentModel.transcript_path,
-                ProjectModel.root_path,
-                AgentModel.tokens_measured_at,
-                AgentModel.last_active_at,
-            )
-            .outerjoin(ProjectModel, ProjectModel.id == AgentModel.project_id)
-            .where(
-                AgentModel.role != LEADER_ROLE,
-                AgentModel.status == AgentStatus.OFFLINE.value,
-                or_(AgentModel.harness.is_(None), AgentModel.harness != HarnessId.CODEX.value),
-                AgentModel.cc_tool_use_id.is_not(None),
-                AgentModel.cc_tool_use_id != "",
-                activity >= since,
-            )
+            _cc_transcript_rows(since, AgentModel.tokens_measured_at, AgentModel.last_active_at)
+            .where(AgentModel.role != LEADER_ROLE, AgentModel.status == AgentStatus.OFFLINE.value)
             .order_by(AgentModel.tokens_measured_at.is_not(None), activity.desc())
             .limit(limit)
         )
@@ -4140,6 +4127,17 @@ class StorageRepository:
         async with get_session(self._db_url) as session:
             rows = (await session.execute(stmt)).all()
         return [UsageRemeasureCandidate(*row) for row in rows]
+
+    async def list_watermark_candidates(
+        self, *, since: datetime, origins: Collection[str] | None = None,
+    ) -> list[WatermarkCandidate]:
+        """The rows of existing teams active since ``since`` whose CC transcript states a watermark."""
+        stmt = _cc_transcript_rows(since, AgentModel.ctx_measured_at, AgentModel.status, _agent_activity()).where(
+            AgentModel.team_id.in_(self._apply_project_filter(select(TeamModel.id), TeamModel)))
+        stmt = self._apply_project_filter(stmt, AgentModel)
+        stmt = self._narrow_to_origins(stmt, AgentModel, origins)
+        async with get_session(self._db_url) as session:
+            return [WatermarkCandidate(*row) for row in (await session.execute(stmt)).all()]
 
     async def update_remeasured_usage(
         self, agent_id: str, *, measured_at: datetime | None, values: dict[str, object],

@@ -20,7 +20,6 @@ from fastapi import FastAPI
 
 from aiteam.api import account_monitor_lifecycle
 from aiteam.services import account_monitor as monitor_module
-from aiteam.services import codex_activity
 from aiteam.services.account_monitor import IDLE_FALLBACK, AccountMonitorRunner
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
 from aiteam.storage import account_monitor as repository_module
@@ -202,7 +201,7 @@ async def test_the_api_lifespan_wires_the_codex_activity_probe(tmp_path, monkeyp
     app = FastAPI()
     url = f"sqlite+aiosqlite:///{tmp_path / 'lifespan.db'}"
     async with account_monitor_lifecycle.account_monitor_lifespan(app, url) as runner:
-        assert runner._activity_probe is codex_activity.active_since
+        assert runner._activity_probe == app.state.codex_usage_recorder.active_since
     await engine_pool.get_engine(url).dispose()
 
 

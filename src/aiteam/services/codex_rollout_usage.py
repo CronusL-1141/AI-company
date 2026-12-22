@@ -19,7 +19,7 @@ from pathlib import Path
 import aiteam
 from aiteam import paths
 from aiteam.services import codex_local_usage as local
-from aiteam.services.codex_usage_sources import JOURNAL_DIRECTORIES, is_junction, journal_directories
+from aiteam.services.codex_usage_sources import is_junction, journal_directories, physical_source
 
 _FIELDS = local._FIELDS
 _MAX_BYTES = 512 * 1024 * 1024
@@ -48,22 +48,6 @@ def _configured_codex_home(codex_home: str | Path | None = None) -> Path:
 def resolve_codex_home(codex_home: str | Path | None = None) -> Path:
     """Canonicalize the configured root; its log directories follow ``journal_directories``."""
     return _configured_codex_home(codex_home).resolve()
-
-
-def _source_path(path: str | Path | None, home: Path) -> Path | None:
-    """A reported path as its file is found below the home's own log directories.
-
-    The session reports it in the spelling of the home it runs with: an alias of this
-    home, or another account's home that links to the same logs.
-    """
-    if not path:
-        return None
-    source = Path(os.path.abspath(Path(path).expanduser()))
-    storages = journal_directories(home)
-    for parent in source.parents:
-        if parent.name in JOURNAL_DIRECTORIES and (storage := parent.resolve()) in storages:
-            return storage / source.relative_to(parent)
-    return source
 
 
 def _read_rows(path: Path) -> list[dict]:
@@ -242,7 +226,7 @@ def resolve_codex_rollout_path(
 ) -> Path | None:
     """Locate identity, including exact archived basenames and suffixed segments."""
     home = resolve_codex_home(codex_home)
-    found = _load_rollouts(session_id, _source_path(transcript_path, home), home)
+    found = _load_rollouts(session_id, physical_source(transcript_path, home), home)
     return found[0] if found else None
 
 
@@ -555,7 +539,7 @@ def parse_codex_rollout_usage_observation(
     """
     home = resolve_codex_home(codex_home)
     try:
-        loaded = _load_rollouts(expected_session_id, _source_path(path, home), home)
+        loaded = _load_rollouts(expected_session_id, physical_source(path, home), home)
         if loaded is None:
             return None, None
         result = _parse(loaded[0], expected_session_id, home, set(), loaded=loaded)

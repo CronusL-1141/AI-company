@@ -88,7 +88,11 @@ from aiteam.services.attribution_marks import (
     identify_unmeasurable,
     infer_harness,
 )
-from aiteam.services.codex_activity import codex_home
+from aiteam.services.codex_rollout_usage import (
+    CodexRolloutUsageError,
+    parse_codex_rollout_usage_state,
+    resolve_codex_home,
+)
 from aiteam.services.usage_coverage import LEADER_ROLE, is_in_flight
 from aiteam.types import AttributionExclusion
 
@@ -327,7 +331,7 @@ class Probes:
 
             cc_projects = projects_root()
         self.cc_projects = cc_projects
-        self.codex_home = codex if codex is not None else codex_home()
+        self.codex_home = codex if codex is not None else resolve_codex_home()
         self._cc_sessions: set[str] | None = None
         self._rollouts: set[str] | None = None
         self._exists: dict[str, bool] = {}
@@ -375,11 +379,6 @@ class Probes:
             return None
         key = (thread, row.transcript_path)
         if key not in self._codex:
-            from aiteam.services.codex_rollout_usage import (
-                CodexRolloutUsageError,
-                parse_codex_rollout_usage_state,
-            )
-
             try:
                 usage, found = parse_codex_rollout_usage_state(
                     row.transcript_path, expected_session_id=thread, codex_home=self.codex_home

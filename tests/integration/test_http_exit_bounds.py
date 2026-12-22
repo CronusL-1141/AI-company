@@ -124,8 +124,8 @@ def test_http_shutdown_leaves_a_locked_background_job_and_exits_in_budget(tmp_pa
 def test_sigterm_exit_does_not_wait_out_a_locked_database(tmp_path):
     """The lifespan path (SIGTERM) has no outside budget, but it must not hang either.
 
-    SIGTERM is sent once the Codex usage recorder's next tick has sent its write (every
-    tick opens one) while the lock is held, so that write is waiting on the lock.
+    SIGTERM is sent once the Codex usage recorder has sent the write for a session log it
+    is given while the lock is held, so that write is waiting on the lock.
     Stopping the recorder cancels it, and that cancel used to finish only once the lock
     was free: the exit waited for the outside writer, up to the 30s busy timeout. Every
     background loop stopped on this path can be caught the same way; the recorder is
@@ -138,6 +138,9 @@ def test_sigterm_exit_does_not_wait_out_a_locked_database(tmp_path):
         # Marked before the lock is taken, so a write sent while it is being taken is not missed.
         since = api.sql_trace_mark()
         locker.execute("BEGIN IMMEDIATE")
+        log = Path(api.env["HOME"]) / ".codex" / "sessions" / "rollout-exit.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"type": "session_meta", "payload": {"id": "exit"}}) + "\n")
         assert api.wait_for_sql(
             "codex-usage-recorder", "BEGIN IMMEDIATE", since=since, timeout=RECORDER_TICK_SECONDS + 30,
         ), "the recorder sent no write while the lock was held"

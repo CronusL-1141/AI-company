@@ -70,11 +70,11 @@ async def test_cycle_reports_timeout_without_an_outer_wait_for(reaper_on_file, m
     reaper, _, _ = reaper_on_file
     monkeypatch.setattr(reaper_mod, "REAPER_CYCLE_TIMEOUT", 0.2)
 
-    async def slow_list_teams():
+    async def slow_busy_agents(*, origins=None):
         await asyncio.sleep(5)
-        return []
+        return {}
 
-    monkeypatch.setattr(reaper._repo, "list_teams", slow_list_teams)
+    monkeypatch.setattr(reaper._repo, "list_busy_agents_by_team", slow_busy_agents)
     started = time.monotonic()
     with caplog.at_level(logging.WARNING, logger="aiteam.api.state_reaper"):
         await reaper._reap_cycle()

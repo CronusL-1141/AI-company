@@ -12,11 +12,13 @@ not block others (error isolation).
 from __future__ import annotations
 
 import asyncio
+import itertools
+import json
 import logging
 import os
 import time
 from datetime import datetime, timedelta
-from typing import NamedTuple
+from pathlib import Path
 
 from aiteam.api import agent_context, hook_receipts, usage_remeasure
 from aiteam.api.event_bus import EventBus
@@ -33,13 +35,15 @@ from aiteam.config.settings import (
 )
 from aiteam.paths import cc_config_dir
 from aiteam.services.agent_liveness import codex_owned_container, protected_codex_container
-from aiteam.storage.repository import StorageRepository
+from aiteam.storage.repository import StorageRepository, WatermarkCandidate
 from aiteam.types import (
     AgentStatus,
     GovernanceScope,
     HarnessId,
     MeetingStatus,
     SharedWriter,
+    Team,
+    TeamStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,19 +118,18 @@ def _log_cycle_timeout(skipped: str) -> None:
     )
 
 
-class _WatermarkCandidate(NamedTuple):
-    """One agent row the backfill may need to re-measure.
-
-    Snapshotted from the DB before the blocking scan so the worker thread never
-    touches an ORM object or the repository.
-    """
-
-    agent_id: str
-    cc_tool_use_id: str
-    session_id: str | None
-    stored_path: str | None
-    project_root: str | None
-    measured_at: datetime | None
+def _configured_member_names(teams_dir: Path) -> set[str] | None:
+    """The members every CC team config names (blocking); None without a teams folder."""
+    if not teams_dir.exists():
+        return None
+    names: set[str] = set()
+    for config_path in teams_dir.glob("*/config.json"):
+        try:
+            members = json.loads(config_path.read_text(encoding="utf-8")).get("members", [])
+            names.update(name for member in members if (name := member.get("name", "")))
+        except Exception:  # noqa: BLE001 - one unreadable config says nothing about the others
+            continue
+    return names
 
 
 class StateReaper:
@@ -167,6 +170,8 @@ class StateReaper:
         # 重启后最多多探一轮，而走共享索引后那一轮的代价是一次目录遍历（实测
         # 0.26s/2650 文件），不是过去的每个 agent 一次全盘 glob。
         self._ctx_probe_miss: dict[str, int] = {}
+        # 读过却量不出水位的文件（按行记文件状态与次数）：试满次数后，文件变了才再读。
+        self._ctx_ledger = usage_remeasure.RemeasureLedger()
         # 用量补测（P-5）：上一轮起的解析批次，下一轮收成；按行记下的无用量与失败
         # 账；以及整批失败后减半的批次上限（None = 满额），成功一次翻倍回升。
         self._usage_batch: tuple[list[usage_remeasure.RemeasureJob], asyncio.Task] | None = None
@@ -261,8 +266,9 @@ class StateReaper:
     async def _reap_cycle_for_repo(
         self, repo: StorageRepository, *, deadline: float | None = None,
     ) -> None:
-        """Core reaping logic for a single repository — iterates all teams' BUSY agents
-        checking for timeouts.
+        """Core reaping logic for a single repository — BUSY agents checked for timeouts,
+        then the steps. Each step queries the rows it acts on, never the whole roster of
+        teams, and does so itself: what an earlier step changed is what it sees.
 
         ``deadline`` (event-loop time) bounds the whole pass; None means unbounded.
         """
@@ -271,25 +277,16 @@ class StateReaper:
 
         try:
             async with asyncio.timeout_at(deadline):
-                teams = await repo.list_teams()
-                # One query for every team's BUSY rows instead of list_agents per
-                # team: hundreds of teams meant thousands of rows hydrated on the
-                # event loop every cycle only to be skipped as not BUSY.
                 busy_by_team = await repo.list_busy_agents_by_team(origins=self._scope.origins)
-
-                for team in teams:
-                    for agent in busy_by_team.get(team.id, ()):
-                        if agent.status == AgentStatus.BUSY:
-                            # BUSY agent timeout check
-                            if agent.source == "hook":
-                                reaped = await self._check_hook_agent(agent, now, repo)
-                            else:
-                                # api-source: probe via team files
-                                reaped = await self._check_leader_via_team_files(agent, now, repo)
-                            if reaped:
-                                reaped_count += 1
-
-                        # No reverse recovery (IDLE->BUSY); state recovery is driven by hooks
+                for agent in itertools.chain.from_iterable(busy_by_team.values()):
+                    if agent.source == "hook":
+                        reaped = await self._check_hook_agent(agent, now, repo)
+                    else:
+                        # api-source: probe via team files
+                        reaped = await self._check_leader_via_team_files(agent, now, repo)
+                    if reaped:
+                        reaped_count += 1
+                    # No reverse recovery (IDLE->BUSY); state recovery is driven by hooks
         except TimeoutError:
             _log_cycle_timeout("busy_agents")
             return
@@ -463,13 +460,36 @@ class StateReaper:
         it before pulling the trigger.
         """
         meeting_grace = timedelta(minutes=MEETING_EXPIRY_MINUTES)
-        active_meetings = await repo.list_meetings(team_id, status=MeetingStatus.ACTIVE)
-        for meeting in active_meetings:
-            messages = await repo.list_meeting_messages(meeting.id)
-            last_time = messages[-1].timestamp if messages else meeting.created_at
-            if last_time is not None and now - last_time < meeting_grace:
-                return True
-        return False
+        return any(now - written_at < meeting_grace
+                   for _, written_at in await repo.list_active_meetings(team_id=team_id))
+
+    async def _reopen_team_at_work(self, team: Team, now: datetime, repo: StorageRepository) -> None:
+        """Reopen a team recorded as completed while a member is busy.
+
+        矛盾态自愈（2026-07-25 实锤 wenge：队 completed 却挂着 4 个 busy
+        成员，前端按 active 筛队 → 整队工作全盲）。成员在干活是比任何
+        会话探活都硬的"队还活着"证据：发现该矛盾立即复活队。覆盖存量
+        错乱与任何未被预见的关队路径（防御性，不依赖上游全部改对）。
+        """
+        members = await repo.list_agents(team.id)
+        leader = next((m for m in members if m.id == team.leader_agent_id), None)
+        # 受保护的 Codex 容器收窄：只有 busy 的精确 owner 经
+        # revive_codex_busy_owner 开队，busy child 或身份不符的一律
+        # 不开；CC 队（含带 Codex child 的 CC 队）仍走下面的通用兜底。
+        # 范围见 docs/codex-leader-liveness-design.md「明确操作与兜底」。
+        if protected_codex_container(team, members):
+            if leader is not None and leader.status == "busy" and codex_owned_container(team, leader):
+                corrected = await repo.revive_codex_busy_owner(team, leader, now=now)
+                logger.info("StateReaper: Codex owner correction '%s' applied=%s", team.name, corrected)
+            return
+        busy_members = [m for m in members if m.status == "busy"]
+        if busy_members:
+            await repo.update_team(team.id, status="active")
+            logger.warning(
+                "StateReaper: revived team '%s' — completed but %d busy member(s)",
+                team.name,
+                len(busy_members),
+            )
 
     async def _check_stale_teams(
         self, now: datetime, repo: StorageRepository | None = None
@@ -485,178 +505,159 @@ class StateReaper:
         stale_threshold = now - timedelta(minutes=30)
         teams_dir = cc_config_dir() / "teams"
 
-        teams = await _repo.list_teams(origins=self._scope.origins)
-        for team in teams:
-            if team.status != "active":
-                # 矛盾态自愈（2026-07-25 实锤 wenge：队 completed 却挂着 4 个 busy
-                # 成员，前端按 active 筛队 → 整队工作全盲）。成员在干活是比任何
-                # 会话探活都硬的"队还活着"证据：发现该矛盾立即复活队。覆盖存量
-                # 错乱与任何未被预见的关队路径（防御性，不依赖上游全部改对）。
-                if team.status == "completed":
-                    members = await _repo.list_agents(team.id)
-                    busy_members = [m for m in members if m.status == "busy"]
-                    leader = next((m for m in members if m.id == team.leader_agent_id), None)
-                    # 受保护的 Codex 容器收窄：只有 busy 的精确 owner 经
-                    # revive_codex_busy_owner 开队，busy child 或身份不符的一律
-                    # 不开；CC 队（含带 Codex child 的 CC 队）仍走下面的通用兜底。
-                    # 范围见 docs/codex-leader-liveness-design.md「明确操作与兜底」。
-                    codex_container = protected_codex_container(team, members)
-                    if codex_container:
-                        if leader is not None and leader.status == "busy" and codex_owned_container(team, leader):
-                            corrected = await _repo.revive_codex_busy_owner(team, leader, now=now)
-                            logger.info("StateReaper: Codex owner correction '%s' applied=%s", team.name, corrected)
-                        continue
-                    if busy_members:
-                        await _repo.update_team(team.id, status="active")
-                        logger.warning(
-                            "StateReaper: revived team '%s' — completed but %d busy member(s)",
-                            team.name,
-                            len(busy_members),
-                        )
-                continue
-
+        contradictory = await _repo.list_completed_teams_with_busy_members(origins=self._scope.origins)
+        active = await _repo.list_teams(origins=self._scope.origins, status=TeamStatus.ACTIVE)
+        for team in contradictory:
+            await self._reopen_team_at_work(team, now, _repo)
+        for team in active:
             # workflow 队豁免：成员靠 promote/收尸迁移懒到位，run 长跑期间队可能
             # 长期 0 成员或全 offline；其关闭由 ingest 按 run 终态跟随（2026-07-08）。
             # 豁免只覆盖「run 还没跑完」，跑完了必须有人收——见 _close_settled_workflow_team。
             cfg = team.config or {}
             if cfg.get("kind") == "workflow":
-                await self._close_settled_workflow_team(
-                    team, cfg, now, stale_threshold, _repo
-                )
-                continue
+                await self._close_settled_workflow_team(team, cfg, now, stale_threshold, _repo)
+            elif cfg.get("kind") == "session":
+                await self._close_dead_session_container(team, cfg, now, stale_threshold, _repo)
+            else:
+                await self._close_unused_team(team, teams_dir, now, stale_threshold, _repo)
 
-            if cfg.get("kind") == "session":
-                # Session container team (fleet-layer §5): its lifecycle follows the
-                # OWNING CC session's transcript file mtime (file truth source), not
-                # ~/.claude/teams config (it never has one). Close only when the
-                # session is truly dead — file gone or mtime stale beyond threshold —
-                # AND no member is still busy. File mtime is preferred over process
-                # liveness because `claude --resume` spins up a fresh process anyway.
-                from aiteam.api import session_probe
+    async def _close_dead_session_container(
+        self, team: Team, cfg: dict, now: datetime, stale_threshold: datetime, repo: StorageRepository,
+    ) -> None:
+        """Close a session container team (fleet-layer §5) whose session is truly dead.
 
-                members = await _repo.list_agents(team.id)
-                if any(m.status == "busy" for m in members):
-                    continue  # session still working (leader/agents busy)
-                owner_sid = cfg.get("owner_session_id") or ""
-                root = ""
-                if team.project_id:
-                    proj = await _repo.get_project(team.project_id)
-                    root = (proj.root_path or "") if proj else ""
-                last_active = (
-                    session_probe.session_last_active(root, owner_sid)
-                    if (root and owner_sid)
-                    else None
-                )
-                # Fall back to created_at when the file can't be resolved (unbound
-                # project or missing owner) so an idle container still ages out.
-                reference = last_active or team.created_at
-                # 成员活性兜底（2026-07-25 实锤：wenge 4 个 agent 在跑却全不可见）。
-                # owner_session_id 常常探不到 transcript——CC v2.1.219 的隐式团队名
-                # 是内部 id（session-87500462 这类无对应会话文件），会话 resume 后
-                # hook 的 session_id 也会换。此时 session_probe=None 便回退 created_at
-                # 判死，把正在干活的整队连人带队打成 completed/offline，前端全盲。
-                # 成员最近活跃时间不依赖任何会话 id 追踪，是最可靠的"队还活着"证据。
-                member_latest = max(
-                    (m.last_active_at for m in members if m.last_active_at),
-                    default=None,
-                )
-                if member_latest is not None and (
-                    reference is None or member_latest > reference
-                ):
-                    reference = member_latest
-                if reference is not None and reference < stale_threshold:
-                    leader = next((m for m in members if m.id == team.leader_agent_id), None)
-                    if leader is not None and codex_owned_container(team, leader):
-                        closed = await _repo.auto_close_codex_session(team, members, now=now)
-                        if closed:
-                            logger.info(
-                                "StateReaper: auto-closed Codex container '%s' (owner=%s)", team.name, owner_sid,
-                            )
-                        else:
-                            logger.debug("StateReaper: deferred Codex container '%s' - snapshot conflict", team.name)
-                        continue
-                    await _repo.update_team(team.id, status="completed")
-                    for m in members:
-                        if m.status != "offline":
-                            await _repo.update_agent(
-                                m.id, status="offline", current_task=None
-                            )
+        Its lifecycle follows the OWNING CC session's transcript file mtime (file truth
+        source), not ~/.claude/teams config (it never has one): closed once the file is
+        gone or its mtime stale beyond the threshold AND no member is still busy. File
+        mtime is preferred over process liveness because `claude --resume` spins up a
+        fresh process anyway.
+        """
+        from aiteam.api import session_probe
+
+        members = await repo.list_agents(team.id)
+        if any(m.status == "busy" for m in members):
+            return  # session still working (leader/agents busy)
+        owner_sid = cfg.get("owner_session_id") or ""
+        root = ""
+        if team.project_id:
+            proj = await repo.get_project(team.project_id)
+            root = (proj.root_path or "") if proj else ""
+        last_active = (
+            session_probe.session_last_active(root, owner_sid)
+            if (root and owner_sid)
+            else None
+        )
+        # Fall back to created_at when the file can't be resolved (unbound
+        # project or missing owner) so an idle container still ages out.
+        reference = last_active or team.created_at
+        # 成员活性兜底（2026-07-25 实锤：wenge 4 个 agent 在跑却全不可见）。
+        # owner_session_id 常常探不到 transcript——CC v2.1.219 的隐式团队名
+        # 是内部 id（session-87500462 这类无对应会话文件），会话 resume 后
+        # hook 的 session_id 也会换。此时 session_probe=None 便回退 created_at
+        # 判死，把正在干活的整队连人带队打成 completed/offline，前端全盲。
+        # 成员最近活跃时间不依赖任何会话 id 追踪，是最可靠的"队还活着"证据。
+        member_latest = max(
+            (m.last_active_at for m in members if m.last_active_at),
+            default=None,
+        )
+        if member_latest is not None and (
+            reference is None or member_latest > reference
+        ):
+            reference = member_latest
+        if reference is not None and reference < stale_threshold:
+            leader = next((m for m in members if m.id == team.leader_agent_id), None)
+            if leader is not None and codex_owned_container(team, leader):
+                closed = await repo.auto_close_codex_session(team, members, now=now)
+                if closed:
                     logger.info(
-                        "StateReaper: closed dead session container '%s' (owner=%s)",
+                        "StateReaper: auto-closed Codex container '%s' (owner=%s)", team.name, owner_sid,
+                    )
+                else:
+                    logger.debug("StateReaper: deferred Codex container '%s' - snapshot conflict", team.name)
+                return
+            await repo.update_team(team.id, status="completed")
+            for m in members:
+                if m.status != "offline":
+                    await repo.update_agent(
+                        m.id, status="offline", current_task=None
+                    )
+            logger.info(
+                "StateReaper: closed dead session container '%s' (owner=%s)",
+                team.name,
+                owner_sid[:8] if owner_sid else "?",
+            )
+
+    async def _close_unused_team(
+        self, team: Team, teams_dir: Path, now: datetime, stale_threshold: datetime, repo: StorageRepository,
+    ) -> None:
+        """Close a team of no kind that is empty, or idle with its CC config gone, for 30 minutes."""
+        agents = await repo.list_agents(team.id)
+        if not agents:
+            # Empty team older than 30 minutes -> close.
+            # A live meeting still counts as "the team is in use": participants
+            # are addressed by name and need not be registered agents, so an
+            # empty roster is NOT evidence of abandonment (this guard used to
+            # exist only on the retired _check_team_liveness path).
+            if team.created_at and team.created_at < stale_threshold:
+                if await self._has_recent_active_meeting(team.id, now, repo):
+                    logger.debug(
+                        "StateReaper: empty team '%s' has a live meeting, deferring",
                         team.name,
-                        owner_sid[:8] if owner_sid else "?",
                     )
-                continue
+                    return
+                await repo.update_team(team.id, status="completed")
+                concluded = await self._conclude_team_meetings(
+                    team.id, now, "stale_team_closed", repo
+                )
+                logger.info(
+                    "StateReaper: closed empty team '%s' (%d meetings)",
+                    team.name,
+                    concluded,
+                )
+            return
 
-            agents = await _repo.list_agents(team.id)
-            if not agents:
-                # Empty team older than 30 minutes -> close.
-                # A live meeting still counts as "the team is in use": participants
-                # are addressed by name and need not be registered agents, so an
-                # empty roster is NOT evidence of abandonment (this guard used to
-                # exist only on the retired _check_team_liveness path).
-                if team.created_at and team.created_at < stale_threshold:
-                    if await self._has_recent_active_meeting(team.id, now, _repo):
-                        logger.debug(
-                            "StateReaper: empty team '%s' has a live meeting, deferring",
-                            team.name,
-                        )
-                        continue
-                    await _repo.update_team(team.id, status="completed")
-                    concluded = await self._conclude_team_meetings(
-                        team.id, now, "stale_team_closed", _repo
-                    )
-                    logger.info(
-                        "StateReaper: closed empty team '%s' (%d meetings)",
+        # Check if all agents are inactive
+        has_active = False
+        latest_activity = None
+        for agent in agents:
+            if agent.status == "busy":
+                has_active = True
+                break
+            if agent.last_active_at:
+                if latest_activity is None or agent.last_active_at > latest_activity:
+                    latest_activity = agent.last_active_at
+
+        if has_active:
+            return
+
+        # All agents non-busy, check last activity time
+        if latest_activity and latest_activity < stale_threshold:
+            # Extra check: does CC team config file still exist?
+            cc_team_dir = teams_dir / team.name.lower().replace(" ", "-")
+            cc_config = cc_team_dir / "config.json"
+            if not cc_config.exists():
+                # Guard: skip if active meetings have recent messages
+                if await self._has_recent_active_meeting(team.id, now, repo):
+                    logger.debug(
+                        "StateReaper: team '%s' stale but has active recent meetings, deferring",
                         team.name,
-                        concluded,
                     )
-                continue
+                    return
 
-            # Check if all agents are inactive
-            has_active = False
-            latest_activity = None
-            for agent in agents:
-                if agent.status == "busy":
-                    has_active = True
-                    break
-                if agent.last_active_at:
-                    if latest_activity is None or agent.last_active_at > latest_activity:
-                        latest_activity = agent.last_active_at
-
-            if has_active:
-                continue
-
-            # All agents non-busy, check last activity time
-            if latest_activity and latest_activity < stale_threshold:
-                # Extra check: does CC team config file still exist?
-                cc_team_dir = teams_dir / team.name.lower().replace(" ", "-")
-                cc_config = cc_team_dir / "config.json"
-                if not cc_config.exists():
-                    # Guard: skip if active meetings have recent messages
-                    if await self._has_recent_active_meeting(team.id, now, _repo):
-                        logger.debug(
-                            "StateReaper: team '%s' stale but has active recent meetings, deferring",
-                            team.name,
-                        )
-                        continue
-
-                    # CC team deleted, close OS team + cascade meetings
-                    await _repo.update_team(team.id, status="completed")
-                    for agent in agents:
-                        if agent.status != "offline":
-                            await _repo.update_agent(agent.id, status="offline")
-                    from datetime import datetime as dt
-
-                    concluded = await self._conclude_team_meetings(
-                        team.id, dt.now(), "stale_team_closed", _repo
-                    )
-                    logger.info(
-                        "StateReaper: team '%s' closed (%d offline, %d meetings)",
-                        team.name,
-                        len(agents),
-                        concluded,
-                    )
+                # CC team deleted, close OS team + cascade meetings
+                await repo.update_team(team.id, status="completed")
+                for agent in agents:
+                    if agent.status != "offline":
+                        await repo.update_agent(agent.id, status="offline")
+                concluded = await self._conclude_team_meetings(
+                    team.id, now, "stale_team_closed", repo
+                )
+                logger.info(
+                    "StateReaper: team '%s' closed (%d offline, %d meetings)",
+                    team.name,
+                    len(agents),
+                    concluded,
+                )
 
     async def _workflow_team_runs(
         self, team, cfg: dict, repo: StorageRepository
@@ -1018,48 +1019,12 @@ class StateReaper:
         """
         _repo = repo if repo is not None else self._repo
         now = utc_now()
-        cutoff = now - timedelta(days=30)
         try:
-            teams = await _repo.list_teams()
+            rows = await _repo.list_watermark_candidates(
+                since=now - timedelta(days=30), origins=self._scope.origins)
         except Exception:
             return
-        project_roots: dict[str, str] = {}
-        candidates: list[_WatermarkCandidate] = []
-        for team in teams:
-            try:
-                agents = await _repo.list_agents(team.id, origins=self._scope.origins)
-            except Exception:
-                continue
-            for agent in agents:
-                cc_id = getattr(agent, "cc_tool_use_id", None)
-                if not cc_id:
-                    continue
-                reference_time = agent.last_active_at or agent.created_at
-                if reference_time is None or reference_time < cutoff:
-                    continue
-                if self._ctx_probe_written_off(agent, reference_time, now):
-                    continue
-                # Resolve the launching project's root (cached per project).
-                root = ""
-                project_id = getattr(agent, "project_id", None)
-                if project_id:
-                    if project_id not in project_roots:
-                        try:
-                            proj = await _repo.get_project(project_id)
-                            project_roots[project_id] = getattr(proj, "root_path", "") or ""
-                        except Exception:
-                            project_roots[project_id] = ""
-                    root = project_roots[project_id]
-                candidates.append(
-                    _WatermarkCandidate(
-                        agent_id=agent.id,
-                        cc_tool_use_id=cc_id,
-                        session_id=getattr(agent, "session_id", None),
-                        stored_path=getattr(agent, "transcript_path", None),
-                        project_root=root or None,
-                        measured_at=getattr(agent, "ctx_measured_at", None),
-                    )
-                )
+        candidates = [row for row in rows if not self._ctx_probe_written_off(row, now)]
         if not candidates:
             return
         # 文件面整段离开事件循环。目录遍历、stat、读 transcript 全是阻塞调用，留在
@@ -1122,9 +1087,7 @@ class StateReaper:
             logger.info("Usage re-measure: %d files this batch, %d more for later cycles", len(jobs), left_over)
         self._usage_batch = (jobs, asyncio.create_task(usage_remeasure.run_batch(jobs), name="usage-remeasure"))
 
-    def _ctx_probe_written_off(
-        self, agent, reference_time: datetime, now: datetime
-    ) -> bool:
+    def _ctx_probe_written_off(self, candidate: WatermarkCandidate, now: datetime) -> bool:
         """True when this row has missed too often AND is dead enough to give up on.
 
         A live agent is always probed however many times it has missed — its
@@ -1132,14 +1095,14 @@ class StateReaper:
         past the grace period is written off, because nothing will write its
         transcript afterwards.
         """
-        if self._ctx_probe_miss.get(getattr(agent, "id", ""), 0) < CTX_PROBE_MISS_LIMIT:
+        if self._ctx_probe_miss.get(candidate.agent_id, 0) < CTX_PROBE_MISS_LIMIT:
             return False
-        if getattr(agent, "status", None) != AgentStatus.OFFLINE:
+        if candidate.status != AgentStatus.OFFLINE:
             return False
-        return reference_time < now - CTX_PROBE_DEAD_AFTER
+        return candidate.active_at < now - CTX_PROBE_DEAD_AFTER
 
     def _record_ctx_probe_results(
-        self, candidates: list[_WatermarkCandidate], missed: set[str]
+        self, candidates: list[WatermarkCandidate], missed: set[str]
     ) -> None:
         """Advance the miss ledger; a resolved row clears its history."""
         for candidate in candidates:
@@ -1157,13 +1120,18 @@ class StateReaper:
                 del self._ctx_probe_miss[key]
 
     def _scan_watermarks(
-        self, candidates: list[_WatermarkCandidate]
+        self, candidates: list[WatermarkCandidate]
     ) -> tuple[list[tuple[str, dict]], set[str]]:
         """Blocking half of the backfill: locate, stat, read. Runs in a worker thread.
 
         Returns ``(rows_to_write, missed_agent_ids)``. One shared filename index
         serves every candidate, so an unresolvable row costs a dict lookup instead
         of a full walk of ``~/.claude/projects``.
+
+        A file is not read again in the state it was read in: with a result, its row says
+        when; without one, ``_ctx_ledger`` counts the attempts, a few because no usage
+        line and a failed read look the same here. The ledger is written here, not on
+        the loop: a scan the step's timeout abandoned still counts.
         """
         index = agent_context.build_transcript_index(ttl=float(REAPER_CHECK_INTERVAL))
         rows: list[tuple[str, dict]] = []
@@ -1184,25 +1152,28 @@ class StateReaper:
             # Cheap short-circuit: skip when the transcript has not changed since
             # the last measurement (no re-read, no write).
             try:
-                mtime = from_timestamp(transcript.stat().st_mtime)
+                found = transcript.stat()
             except OSError:
                 continue
-            if candidate.measured_at is not None and mtime <= candidate.measured_at:
+            if candidate.measured_at is not None and from_timestamp(found.st_mtime) <= candidate.measured_at:
                 continue
-            if budget <= 0:
-                deferred += 1
-                continue
-            budget -= 1
-            measured = agent_context.measure(transcript)
-            if measured is None:
+            state = (found.st_size, found.st_mtime_ns)
+            measured = None
+            if not self._ctx_ledger.excluded(candidate.agent_id, state):
+                if budget <= 0:
+                    deferred += 1
+                    continue
+                budget -= 1
+                measured = agent_context.measure(transcript)
+                if measured is None:
+                    self._ctx_ledger.failed(candidate.agent_id, state)
+            if measured is not None:
+                measured["transcript_path"] = str(transcript)
+                rows.append((candidate.agent_id, measured))
+            elif candidate.stored_path != str(transcript):
                 # No readable usage line, but the file is this agent's transcript:
-                # land the path anyway (task cce9eb3c). Only when it changes, so a
-                # row that keeps failing the read does not rewrite it every cycle.
-                if candidate.stored_path != str(transcript):
-                    rows.append((candidate.agent_id, {"transcript_path": str(transcript)}))
-                continue
-            measured["transcript_path"] = str(transcript)
-            rows.append((candidate.agent_id, measured))
+                # land the path anyway (task cce9eb3c).
+                rows.append((candidate.agent_id, {"transcript_path": str(transcript)}))
         if deferred:
             # Never let a cap read as "everything was covered".
             logger.info(
@@ -1214,36 +1185,12 @@ class StateReaper:
 
     async def _check_agent_liveness(self, repo: StorageRepository | None = None) -> None:
         """Detect agent liveness based on CC team config."""
-        import json as _json
-
         _repo = repo if repo is not None else self._repo
 
-        teams_dir = cc_config_dir() / "teams"
-        if not teams_dir.exists():
+        alive_names = await asyncio.to_thread(_configured_member_names, cc_config_dir() / "teams")
+        if alive_names is None:
             return
-
-        # 1. Collect all active member names from CC team configs
-        alive_names: set[str] = set()
-        for team_dir in teams_dir.iterdir():
-            if not team_dir.is_dir():
-                continue
-            config_path = team_dir / "config.json"
-            if not config_path.exists():
-                continue
-            try:
-                data = _json.loads(config_path.read_text(encoding="utf-8"))
-                for member in data.get("members", []):
-                    name = member.get("name", "")
-                    if name:
-                        alive_names.add(name)
-            except Exception:
-                continue
-
-        # 2. Check if busy/waiting hook agents in OS are still alive
-        teams = await _repo.list_teams()
-        for team in teams:
-            if team.status != "active":
-                continue
+        for team in await _repo.list_teams(status=TeamStatus.ACTIVE):
             agents = await _repo.list_agents(team.id, origins=self._scope.origins)
             for agent in agents:
                 if agent.source != "hook" or agent.status == "offline":
@@ -1341,48 +1288,28 @@ class StateReaper:
         _repo = repo if repo is not None else self._repo
 
         expiry_threshold = now - timedelta(minutes=MEETING_EXPIRY_MINUTES)
-        teams = await _repo.list_teams()
-
-        for team in teams:
-            meetings = await _repo.list_meetings(
-                team.id,
-                status=MeetingStatus.ACTIVE,
+        for meeting, last_msg_time in await _repo.list_active_meetings():
+            if last_msg_time >= expiry_threshold:
+                continue
+            logger.warning(
+                "Meeting expired: %s (topic=%s), last message at %s, auto-concluding",
+                meeting.id,
+                meeting.topic,
+                last_msg_time,
             )
-            for meeting in meetings:
-                # Get meeting messages, take the latest one's timestamp
-                # list_meeting_messages sorts by timestamp ASC, take the last one
-                messages = await _repo.list_meeting_messages(
-                    meeting.id,
-                )
-                if messages:
-                    last_msg_time = messages[-1].timestamp
-                else:
-                    # No messages, use meeting creation time
-                    last_msg_time = meeting.created_at
-
-                if last_msg_time < expiry_threshold:
-                    logger.warning(
-                        "Meeting expired: %s (topic=%s), last message at %s, auto-concluding",
-                        meeting.id,
-                        meeting.topic,
-                        last_msg_time,
-                    )
-                    await _repo.update_meeting(
-                        meeting.id,
-                        status=MeetingStatus.CONCLUDED.value,
-                        concluded_at=now,
-                    )
-                    await self._event_bus.emit(
-                        "meeting.concluded",
-                        f"meeting:{meeting.id}",
-                        {
-                            "meeting_id": meeting.id,
-                            "topic": meeting.topic,
-                            "team_id": team.id,
-                            "trigger": "expiry_reaper",
-                            "minutes_inactive": round(
-                                (now - last_msg_time).total_seconds() / 60,
-                                1,
-                            ),
-                        },
-                    )
+            await _repo.update_meeting(
+                meeting.id,
+                status=MeetingStatus.CONCLUDED.value,
+                concluded_at=now,
+            )
+            await self._event_bus.emit(
+                "meeting.concluded",
+                f"meeting:{meeting.id}",
+                {
+                    "meeting_id": meeting.id,
+                    "topic": meeting.topic,
+                    "team_id": meeting.team_id,
+                    "trigger": "expiry_reaper",
+                    "minutes_inactive": round((now - last_msg_time).total_seconds() / 60, 1),
+                },
+            )

@@ -61,7 +61,9 @@ class WatchdogChecker:
         """Detect and automatically recover stuck agents and their tasks."""
         recovered: list[dict] = []
         now = utc_now()
-        agents = await self._repo.list_agents(team_id, origins=self.scope.origins)
+        agents = await self._repo.list_agents(team_id, origins=self.scope.origins, status=AgentStatus.BUSY)
+        if not agents:
+            return recovered
         resets_tasks = self.scope.shared or self.shared_writer is not None
         all_tasks = await self._repo.list_tasks(team_id, status=TaskStatus.RUNNING) if resets_tasks else []
 
@@ -72,9 +74,6 @@ class WatchdogChecker:
                 running_tasks_by_agent.setdefault(task.assigned_to, []).append(task)
 
         for agent in agents:
-            if agent.status != AgentStatus.BUSY:
-                continue
-
             ref_time = agent.last_active_at or agent.created_at
             elapsed_minutes = (now - ref_time).total_seconds() / 60
 
@@ -225,36 +224,34 @@ class WatchdogChecker:
         return results
 
     async def check_agent_health(self, team_id: str) -> list[dict[str, Any]]:
-        """Check agent health: BUSY timeout (>30min), frequent crashes."""
+        """Check agent health: BUSY timeout (>30min)."""
         alerts: list[dict[str, Any]] = []
         now = utc_now()
-        agents = await self._repo.list_agents(team_id, origins=self.scope.origins)
+        agents = await self._repo.list_agents(team_id, origins=self.scope.origins, status=AgentStatus.BUSY)
 
         for agent in agents:
-            # Check BUSY timeout
-            if agent.status == AgentStatus.BUSY:
-                ref_time = agent.last_active_at or agent.created_at
-                elapsed_minutes = (now - ref_time).total_seconds() / 60
+            ref_time = agent.last_active_at or agent.created_at
+            elapsed_minutes = (now - ref_time).total_seconds() / 60
 
-                if elapsed_minutes > AGENT_BUSY_TIMEOUT_MINUTES:
-                    alerts.append(
-                        {
-                            "severity": "warning",
-                            "category": "agent",
-                            "title": f"Agent BUSY超时: {agent.name}",
-                            "description": (
-                                f"Agent '{agent.name}' 已处于BUSY状态 "
-                                f"{elapsed_minutes:.0f} 分钟（阈值 {AGENT_BUSY_TIMEOUT_MINUTES} 分钟）。"
-                                f"上次活动: {ref_time.isoformat()}"
-                            ),
-                            "suggested_action": (
-                                f"检查Agent '{agent.name}' 是否卡死，"
-                                "考虑通过StateReaper重置或手动设为IDLE"
-                            ),
-                            "agent_id": agent.id,
-                            "agent_name": agent.name,
-                        }
-                    )
+            if elapsed_minutes > AGENT_BUSY_TIMEOUT_MINUTES:
+                alerts.append(
+                    {
+                        "severity": "warning",
+                        "category": "agent",
+                        "title": f"Agent BUSY超时: {agent.name}",
+                        "description": (
+                            f"Agent '{agent.name}' 已处于BUSY状态 "
+                            f"{elapsed_minutes:.0f} 分钟（阈值 {AGENT_BUSY_TIMEOUT_MINUTES} 分钟）。"
+                            f"上次活动: {ref_time.isoformat()}"
+                        ),
+                        "suggested_action": (
+                            f"检查Agent '{agent.name}' 是否卡死，"
+                            "考虑通过StateReaper重置或手动设为IDLE"
+                        ),
+                        "agent_id": agent.id,
+                        "agent_name": agent.name,
+                    }
+                )
 
         return alerts
 
@@ -321,7 +318,7 @@ class WatchdogChecker:
 
         # Check database connection
         try:
-            await self._repo.list_teams()
+            await self._repo.list_teams(status=TeamStatus.ACTIVE)
         except Exception as e:
             alerts.append(
                 {
@@ -414,8 +411,7 @@ class WatchdogRunner:
 
     async def _run_cycle_for_repo(self, repo: StorageRepository) -> None:
         """Single patrol cycle for a specific repository — iterate all active teams."""
-        teams = await repo.list_teams()
-        active_teams = [t for t in teams if t.status == TeamStatus.ACTIVE]
+        active_teams = await repo.list_teams(status=TeamStatus.ACTIVE)
         alert_count = 0
 
         # Use a checker scoped to the given repo; on an edge it resets tasks through the center.
