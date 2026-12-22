@@ -39,13 +39,17 @@ from aiteam.api.channel_identity_observer import ChannelIdentityObserver, bare_t
 from aiteam.api.event_bus import EventBus, broadcast
 from aiteam.api.hook_copies import HookCopies
 from aiteam.api.project_context import registered_directory
+from aiteam.api.tool_call_reconcile import ToolCallReconciler
 from aiteam.api.wake_push.observer import WakePushObserver
-from aiteam.clock import ensure_utc, utc_now
-from aiteam.services import codex_rollout_usage, token_attribution, transcript_path
+from aiteam.clock import ensure_utc, parse_utc, utc_now
+from aiteam.services import codex_rollout_usage, token_attribution, tool_call_text, transcript_path
 from aiteam.services.agent_identity import pick_reusable_row
 from aiteam.services.agent_liveness import automatic_offline_at, source_activity_time
 from aiteam.services.codex_exec_launch_parser import cc_bash_launches
 from aiteam.services.dispatch_capture import DISPATCH_TOOLS, dispatch_records
+from aiteam.services.tool_call_text import FILE_EDIT_TOOLS, TOOL_USE_ID_RE
+from aiteam.services.transcript_path import TranscriptRef
+from aiteam.services.transcript_tool_calls import Batch
 from aiteam.services.usage_buckets import as_claude_buckets
 from aiteam.single_flight import BackgroundJob, KeyedSingleFlight
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
@@ -243,6 +247,10 @@ _CANCELLED_JOB_RECOVERY: dict[str, str] = {
         "rerun by the next CC Bash completion that launches codex exec, or by the next "
         "local plan capture that loads launch tier evidence"
     ),
+    "tool-calls": (
+        "read on from the stored position by the session's next Stop or SessionEnd, or by "
+        "the next start of the service"
+    ),
 }
 
 # SubagentStop 到达时，CC 常常还没把这一轮最后几行写进子 agent 的 transcript：09-15
@@ -334,7 +342,6 @@ REPLAYABLE_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"
 _DEFERRED_LEADER_SOURCES = frozenset({"startup", "clear"})
 # The events that only open or close a CC session; every other event is its activity.
 _SESSION_BOUNDARY_EVENTS = frozenset({"SessionStart", "SessionEnd"})
-_TOOL_USE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 # Longest tool duration accepted from the host; anything else is ignored.
 _MAX_HOST_DURATION_MS = 24 * 60 * 60 * 1000
 # Handled in one write transaction with their receipt (HookTranslator.handles_whole):
@@ -430,9 +437,6 @@ class _ReplayEventBus:
 
 class HookTranslator:
     """Translates Claude Code hook events into OS system operations."""
-
-    # File edit tool names, used for conflict detection
-    _FILE_EDIT_TOOLS = frozenset({"Edit", "Write"})
 
     def __init__(self, repo: StorageRepository, event_bus: EventBus) -> None:
         self.repo = repo
@@ -1446,6 +1450,7 @@ class HookTranslator:
         cc_agent_id = payload.get("agent_id", "")
         agent_name = payload.get("agent_type", "")
         session_id = payload.get("session_id", "")
+        self._reconcile_tool_calls(payload.get("agent_transcript_path"))
 
         updated: list[str] = []
         if cc_agent_id:
@@ -1930,58 +1935,6 @@ class HookTranslator:
             return tool_input.get("file_path", "") or tool_input.get("path", "")
         return ""
 
-    # Tools whose interesting field is neither description nor command, so the
-    # generic fallback stringifies the whole input and truncates at 200 chars —
-    # which for these is a wall of JSON that says nothing. Each entry names the
-    # field that actually identifies the call.
-    _SUMMARY_FIELDS: dict[str, tuple[str, ...]] = {
-        "Skill": ("skill", "args"),
-        "SendMessage": ("summary", "to"),
-        "TaskCreate": ("subject", "description"),
-        "TaskUpdate": ("subject", "status", "owner"),
-        "TaskGet": ("taskId",),
-        "TaskStop": ("taskId", "reason"),
-        "AskUserQuestion": ("question",),
-        "ExitPlanMode": ("plan",),
-        "EnterWorktree": ("name", "path"),
-        "ExitWorktree": ("name", "path"),
-        "WebFetch": ("url", "prompt"),
-        "WebSearch": ("query",),
-        "ToolSearch": ("query",),
-    }
-
-    def _extract_input_summary(self, tool_name: str, tool_input: dict | str) -> str:
-        """Extract summary from tool input - file edit tools prioritize storing file_path.
-
-        The summary is one line in the activity feed, written from the host's payload
-        with no author to refuse it, so it gets the single-line rule (clean_text).
-        """
-        return clean_text(self._raw_input_summary(tool_name, tool_input))
-
-    def _raw_input_summary(self, tool_name: str, tool_input: dict | str) -> str:
-        if isinstance(tool_input, dict):
-            if tool_name in self._FILE_EDIT_TOOLS:
-                return (
-                    tool_input.get("file_path", "")
-                    or tool_input.get("path", "")
-                    or tool_input.get("description", "")
-                    or str(tool_input)[:200]
-                )
-            for key in self._SUMMARY_FIELDS.get(tool_name, ()):
-                value = tool_input.get(key)
-                if value:
-                    return str(value)[:200]
-            return (
-                tool_input.get("description", "")
-                or tool_input.get("command", "")
-                or tool_input.get("file_path", "")
-                or tool_input.get("pattern", "")
-                or str(tool_input)[:200]
-            )
-        if isinstance(tool_input, str):
-            return tool_input[:200]
-        return ""
-
     async def _check_file_edit_conflict(
         self,
         tool_name: str,
@@ -1998,7 +1951,7 @@ class HookTranslator:
         3. Conflict severity grading: 2 agents editing same file vs 3+ agents
         4. Records to tracker for hotspot statistics
         """
-        if tool_name not in self._FILE_EDIT_TOOLS:
+        if tool_name not in FILE_EDIT_TOOLS:
             return
 
         file_path = self._extract_file_path(tool_input)
@@ -2087,7 +2040,7 @@ class HookTranslator:
             for act in activities:
                 if act.timestamp and act.timestamp < cutoff:
                     break
-                if act.tool_name not in self._FILE_EDIT_TOOLS:
+                if act.tool_name not in FILE_EDIT_TOOLS:
                     continue
                 # Improved: exact file_path matching (normalized path separators)
                 act_summary = (act.input_summary or "").replace("\\", "/")
@@ -2197,7 +2150,7 @@ class HookTranslator:
             return None
         for key in ("tool_call_id", "tool_use_id"):
             value = payload.get(key)
-            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", value):
+            if isinstance(value, str) and TOOL_USE_ID_RE.fullmatch(value):
                 return value
         return None
 
@@ -2242,7 +2195,7 @@ class HookTranslator:
         agent_name = payload.get("agent_type", "")
         tool_input = payload.get("tool_input", {})
 
-        input_summary = self._extract_input_summary(tool_name, tool_input)
+        input_summary = tool_call_text.input_summary(tool_name, tool_input)
 
         # Step 4 — pre-register the planned roster when a Workflow is launched.
         # The script is in tool_input.script (confirmed); parse meta.phases (declarative,
@@ -2434,21 +2387,9 @@ class HookTranslator:
         # Leader 活性：工具事件在流 = 对话进行中（60s 节流，见 _touch_session_leader）
         await self._touch_session_leader(session_id, payload=payload)
 
-        input_summary = self._extract_input_summary(tool_name, tool_input)
+        input_summary = tool_call_text.input_summary(tool_name, tool_input)
 
-        # Extract output summary: the host's payload with no author to refuse, so it
-        # gets the single-line rule, like the input summary.
-        output_summary = ""
-        if isinstance(tool_response, dict):
-            output_summary = (
-                tool_response.get("stdout", "")
-                or tool_response.get("stderr", "")
-                or str(tool_response)[:500]
-            )
-            output_summary = output_summary[:500]
-        elif isinstance(tool_response, str):
-            output_summary = tool_response[:500]
-        output_summary = clean_text(output_summary)
+        output_summary = tool_call_text.output_summary(tool_response)
         if payload.get("harness") == "codex" and payload.get("_codex_completion_replay") is True:
             output_summary = ""
         codex_activity = None
@@ -2546,7 +2487,7 @@ class HookTranslator:
         if payload.get("harness") == "codex":
             return None
         value = payload.get("tool_use_id")
-        if isinstance(value, str) and _TOOL_USE_ID_RE.fullmatch(value):
+        if isinstance(value, str) and TOOL_USE_ID_RE.fullmatch(value):
             return value
         return None
 
@@ -2680,14 +2621,13 @@ class HookTranslator:
         cc_agent_id = payload.get("agent_id", "")
         tool_input = payload.get("tool_input", {})
         interrupted = payload.get("is_interrupt") is True
-        error = payload.get("error")
-        error = clean_text(error) if isinstance(error, str) else ""
+        error = tool_call_text.clean_error(payload.get("error"))
         if interrupted:
             error = f"interrupted: {error}" if error else "interrupted"
-        error = error or "failed"
+        error = error or tool_call_text.FAILED
 
         await self._touch_session_leader(session_id, payload=payload)
-        input_summary = self._extract_input_summary(tool_name, tool_input)
+        input_summary = tool_call_text.input_summary(tool_name, tool_input)
         target_agent = await self._resolve_agent(
             cc_agent_id, payload.get("agent_type", ""), session_id,
         )
@@ -3426,6 +3366,7 @@ class HookTranslator:
         11 of them from a single day and three of those inside one team.
         """
         session_id = payload.get("session_id", "")
+        self._reconcile_tool_calls(payload.get("transcript_path"))
         agents = await self.repo.find_agents_by_session(session_id)
         if (
             payload.get("harness") != HarnessId.CODEX
@@ -3535,6 +3476,7 @@ class HookTranslator:
         and stragglers are already reaped by liveness.
         """
         session_id = payload.get("session_id", "")
+        self._reconcile_tool_calls(payload.get("transcript_path"))
         updated: list[str] = []
 
         # Mode 1: find by session_id -> only update last_active_at, don't change status
@@ -3584,6 +3526,49 @@ class HookTranslator:
             "leader_usage": usage,
             "leader_usage_skip": usage_skip,
         }
+
+    @cached_property
+    def _tool_calls(self) -> ToolCallReconciler:
+        """Fills in tool calls from transcripts, over the repository's database."""
+        return ToolCallReconciler(self.repo.db_url, self._transcript_owner)
+
+    def _reconcile_tool_calls(self, transcript: object) -> None:
+        """Once this event is handled, fill in the tool calls of a Claude Code transcript that
+        no event brought (aiteam.api.tool_call_reconcile). Another host's transcript is left alone."""
+        if transcript_path.parse_transcript_path(transcript) is not None:
+            self._schedule(("tool-calls", transcript), lambda: self._tool_calls.catch_up(transcript))
+
+    async def start_tool_call_reconcile(self) -> None:
+        """At a service start: tool calls count from the first of these on, and the background
+        reads what transcripts hold of the time no service ran."""
+        await self._tool_calls.since()
+        self._schedule(("tool-calls", "every transcript"), self._tool_calls.catch_up_all)
+
+    async def _transcript_owner(self, path: str, ref: TranscriptRef, batch: Batch) -> Agent | None:
+        """The agent whose calls a transcript holds, found or registered as its hook events do it.
+
+        Whatever is registered here was at work when the transcript was written, not now:
+        it is born in replay mode and waiting. A sub-agent of a session with no agent at
+        all is not taken in: that session is outside every registered project, and none of
+        its events ever arrived.
+        """
+        last = parse_utc((batch.ends or batch.starts)[-1].at)
+        handled = _HOOK_HANDLED.set(
+            (asyncio.current_task(), HookReplay(origin_at=last, attempt=None, origin_valid=True), last))
+        try:
+            payload = {"session_id": ref.session_id, "cwd": batch.cwd, "transcript_path": path}
+            await self._ensure_session_leader(payload)
+            cc_agent_id = ref.cc_agent_id or ""
+            agent = await self._resolve_agent(cc_agent_id, batch.agent_type, ref.session_id)
+            if agent is not None or not batch.agent_type or await self._find_leader(ref.session_id) is None:
+                return agent
+            await self._on_subagent_start({**payload, "agent_id": cc_agent_id, "agent_type": batch.agent_type})
+            agent = await self.repo.find_agent_by_cc_id(cc_agent_id)
+            if agent is not None:
+                await self.repo.update_agent(agent.id, status="waiting", last_active_at=last)
+            return agent
+        finally:
+            _HOOK_HANDLED.reset(handled)
 
     async def _on_teammate_idle(self, payload: dict) -> dict:
         """CC says a teammate went idle — recorded, deliberately not acted on.

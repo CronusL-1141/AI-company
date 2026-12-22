@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "271ba4086876d775a6e438f7d448dff811b2c2648072e2f3e16d07ed682fd156",
-  "reason": "agent_activities 的 input_summary、output_summary 与 codex_usage_observations.payload 换成能读压缩值的列类型（storage/compressed_columns.py），建出的列声明仍是 TEXT 与 JSON，表、索引、触发器都不变；本版写入的仍全是文本，旧代码照旧能读写，代号不动（任务 e689f6c2）。开始写压缩值的那一版抬到第 2 代，本版已能打开第 2 代的库（READABLE_GENERATION）"
+  "migration_digest": "859b45da5f87769f736f4001e02c53f482440b74a5cdb761d2d137931d892263",
+  "reason": "新增两张本机小表 cc_transcript_positions 与 cc_transcript_cutoff（会话记录对账的已读位置与起算时刻，任务 50359b93），旧代码不读不写它们"
 }

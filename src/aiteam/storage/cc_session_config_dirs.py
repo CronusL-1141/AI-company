@@ -33,6 +33,11 @@ class CcSessionConfigDirStore:
         async with get_session(self._db_url) as session:
             return dict((await session.execute(query)).all())
 
+    async def folders(self) -> list[str]:
+        """Every folder a session is stored with."""
+        async with get_session(self._db_url) as session:
+            return list(await session.scalars(select(_ROW.config_dir).distinct()))
+
     async def save(self, session_id: str, config_dir: str, *, seen_at: datetime, forget_before: datetime) -> None:
         """Store the session's folder as seen at ``seen_at``; rows not seen since ``forget_before`` go."""
         async with get_session(self._db_url) as session:

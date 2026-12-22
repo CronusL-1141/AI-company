@@ -3347,6 +3347,33 @@ class CcSessionConfigDirModel(Base):
     last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
 
 
+class CcTranscriptPositionModel(Base):
+    """How far a Claude Code transcript was read for tool calls no hook event brought
+    (aiteam.storage.transcript_tool_calls).
+
+    Committed with the activity rows of the calls read up to it, so a process killed in
+    between has read nothing. ``anchor`` digests the bytes before ``offset``: a file that
+    is no longer the one read does not match. Local to this machine; rows of files that
+    are gone go when the service starts.
+    """
+
+    __tablename__ = "cc_transcript_positions"
+
+    path: Mapped[str] = mapped_column(Text, primary_key=True)
+    offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    anchor: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class CcTranscriptCutoffModel(Base):
+    """When this database started to take tool calls from transcripts: one row, written by
+    the first start that does. Calls that started before it are history, left as recorded."""
+
+    __tablename__ = "cc_transcript_cutoff"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    since: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
 class ExternalExecInvocationModel(OriginNodeMixin, Base):
     """Minimal exec receipts and replay progress; no conversation or credentials."""
     __tablename__ = "external_exec_invocations"

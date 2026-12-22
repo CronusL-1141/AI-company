@@ -730,6 +730,9 @@ async def init_dependencies(app: object | None = None) -> None:
     _watchdog_runner = WatchdogRunner(checker=_watchdog_checker, event_bus=_event_bus)
     _watchdog_runner.start()
 
+    # Before the first event is taken: calls count from here on in a database new to this.
+    await _hook_translator.start_tool_call_reconcile()
+
 
 async def _start_local_session_features(repo: StorageRepository) -> None:
     """Share the process check once the node role is known."""
