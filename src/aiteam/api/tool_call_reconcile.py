@@ -9,10 +9,11 @@ What a call leaves is its activity row and, for a few tools, records beside it
 (services.tool_call_records): who was dispatched, what was sent, asked or decided. The
 rows are written here, in one transaction with the position. The records beside them are
 the translator's: it is handed the payload of each event that never came, and writes what
-that event would have left at the time, and nothing that speaks of the present. An event
-came if its call's row is marked with it, which live handling does last. The records are
-written before the position is, and each is identified by its call: a process killed in
-between does it over, and leaves one of each.
+that event would have left at the time, and nothing that speaks of the present. Which
+events came is read off the call's row, which live handling writes after them
+(TranscriptToolCallStore.recorded). The records are written before the position is, and
+each is identified by its call: a process killed in between does it over, and leaves one
+of each.
 
 It runs when something ended, never on a timer:
 
@@ -50,17 +51,24 @@ from aiteam.clock import parse_utc, utc_now
 from aiteam.services import claude_backfill_sources, transcript_tool_calls
 from aiteam.services.tool_call_records import IGNORED_TOOLS, leaves_records
 from aiteam.services.transcript_path import TranscriptRef, parse_transcript_path
-from aiteam.services.transcript_tool_calls import Batch, CallEnd, CallStart, Position
 from aiteam.storage.cc_session_config_dirs import CcSessionConfigDirStore
 from aiteam.storage.transcript_tool_calls import TranscriptToolCallStore
-from aiteam.types import Agent
+from aiteam.types import (
+    Agent,
+    TranscriptBatch,
+    TranscriptCallEnd,
+    TranscriptCallEvent,
+    TranscriptCallStart,
+    TranscriptPosition,
+)
 
 logger = logging.getLogger(__name__)
 
-# The agent a transcript's calls belong to, registered if its own events were lost; None for none.
-OwnerOf = Callable[[str, TranscriptRef, Batch], Awaitable[Agent | None]]
+# The agent a transcript's calls belong to, registered if its own events were lost; None when nothing
+# is to be made up for from this transcript.
+OwnerOf = Callable[[str, TranscriptRef, TranscriptBatch], Awaitable[Agent | None]]
 # Records what a tool event leaves beside its call's row: its payload, when it happened, the caller.
-RecordBeside = Callable[[dict[str, Any], datetime, Agent | None], Awaitable[None]]
+RecordBeside = Callable[[dict[str, Any], datetime, Agent], Awaitable[None]]
 
 # Calls (starts and ends) of one read, written in one transaction.
 CALLS_PER_READ = 1000
@@ -102,9 +110,9 @@ class ToolCallReconciler:
         await self._store.forget(known.keys() - paths.keys())
         await self._read_on(paths, known)
 
-    async def _read_on(self, sizes: dict[str, int], known: dict[str, Position]) -> None:
+    async def _read_on(self, sizes: dict[str, int], known: dict[str, TranscriptPosition]) -> None:
         for path, size in sizes.items():
-            if size == known.get(path, Position()).offset:
+            if size == known.get(path, TranscriptPosition()).offset:
                 continue
             try:
                 async with self._reading:
@@ -114,7 +122,7 @@ class ToolCallReconciler:
 
     async def _read_one(self, path: str) -> None:
         ref, since = parse_transcript_path(path), await self.since()
-        position = (await self._store.positions([path])).get(path, Position())
+        position = (await self._store.positions([path])).get(path, TranscriptPosition())
         more = True
         while more:
             batch = await _read(path, ref.session_id, position, since)
@@ -123,30 +131,33 @@ class ToolCallReconciler:
             await self._take_in(path, ref, batch)
             position, more = batch.position, batch.more
 
-    async def _take_in(self, path: str, ref: TranscriptRef, batch: Batch) -> None:
+    async def _take_in(self, path: str, ref: TranscriptRef, batch: TranscriptBatch) -> None:
         """Add what the database lacks of the calls of one read."""
         starts = [call for call in batch.starts if call.tool_name not in IGNORED_TOOLS]
         recorded = await self._store.recorded(ref.session_id, {call.tool_use_id for call in [*starts, *batch.ends]})
+        owner = await self._owner_of(path, ref, batch) if starts or recorded else None
+        if owner is None:
+            await self._store.pass_over(path, batch.position)
+            return
         missing = [call for call in starts if call.tool_use_id not in recorded]
         lost = _lost_events(starts, batch.ends, recorded)
         payloads = await asyncio.to_thread(_payloads, path, ref, batch.agent_type, lost) if lost else []
-        owner = await self._owner_of(path, ref, batch) if missing or payloads else None
         for payload, at in payloads:
             await self._record_beside(payload, at, owner)
         await self._store.record(
-            path, batch.position, session_id=ref.session_id, agent_name=batch.agent_type,
-            agent_id=owner.id if owner else "", starts=missing if owner else [], ends=batch.ends)
-        if owner:
+            path, batch.position, session_id=ref.session_id, agent_id=owner.id, agent_name=batch.agent_type,
+            starts=missing, ends=batch.ends)
+        if missing or payloads:
             logger.info("Filled in %d tool calls of session %s from its transcript, and what %d lost events "
                         "leave beside theirs", len(missing), ref.session_id[:8], len(payloads))
 
 
 def _lost_events(
-    starts: Iterable[CallStart], ends: Iterable[CallEnd], recorded: Mapping[str, Collection[str]],
-) -> list[CallStart | CallEnd]:
+    starts: Iterable[TranscriptCallStart], ends: Iterable[TranscriptCallEnd], recorded: Mapping[str, Collection[str]],
+) -> list[TranscriptCallEvent]:
     """The starts and ends the host posted that did not get here."""
 
-    def came(phase: str, call: CallStart | CallEnd) -> bool:
+    def came(phase: str, call: TranscriptCallEvent) -> bool:
         return phase in recorded.get(call.tool_use_id, ())
 
     turned_down = {end.tool_use_id for end in ends if not end.ran}
@@ -155,7 +166,7 @@ def _lost_events(
 
 
 def _payloads(
-    path: str, ref: TranscriptRef, agent_type: str, events: Iterable[CallStart | CallEnd],
+    path: str, ref: TranscriptRef, agent_type: str, events: Iterable[TranscriptCallEvent],
 ) -> list[tuple[dict[str, Any], datetime]]:
     """The payloads of those events that leave more than their call's row, and when each happened."""
     agent = {"agent_id": ref.cc_agent_id, "agent_type": agent_type} if ref.cc_agent_id else {}
@@ -165,7 +176,7 @@ def _payloads(
     return [({**payload, **agent}, at) for payload, at in posted if payload is not None]
 
 
-async def _read(path: str, session_id: str, position: Position, since: datetime) -> Batch:
+async def _read(path: str, session_id: str, position: TranscriptPosition, since: datetime) -> TranscriptBatch:
     """One read of a transcript: in a thread, or in a process of its own when there is much to read."""
     size = (await asyncio.to_thread(os.stat, path)).st_size
     if (size - position.offset if size >= position.offset else size) <= THREAD_BYTES:
@@ -175,7 +186,7 @@ async def _read(path: str, session_id: str, position: Position, since: datetime)
         reply = await child.reply(
             {"path": path, "session_id": session_id, "position": asdict(position),
              "since": since.isoformat(), "limit": CALLS_PER_READ}, {"position"}, timeout=_CHILD_TIMEOUT_S)
-    return await asyncio.to_thread(Batch.from_json, reply)
+    return await asyncio.to_thread(TranscriptBatch.from_json, reply)
 
 
 def _with_subagents(transcript: Path) -> dict[str, int]:
@@ -189,7 +200,7 @@ def _written_since(since: datetime, reported: Iterable[str], known: Iterable[str
     Main sessions first: a session's Leader is registered from its own transcript, which
     says where the session was started, before its sub-agents need it.
     """
-    roots = claude_backfill_sources._project_roots(reported, known)
+    roots = claude_backfill_sources.project_roots(reported, known)
     paths = [path for pattern in ("*/*.jsonl", "*/*/subagents/**/agent-*.jsonl")
              for root in roots for path in root.glob(pattern)]
     return _sizes(paths, since)

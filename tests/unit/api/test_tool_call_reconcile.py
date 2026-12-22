@@ -23,6 +23,7 @@ from aiteam.api.hook_translator import HookTranslator
 from aiteam.clock import parse_utc, utc_now
 from aiteam.ids import cc_tool_activity_id
 from aiteam.storage import transcript_tool_calls as storage
+from aiteam.storage.repository import StorageRepository
 from aiteam.storage.tool_call_events import TOOL_CALL_EVENT_TYPES, list_tool_call_events
 from tests.cc_transcripts import Call
 from tests.unit.api._reconcile_world import ANOTHER, FROM_TRANSCRIPT, SESSION, open_world
@@ -208,6 +209,37 @@ async def test_a_subagent_whose_events_were_all_lost_is_registered_as_they_would
     teams = {row["id"]: row["name"] for row in world.query("SELECT * FROM teams")}
     assert teams[builder["team_id"]] == teams[leader["team_id"]] and teams[fanned_out["team_id"]] == \
         "workflow-wf_1234abcd-ef0"
+
+
+async def test_registering_a_lost_subagent_changes_nothing_of_the_present(world, monkeypatch):
+    """A team that is closed stays closed, and nobody is at work for a moment either: the reaper opens
+    a closed team that has an agent at work."""
+    session = world.session()
+    await world.post(session.live("PreToolUse", session.run(Call("toolu_0"))))
+    first, lost = (session.subagent(agent_id, "workflow-subagent", workflow="wf_1234abcd-ef0")
+                   for agent_id in ("a0b1c2d3", "e4f5a6b7"))
+    await world.post(first.live("SubagentStart") | {"agent_transcript_path": str(first.path)})
+    (run,) = world.query("SELECT * FROM teams WHERE name = 'workflow-wf_1234abcd-ef0'")
+    await world.repo.update_agent(world.agents()["wf-a0b1c2d3"]["id"], status="offline")
+    await world.repo.update_team(run["id"], status="completed")
+    lost.run(Call("toolu_1"))
+    session.subagent("c8d9e0f1", "builder").run(Call("toolu_2"))
+
+    given, update_agent = [], StorageRepository.update_agent
+
+    async def update(self, agent_id, **fields):
+        given.append(fields.get("status"))
+        return await update_agent(self, agent_id, **fields)
+
+    monkeypatch.setattr(StorageRepository, "update_agent", update)
+    ended = await world.post(session.live("SessionEnd"))
+    assert ended["closed_teams"] == [f"session-{SESSION[:8]}"]
+    agents = world.agents()
+    assert (agents["wf-e4f5a6b7"]["status"], agents["builder"]["status"]) == ("waiting", "waiting")
+    assert {row["name"]: row["status"] for row in world.query("SELECT * FROM teams")} == {
+        run["name"]: "completed", f"session-{SESSION[:8]}": "completed"}
+    assert "busy" not in given
+    assert world.query("SELECT * FROM events WHERE type = 'team.auto_revived'") == []
 
 
 async def test_a_stop_reads_the_subagents_whose_own_stop_was_lost(world):

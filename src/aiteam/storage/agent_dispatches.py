@@ -1,8 +1,9 @@
-"""Dispatch records: append-only, one row per dispatch, wake or handback.
+"""Dispatch records: one row per dispatch, wake or handback, never rewritten or deleted.
 
 Writes are idempotent by id (aiteam.services.dispatch_capture.dispatch_id): a
-redelivered hook event or a second backfill run inserts nothing. There is no update
-and no delete path.
+redelivered hook event or a second backfill run inserts nothing. One gap may be filled
+later, the caller: a sub-agent whose start was lost is not known yet while its first
+calls arrive (aiteam.api.tool_call_reconcile).
 """
 
 from __future__ import annotations
@@ -50,12 +51,14 @@ class AgentDispatchRepository:
     def __init__(self, db_url: str) -> None:
         self._db_url = db_url
 
-    async def record(self, record: AgentDispatch) -> bool:
-        """Insert the record unless its id is already there; True when a row was added."""
-        statement = insert(_TABLE).values(dispatch_row(record)).on_conflict_do_nothing(index_elements=["id"])
+    async def record(self, record: AgentDispatch) -> None:
+        """Insert the record; of one that is there already only a missing caller is filled in."""
+        statement = insert(_TABLE).values(dispatch_row(record))
+        caller = statement.excluded.caller_agent_id
         async with get_session(self._db_url) as session:
-            result = await session.execute(statement)
-            return bool(result.rowcount)
+            await session.execute(statement.on_conflict_do_update(
+                index_elements=["id"], set_={"caller_agent_id": caller},
+                where=_TABLE.c.caller_agent_id.is_(None) & caller.is_not(None)))
 
     async def for_sessions(self, session_ids: Iterable[str], *, with_bodies: bool = False) -> list[AgentDispatch]:
         """Every record of these sessions, oldest first (served by the session/time index).

@@ -16,13 +16,19 @@ launch. A new kind of event is one entry of ``_EVENTS``.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+import logging
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, Literal
+
+from sqlalchemy.exc import OperationalError
 
 from aiteam.services.codex_exec_launch_parser import cc_bash_launches
 from aiteam.services.dispatch_capture import DISPATCH_TOOLS
 from aiteam.services.tool_call_text import normalize_tool_name
-from aiteam.types import EventType
+from aiteam.types import EventType, HarnessId
+
+logger = logging.getLogger(__name__)
 
 CallPhase = Literal["start", "end", "failure"]
 # The moments of a call, by the hook event the host reports each with.
@@ -44,6 +50,23 @@ IGNORED_TOOLS = frozenset({
 
 # A message between agents can be thousands of characters; what is cut is still counted (message_chars).
 _MESSAGE_CHARS = 4000
+
+
+@contextmanager
+def beside(what: str, payload: Mapping[str, Any]) -> Iterator[None]:
+    """Record something beside a tool call's activity row: failing at it costs the call neither its
+    row nor its other records.
+
+    Not so when the database would not take it (locked too long, disk full) and the call is
+    in a Claude Code transcript: the event then goes unrecorded as a whole, and is made up
+    for from there.
+    """
+    try:
+        yield
+    except Exception as error:  # noqa: BLE001 - see above
+        if isinstance(error, OperationalError) and payload.get("harness") != HarnessId.CODEX:
+            raise
+        logger.warning("%s of a %s call not recorded", what, payload.get("tool_name"), exc_info=True)
 
 
 def leaves_records(payload: Mapping[str, Any]) -> bool:

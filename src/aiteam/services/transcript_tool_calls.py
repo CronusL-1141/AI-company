@@ -31,7 +31,7 @@ import hashlib
 import json
 import sys
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -40,6 +40,13 @@ from aiteam.clock import parse_utc
 from aiteam.services.tool_call_text import FAILED, TOOL_USE_ID_RE, clean_error, input_summary, output_summary
 from aiteam.surrogates import replace_lone_surrogates
 from aiteam.text_safety import clean_text
+from aiteam.transcript_calls import (  # not from aiteam.types, which a child process would wait for
+    TranscriptBatch,
+    TranscriptCallEnd,
+    TranscriptCallEvent,
+    TranscriptCallStart,
+    TranscriptPosition,
+)
 
 _ANCHOR_BYTES = 256
 # How the host words a call it turned down before running it (an argument missing, a file
@@ -47,55 +54,7 @@ _ANCHOR_BYTES = 256
 _TURNED_DOWN = "<tool_use_error>"
 
 
-@dataclass(frozen=True)
-class Position:
-    """How far a transcript was read: whole lines up to ``offset``, ending in what ``anchor``
-    digests. ``open``: where the calls start that had no result by then, by tool_use_id."""
-
-    offset: int = 0
-    anchor: str = ""
-    open: dict[str, int] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class CallStart:
-    tool_use_id: str
-    tool_name: str
-    input_summary: str
-    at: str  # ISO 8601, UTC
-    line: int  # where its line begins in the file
-
-
-@dataclass(frozen=True)
-class CallEnd:
-    tool_use_id: str
-    at: str  # ISO 8601, UTC
-    line: int
-    started: int | None  # the line of its start, None for a call from before what is read
-    output_summary: str = ""
-    error: str | None = None  # why it failed, None for a call that completed
-    ran: bool = True  # False for a call the host turned down before running it
-
-
-@dataclass
-class Batch:
-    """What one read found, in file order; ``more`` when it stopped at its limit, not at the end."""
-
-    position: Position
-    more: bool = False
-    starts: list[CallStart] = field(default_factory=list)
-    ends: list[CallEnd] = field(default_factory=list)
-    cwd: str = ""  # where the first of them ran
-    agent_type: str = ""  # a sub-agent's, as its hooks name it
-
-    @classmethod
-    def from_json(cls, raw: dict[str, Any]) -> Batch:
-        return cls(**{**raw, "position": Position(**raw["position"]),
-                      "starts": [CallStart(**call) for call in raw["starts"]],
-                      "ends": [CallEnd(**call) for call in raw["ends"]]})
-
-
-def read(path: str, session_id: str, position: Position, *, since: datetime, limit: int) -> Batch:
+def read(path: str, session_id: str, position: TranscriptPosition, *, since: datetime, limit: int) -> TranscriptBatch:
     """The calls of ``session_id`` in ``path`` past ``position``, about ``limit`` of them at most.
 
     Lines written before ``since`` are passed over. The last line counts once its newline
@@ -104,8 +63,8 @@ def read(path: str, session_id: str, position: Position, *, since: datetime, lim
     agent_type, forked_by = _subagent(Path(path))
     with open(path, "rb") as file:
         if not _still_at(file, position):
-            position = Position()
-        batch = Batch(position, agent_type=agent_type)
+            position = TranscriptPosition()
+        batch = TranscriptBatch(position, agent_type=agent_type)
         if position.offset or forked_by is None or _pass_copied(file, forked_by):
             still_open = dict(position.open)
             _collect(file, batch, still_open, session_id, since, limit)
@@ -114,19 +73,19 @@ def read(path: str, session_id: str, position: Position, *, since: datetime, lim
 
 
 def hook_payload(
-    file: BinaryIO, session_id: str, call: CallStart | CallEnd, wanted: Callable[[dict[str, Any]], bool],
+    file: BinaryIO, session_id: str, call: TranscriptCallEvent, wanted: Callable[[dict[str, Any]], bool],
 ) -> dict[str, Any] | None:
     """What the host posted at this start or end of a call: its whole input and response, read again.
 
     None for a call that is not ``wanted``, which is asked before the response is looked at.
     """
-    entry, block = _call_again(file, call.line if isinstance(call, CallStart) else call.started, "id", call)
+    entry, block = _call_again(file, call.line if isinstance(call, TranscriptCallStart) else call.started, "id", call)
     payload = {"hook_event_name": "PreToolUse", "session_id": session_id, "cwd": entry.get("cwd") or "",
                "tool_name": block.get("name") or "unknown", "tool_input": block.get("input") or {},
                "tool_use_id": call.tool_use_id}
     if not wanted(payload):
         return None
-    if isinstance(call, CallEnd):
+    if isinstance(call, TranscriptCallEnd):
         took = parse_utc(call.at) - parse_utc(entry["timestamp"])
         payload["duration_ms"] = max(0, int(took.total_seconds() * 1000))
         if call.error is None:
@@ -137,7 +96,7 @@ def hook_payload(
     return replace_lone_surrogates(payload)
 
 
-def _call_again(file: BinaryIO, line: int, key: str, call: CallStart | CallEnd) -> tuple[dict, dict]:
+def _call_again(file: BinaryIO, line: int, key: str, call: TranscriptCallEvent) -> tuple[dict, dict]:
     """The entry of a line read before, and the block in it that is of this call."""
     file.seek(line)
     entry = _call_line(file.readline())
@@ -148,7 +107,7 @@ def _call_again(file: BinaryIO, line: int, key: str, call: CallStart | CallEnd) 
 
 
 def _collect(
-    file: BinaryIO, batch: Batch, still_open: dict[str, int], session_id: str, since: datetime, limit: int,
+    file: BinaryIO, batch: TranscriptBatch, still_open: dict[str, int], session_id: str, since: datetime, limit: int,
 ) -> None:
     """Take in whole lines from where ``file`` stands; it is left after the last one."""
     while len(batch.starts) + len(batch.ends) < limit:
@@ -167,21 +126,22 @@ def _collect(
     batch.more = True
 
 
-def _take(entry: dict[str, Any], at: str, line: int, batch: Batch, still_open: dict[str, int]) -> None:
+def _take(entry: dict[str, Any], at: str, line: int, batch: TranscriptBatch, still_open: dict[str, int]) -> None:
     """The calls one line starts or ends."""
     batch.cwd = batch.cwd or entry.get("cwd") or ""
     for block in entry["message"]["content"]:
         kind = block.get("type") if isinstance(block, dict) else None
         if kind == "tool_use" and entry["type"] == "assistant" and _usable(block.get("id")):
             name = block.get("name") or "unknown"
-            batch.starts.append(CallStart(block["id"], name, input_summary(name, block.get("input")), at, line))
+            summary = input_summary(name, block.get("input"))
+            batch.starts.append(TranscriptCallStart(block["id"], name, summary, at, line))
             still_open[block["id"]] = line
         elif kind == "tool_result" and entry["type"] == "user" and _usable(call_id := block.get("tool_use_id")):
             ended = {"output_summary": output_summary(entry.get("toolUseResult"))}
             if block.get("is_error"):
                 said = _text(block.get("content"))
                 ended = {"error": clean_error(said) or FAILED, "ran": not said.startswith(_TURNED_DOWN)}
-            batch.ends.append(CallEnd(call_id, at, line, still_open.pop(call_id, None), **ended))
+            batch.ends.append(TranscriptCallEnd(call_id, at, line, still_open.pop(call_id, None), **ended))
 
 
 def _call_line(line: bytes) -> dict[str, Any] | None:
@@ -240,7 +200,7 @@ def _pass_copied(file: BinaryIO, launched_by: str) -> bool:
     return False
 
 
-def _still_at(file: BinaryIO, position: Position) -> bool:
+def _still_at(file: BinaryIO, position: TranscriptPosition) -> bool:
     """Whether the file still holds what was read up to ``position``; it then stands there."""
     if position.offset and _position_at(file, position.offset).anchor != position.anchor:
         file.seek(0)
@@ -249,18 +209,18 @@ def _still_at(file: BinaryIO, position: Position) -> bool:
     return True
 
 
-def _position_at(file: BinaryIO, offset: int) -> Position:
+def _position_at(file: BinaryIO, offset: int) -> TranscriptPosition:
     start = max(0, offset - _ANCHOR_BYTES)
     file.seek(start)
     before = file.read(offset - start)
     if len(before) < offset - start or not offset:
-        return Position()
-    return Position(offset, hashlib.blake2b(before, digest_size=16).hexdigest())
+        return TranscriptPosition()
+    return TranscriptPosition(offset, hashlib.blake2b(before, digest_size=16).hexdigest())
 
 
 def child_main() -> None:
     """Child entry point: one read, asked for on stdin and answered on stdout."""
     request = json.load(sys.stdin)
-    batch = read(request["path"], request["session_id"], Position(**request["position"]),
+    batch = read(request["path"], request["session_id"], TranscriptPosition(**request["position"]),
                  since=parse_utc(request["since"]), limit=request["limit"])
     json.dump(asdict(batch), sys.stdout)
