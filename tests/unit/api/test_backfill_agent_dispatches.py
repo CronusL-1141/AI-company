@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from compressed_rows import compress_rows
 
 from ._lane_world import _busy_session, _rows, make_world
 
@@ -49,9 +50,12 @@ def _execute(database: Path, sql: str) -> None:
     con.close()
 
 
-def test_backfill_rebuilds_the_hook_records_once(world, backfill, capsys):
+@pytest.mark.parametrize("form", ["text", "compressed"])
+def test_backfill_rebuilds_the_hook_records_once(world, backfill, capsys, form):
     _busy_session(world)
     database = world["database"]
+    if form == "compressed":
+        assert compress_rows(database)
     recorded = {row[0]: row for row in _rows(database, f"SELECT {FIELDS} FROM agent_dispatches")}
     assert len(recorded) == 7 and {row[-1] for row in recorded.values()} == {"hook"}
     _execute(database, "DELETE FROM agent_dispatches")

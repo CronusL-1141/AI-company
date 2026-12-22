@@ -33,8 +33,8 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
     for when a request names no session folder (aiteam.api.cc_config_scope). A
     session start compares ``data_dir`` with its own resolution (data_dir_split).
 
-    ``schema_generation`` is the database's schema generation: this code's, which
-    startup raised it to or refused to start (aiteam.storage.schema_generation).
+    ``schema_generation`` is the database's schema generation as of startup: this code's,
+    which startup raised it to, or the later one this code reads (aiteam.storage.schema_generation).
 
     ``contract`` is the interface contract window, ``{current, oldest_client}``: the
     generation this service speaks and the oldest client generation it serves
@@ -55,7 +55,8 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
         "provider": provider.model_dump(exclude={"launcher"}) if provider else None, "build_id": BUILD_ID,
         "dashboard": bool(getattr(request.app.state, "dashboard_dist", "")),
         "data_dir": str(resolution.path), "data_dir_mode": resolution.mode,
-        "cc_config_dir": str(own_cc_config_dir()), "schema_generation": SCHEMA_GENERATION,
+        "cc_config_dir": str(own_cc_config_dir()),
+        "schema_generation": getattr(request.app.state, "schema_generation", SCHEMA_GENERATION),
         "contract": CONTRACT_WINDOW.model_dump(),
     }
     if task_count:

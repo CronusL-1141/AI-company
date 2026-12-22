@@ -284,7 +284,7 @@ What AI Team OS costs: a local install (Python 3.11 or later, SQLite), a local A
 
 ## Architecture
 
-At a glance: **127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **46** machine-checked invariants.
+At a glance: **127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **47** machine-checked invariants.
 
 ```text
 Claude Code native agents -> CC MCP / hook adapter    \

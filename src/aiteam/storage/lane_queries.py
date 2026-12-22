@@ -17,6 +17,7 @@ from datetime import datetime
 
 from sqlalchemy import Integer, String, bindparam, select, text
 
+from aiteam.storage.compressed_columns import CompressedText
 from aiteam.storage.connection import get_session
 from aiteam.storage.models import AgentModel, TeamModel, WorkflowRunModel
 from aiteam.storage.utc_type import UtcDateTime
@@ -227,13 +228,14 @@ async def latest_steps(db_url: str, agent_ids: Sequence[str]) -> dict[str, Agent
     if not agent_ids:
         return {}
     statement = text(
-        "SELECT a.agent_id, a.timestamp AS at, a.tool_name,"
-        f" substr(coalesce(a.input_summary, ''), 1, {AGENT_STEP_TARGET_CHARS}) AS target"
+        "SELECT a.agent_id, a.timestamp AS at, a.tool_name, a.input_summary"
         " FROM agent_activities AS a WHERE a.rowid IN (SELECT (SELECT l.rowid FROM agent_activities AS l"
         " WHERE l.agent_id = ids.value ORDER BY l.timestamp DESC LIMIT 1) FROM json_each(:ids) AS ids)"
-    ).bindparams(bindparam("ids", json.dumps(sorted(set(agent_ids))))).columns(at=UtcDateTime)
+    ).bindparams(bindparam("ids", json.dumps(sorted(set(agent_ids))))).columns(
+        at=UtcDateTime, input_summary=CompressedText)
     async with get_session(db_url) as session:
-        return {row.agent_id: AgentStep(tool=row.tool_name, target=row.target, at=row.at)
+        return {row.agent_id: AgentStep(tool=row.tool_name, at=row.at,
+                                        target=(row.input_summary or "")[:AGENT_STEP_TARGET_CHARS])
                 for row in await session.execute(statement)}
 
 
@@ -252,7 +254,7 @@ async def latest_written_files(db_url: str, agent_ids: Sequence[str]) -> dict[st
         " JOIN (SELECT agent_id, max(timestamp) AS at FROM agent_activities"
         f" WHERE agent_id IN {placeholder} AND tool_name IN {tools} GROUP BY agent_id) AS w"
         f" ON a.agent_id = w.agent_id AND a.timestamp = w.at WHERE a.tool_name IN {tools}"
-    ).bindparams(*params, *tool_params).columns(at=UtcDateTime)
+    ).bindparams(*params, *tool_params).columns(at=UtcDateTime, input_summary=CompressedText)
     async with get_session(db_url) as session:
         return {row.agent_id: (row.at, row.input_summary or "") for row in await session.execute(statement)}
 

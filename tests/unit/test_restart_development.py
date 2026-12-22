@@ -13,7 +13,7 @@ from aiteam import runtime
 from aiteam.api.contract import CONTRACT_WINDOW
 from aiteam.paths import DATA_DIR_ENV
 from aiteam.runtime import registry, restart
-from aiteam.storage.schema_generation import SCHEMA_GENERATION
+from aiteam.storage.schema_generation import READABLE_GENERATION, SCHEMA_GENERATION
 from aiteam.types import RuntimeStatus
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,17 +52,21 @@ def test_preflight_child_holds_no_launching_session_env(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-def test_replacement_source_must_support_the_actual_database(tmp_path):
+@pytest.mark.parametrize(("generation", "supported"), [(READABLE_GENERATION, True), (READABLE_GENERATION + 1, False)],
+                         ids=["readable", "later"])
+def test_replacement_source_must_support_the_actual_database(tmp_path, generation, supported):
     db = tmp_path / "service.db"
     with sqlite3.connect(db) as connection:
         connection.execute("CREATE TABLE aiteam_schema (id INT PRIMARY KEY, generation INT, written_by TEXT)")
-        connection.execute("INSERT INTO aiteam_schema VALUES (1, ?, 'newer-test-install')", (SCHEMA_GENERATION + 1,))
+        connection.execute("INSERT INTO aiteam_schema VALUES (1, ?, 'newer-test-install')", (generation,))
     before = db.read_bytes()
 
     result = restart.preflight(str(ROOT), 27166, db_path=db)
 
-    assert result["error"] == "preflight_failed"
-    assert "newer-test-install" in result["detail"]
+    assert result["success"] is supported, result
+    if not supported:
+        assert result["error"] == "preflight_failed"
+        assert "newer-test-install" in result["detail"]
     assert db.read_bytes() == before
     assert list(tmp_path.iterdir()) == [db]
 

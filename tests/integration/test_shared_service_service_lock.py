@@ -21,8 +21,10 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from compressed_rows import compress_rows, forms
 from testlib import PARK_ON_GATE, release_together, script_module
 
+from aiteam.storage.schema_generation import READABLE_GENERATION, SCHEMA_GENERATION
 from tests.integration.service_machine import (
     API_BOOT_GUARD_S,
     COLD_START_SECONDS,
@@ -315,17 +317,16 @@ def _generation_column(database: Path) -> tuple[str, str]:
 
 @pytest.mark.parametrize("keep_wal", [False, True], ids=["checkpointed", "in-wal"])
 def test_database_newer_than_the_code_is_not_started_and_stays_unchanged(machine, keep_wal):
-    """旧代码碰新库: the database's schema generation is above the code's."""
+    """旧代码碰新库: the database's schema generation is above what the code reads."""
     api = machine.start_api()
-    generation = machine.wait_answering().get("schema_generation")
-    assert isinstance(generation, int), "the health response names the schema generation"
+    assert machine.wait_answering()["schema_generation"] == SCHEMA_GENERATION
     machine.stop_api(api)
     table, column = _generation_column(machine.database)
     with closing(sqlite3.connect(machine.database)) as connection:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA wal_autocheckpoint=0")
         before = file_state(machine.database)
-        connection.execute(f'UPDATE "{table}" SET "{column}" = ?', (generation + 1,))
+        connection.execute(f'UPDATE "{table}" SET "{column}" = ?', (READABLE_GENERATION + 1,))
         connection.commit()
         if keep_wal:
             uncheckpointed = file_state(machine.database)
@@ -334,6 +335,52 @@ def test_database_newer_than_the_code_is_not_started_and_stays_unchanged(machine
             _assert_wrong_schema_refused(machine)
     if not keep_wal:
         _assert_wrong_schema_refused(machine)
+
+
+def _record_calls(machine, *names: str) -> None:
+    """Bash calls of one session, reported to the running API as its hooks do."""
+    for name in names:
+        call = {"session_id": "s-calls", "cwd": str(machine.root), "tool_name": "Bash", "tool_use_id": f"tu-{name}",
+                "tool_input": {"command": f"echo {name} " + "the same words again " * 12}}
+        for event in ({"hook_event_name": "PreToolUse"},
+                      {"hook_event_name": "PostToolUse", "tool_response": {"stdout": f"{name} done " * 30}}):
+            status, answer = http(machine.port, "/api/hooks/event", payload={**call, **event})
+            assert status == 200, answer
+
+
+def _listed_calls(machine) -> dict[str, tuple[str, str]]:
+    """The session's calls as the API lists them, by name: what ran and what came back."""
+    status, page = http(machine.port, "/api/sessions/s-calls/activities")
+    assert status == 200, page
+    return {call["input_summary"].split()[1]: (call["input_summary"], call["output_summary"]) for call in page["data"]}
+
+
+def test_a_database_taken_back_from_the_release_that_compresses_serves_and_stays_at_its_generation(machine):
+    """回退到本版: a later release raised the generation and stored some of the texts
+    compressed. This one reads them, adds its own as text, and leaves the record as it was."""
+    api = machine.start_api()
+    machine.register_project()
+    http(machine.port, "/api/hooks/event", payload={"hook_event_name": "SessionStart", "session_id": "s-calls",
+                                                    "cwd": str(machine.root), "source": "startup"})
+    _record_calls(machine, "one", "two")
+    before = _listed_calls(machine)
+    assert set(before) == {"one", "two"} and "one done" in before["one"][1]
+    machine.stop_api(api)
+    assert compress_rows(machine.database, every=2) == 2  # one call's input and output
+    with closing(sqlite3.connect(machine.database)) as connection, connection:
+        connection.execute("UPDATE aiteam_schema SET generation = ?, written_by = '1.99.0'", (READABLE_GENERATION,))
+
+    for start in ("three", "four"):
+        api = machine.start_api(tmpdir=f"tmp-{start}")
+        assert machine.wait_answering()["schema_generation"] == READABLE_GENERATION
+        _record_calls(machine, start)
+        listed = _listed_calls(machine)
+        assert {name: listed[name] for name in before} == before and f"{start} done" in listed[start][1]
+        machine.stop_api(api)
+        with closing(sqlite3.connect(machine.database)) as connection:
+            assert connection.execute("SELECT generation, written_by FROM aiteam_schema").fetchall() == [
+                (READABLE_GENERATION, "1.99.0")]
+    assert forms(machine.database, "agent_activities", "input_summary") == {"blob": 1, "text": 3}
 
 
 def _assert_wrong_schema_refused(machine) -> None:

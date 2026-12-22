@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """I42: the migration code and the schema generation move together.
 
-A database records the highest schema generation that opened it, and code of a lower
-generation refuses to start on it (aiteam.storage.schema_generation; design
+A database records the highest schema generation that opened it, and code that does not
+read that generation refuses to start on it (aiteam.storage.schema_generation; design
 docs/shared-local-service-design.md 4.7). That only protects anyone if the generation
 goes up when the code that shapes a database changes in a way older code cannot
 handle. This check keeps a digest of that code in scripts/schema_generation.json
@@ -14,6 +14,10 @@ beside the generation it was recorded at, and fails when either moved alone:
     new table, a nullable column, an index older code does not mind) -> keep it.
     Either way, record the digest with the reason.
   * the generation changed, the record did not: record it.
+
+It also holds READABLE_GENERATION, the highest generation the code opens, to
+SCHEMA_GENERATION or one more: a release may read what the next one starts to write, and
+no generation beyond that is defined yet.
 
 The digest leaves comments, docstrings and spacing out, so it moves with code only:
 
@@ -202,11 +206,27 @@ def migration_digest(root: Path = ROOT) -> str:
     return digest.hexdigest()
 
 
-def code_generation(source: Path = GENERATION_SOURCE) -> int:
-    found = re.search(r"^SCHEMA_GENERATION = (\d+)$", source.read_text(encoding="utf-8"), re.MULTILINE)
+def _generation(symbol: str, source: Path) -> int:
+    found = re.search(rf"^{symbol} = (\d+)$", source.read_text(encoding="utf-8"), re.MULTILINE)
     if not found:
-        raise SystemExit(f"❌ {source.relative_to(ROOT)} 里找不到 SCHEMA_GENERATION = <整数>")
+        raise SystemExit(f"❌ {source.name} 里找不到 {symbol} = <整数>")
     return int(found.group(1))
+
+
+def code_generation(source: Path = GENERATION_SOURCE) -> int:
+    return _generation("SCHEMA_GENERATION", source)
+
+
+def readable_generation(source: Path = GENERATION_SOURCE) -> int:
+    return _generation("READABLE_GENERATION", source)
+
+
+def readable_problems(generation: int, readable: int) -> list[str]:
+    """What is wrong with the highest generation the code opens; empty when nothing is."""
+    if readable in (generation, generation + 1):
+        return []
+    return [f"READABLE_GENERATION 是 {readable}，只能等于 SCHEMA_GENERATION（{generation}）或比它大 1："
+            "更低就打不开自己写的库，更高的那一代还没有定义"]
 
 
 def verdict(record: dict, digest: str, generation: int) -> list[str]:
@@ -236,12 +256,15 @@ def main() -> int:
     except (OSError, ValueError) as exc:
         print(f"❌ 读不了 {RECORD.relative_to(ROOT)}：{exc}")
         return 1
-    problems = verdict(record, digest, generation)
+    readable = readable_generation()
+    out_of_step = verdict(record, digest, generation)
+    problems = out_of_step + readable_problems(generation, readable)
     if problems:
         print("\n".join(f"❌ {problem}" for problem in problems))
-        print('   记录：python3 scripts/check_schema_generation.py --record "<理由>"')
+        if out_of_step:
+            print('   记录：python3 scripts/check_schema_generation.py --record "<理由>"')
         return 1
-    print(f"结构第 {generation} 代，迁移摘要 {digest[:12]} 与记录一致")
+    print(f"结构第 {generation} 代（能读到第 {readable} 代），迁移摘要 {digest[:12]} 与记录一致")
     return 0
 
 

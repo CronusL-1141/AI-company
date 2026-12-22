@@ -47,7 +47,7 @@ from aiteam.sync.protocol import (
     UPLOAD_CYCLE_S,
     timing,
 )
-from aiteam.sync.rows import Rows, quote
+from aiteam.sync.rows import Rows, as_text, quote
 from aiteam.sync.tables import ORIGIN_COLUMN, SESSION_TABLES, SESSION_TABLES_SQL
 from aiteam.types import SyncChange, SyncSessionAck, SyncSessionBatch
 
@@ -274,7 +274,8 @@ def resend_pages(conn: Connection, origin: str, *, page: int = SESSION_BATCH_ROW
             for mapping in found:
                 row = dict(mapping)
                 after = row.pop("_sync_rowid")
-                changes.append(SyncChange(seq=0, table_name=table, pk=rows.key_of(table, row), row=row))
+                changes.append(SyncChange(seq=0, table_name=table, pk=rows.key_of(table, row),
+                                          row=as_text(table, row)))
             yield table, changes
             if len(found) < page:
                 break

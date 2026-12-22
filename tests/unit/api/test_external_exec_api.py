@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from aiteam.api.routes import external_exec as routes
 from aiteam.clock import utc_now
 from aiteam.services.external_exec import ExecEventCollector, upload_invocation
+from aiteam.storage.codex_usage_journal import observation_row
 from aiteam.storage.connection import get_session
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.external_exec import ExternalExecRepository
@@ -191,15 +192,7 @@ def test_cross_project_and_truncation_do_not_invent_missing_registration_or_evid
                     saved_at=now - timedelta(days=age),
                     usage=CodexUsageTokens(input_tokens=10),
                 )
-                session.add(
-                    CodexUsageObservationModel(
-                        observation_id=observation.observation_id,
-                        source_id=observation.source_id,
-                        source_namespace=observation.source_namespace,
-                        saved_at=observation.saved_at,
-                        payload=observation.model_dump(mode="json"),
-                    )
-                )
+                session.add(CodexUsageObservationModel(**observation_row(observation, index)))
 
     connected.portal.call(populate)
     first = connected.get(f"/api/external-execs/reconciliation?project_id={seed['project_id']}&limit=2").json()["data"]
@@ -247,15 +240,7 @@ def test_overlapping_receipt_and_old_rollout_do_not_become_missing_journal(clien
                     saved_at=when,
                     usage=CodexUsageTokens(input_tokens=10),
                 )
-                session.add(
-                    CodexUsageObservationModel(
-                        observation_id=observation.observation_id,
-                        source_id=observation.source_id,
-                        source_namespace=observation.source_namespace,
-                        saved_at=observation.saved_at,
-                        payload=observation.model_dump(mode="json"),
-                    )
-                )
+                session.add(CodexUsageObservationModel(**observation_row(observation, index)))
 
     connected.portal.call(populate)
     data = connected.get("/api/external-execs/reconciliation?limit=1").json()["data"]
@@ -315,15 +300,7 @@ def test_only_visible_measured_same_namespace_receipt_replaces_journal_pricing_g
             usage=CodexUsageTokens(input_tokens=100),
         )
         async with get_session(external._db_url) as session:
-            session.add(
-                CodexUsageObservationModel(
-                    observation_id=observation.observation_id,
-                    source_id=observation.source_id,
-                    source_namespace=observation.source_namespace,
-                    saved_at=observation.saved_at,
-                    payload=observation.model_dump(mode="json"),
-                )
-            )
+            session.add(CodexUsageObservationModel(**observation_row(observation, 1)))
 
     connected.portal.call(populate)
     parameters = {}
@@ -369,15 +346,7 @@ def test_empty_native_counter_container_does_not_hide_later_measured_usage(clien
             **{empty_field: CodexUsageTokens()},
         )
         async with get_session(external._db_url) as session:
-            session.add(
-                CodexUsageObservationModel(
-                    observation_id=observation.observation_id,
-                    source_id=observation.source_id,
-                    source_namespace=observation.source_namespace,
-                    saved_at=observation.saved_at,
-                    payload=observation.model_dump(mode="json"),
-                )
-            )
+            session.add(CodexUsageObservationModel(**observation_row(observation, 1)))
 
     connected.portal.call(populate)
     data = connected.get("/api/external-execs/reconciliation").json()["data"]
@@ -466,15 +435,7 @@ def test_child_codex_identity_uses_child_thread_and_never_borrows_root_evidence(
                     session_id=thread,
                     usage=CodexUsageTokens(input_tokens=100),
                 )
-                session.add(
-                    CodexUsageObservationModel(
-                        observation_id=observation.observation_id,
-                        source_id=observation.source_id,
-                        source_namespace=observation.source_namespace,
-                        saved_at=observation.saved_at,
-                        payload=observation.model_dump(mode="json"),
-                    )
-                )
+                session.add(CodexUsageObservationModel(**observation_row(observation, index)))
 
     connected.portal.call(populate)
     data = connected.get("/api/external-execs/reconciliation").json()["data"]

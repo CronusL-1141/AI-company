@@ -50,6 +50,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from aiteam.clock import ensure_utc, to_naive_utc  # noqa: E402
+from aiteam.compressed_text import decode_or  # noqa: E402
 from aiteam.services.dispatch_capture import (  # noqa: E402
     CC_DISPATCH_TOOL,
     CC_HANDBACK_TOOL,
@@ -181,8 +182,8 @@ def activity_rows(con: sqlite3.Connection, since: datetime | None) -> Iterator[A
         f" WHERE {where} ORDER BY a.timestamp, a.id"
     )
     for row in con.execute(query, params):
-        yield ActivityRow(row[0], row[1], row[2], row[3], row[4] or "", row[5] or "", _parse_time(row[6]),
-                          row[7], row[8] or "", row[9] or None, row[10])
+        yield ActivityRow(row[0], row[1], row[2], row[3], decode_or(row[4], "") or "", decode_or(row[5], "") or "",
+                          _parse_time(row[6]), row[7], row[8] or "", row[9] or None, row[10])
 
 
 def table_exists(con: sqlite3.Connection) -> bool:

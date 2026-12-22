@@ -251,9 +251,8 @@ def update_from_application(root: Path) -> str:
     offered = layout.release_version(seed)
     if not upgrade.is_upgrade(offered, layout.release_version(installed)):
         return ""
-    generation, known = (upgrade.schema_generation(Path(selection.package(version).code_root)) or 0
-                         for version in (seed, installed))
-    if generation > known:
+    offered_code, installed_code = (Path(selection.package(version).code_root) for version in (seed, installed))
+    if (upgrade.schema_generation(offered_code) or 0) > (upgrade.readable_generation(installed_code) or 0):
         return f"新版 {offered} 会升级数据库，升级后不能退回旧版。请先看说明，再手动更新。"
     try:
         if _paused_by_user(root):

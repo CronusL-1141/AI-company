@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, select
 
 from aiteam.clock import utc_now
 from aiteam.services.usage_coverage import LEADER_ROLE
@@ -28,46 +28,30 @@ def _agent_thread():
     )
 
 
+def _observed(namespace: str, record: dict) -> dict:
+    """What the reconciliation asks of a journal record; an unreadable one ({}) states nothing."""
+    counters = [record.get(name) or {} for name in ("usage", "total_token_usage", "last_token_usage")]
+    return {
+        "source_namespace": namespace,
+        "thread_id": record.get("thread_id") or record.get("session_id") or None,
+        "tokens_seen": any(value is not None for counter in counters for value in counter.values()),
+        **{key: record.get(key) for key in ("occurred_at", "model", "provider", "service_tier", "response_id")},
+    }
+
+
 async def _journal(db_url: str, namespace: str | None, since, until, limit: int):
     model = CodexUsageObservationModel
     filters = []
     if namespace is not None:
         filters.append(model.source_namespace == namespace)
     if since is not None:
-        filters.append(func.julianday(model.payload["occurred_at"].as_string()) >= func.julianday(since.isoformat()))
+        filters.append(func.julianday(model.occurred_at) >= func.julianday(since.isoformat()))
     if until is not None:
-        filters.append(func.julianday(model.payload["occurred_at"].as_string()) <= func.julianday(until.isoformat()))
-    tokens_seen = or_(
-        *[
-            model.payload[container][field].as_integer().is_not(None)
-            for container in ("usage", "total_token_usage", "last_token_usage")
-            for field in (
-                "input_tokens",
-                "cached_input_tokens",
-                "cache_write_input_tokens",
-                "output_tokens",
-                "reasoning_output_tokens",
-                "total_tokens",
-            )
-        ]
-    ).label("tokens_seen")
-    thread = func.coalesce(
-        func.nullif(model.payload["thread_id"].as_string(), ""),
-        func.nullif(model.payload["session_id"].as_string(), ""),
-    ).label("thread_id")
-    columns = [
-        model.source_namespace,
-        thread,
-        tokens_seen,
-        model.payload["occurred_at"].as_string().label("occurred_at"),
-    ]
-    columns.extend(
-        model.payload[key].as_string().label(key) for key in ("model", "provider", "service_tier", "response_id")
-    )
+        filters.append(func.julianday(model.occurred_at) <= func.julianday(until.isoformat()))
     async with get_session(db_url) as session:
         total = int(await session.scalar(select(func.count()).select_from(model).where(*filters)))
         rows = await session.execute(
-            select(*columns)
+            select(model.source_namespace, model.payload)
             .where(*filters)
             .order_by(
                 model.saved_at.desc(),
@@ -75,7 +59,7 @@ async def _journal(db_url: str, namespace: str | None, since, until, limit: int)
             )
             .limit(limit)
         )
-        observations = [dict(row._mapping) for row in rows]
+        observations = [_observed(source, record or {}) for source, record in rows]
         cursor_model = CodexUsageSourceCursorModel
         cursor_filters = [] if namespace is None else [cursor_model.source_namespace == namespace]
         cursor_total = int(await session.scalar(select(func.count()).select_from(cursor_model).where(*cursor_filters)))
@@ -130,6 +114,16 @@ async def _existence(db_url: str, candidate_ids: set[str]):
     external = set()
     identifiers = sorted(candidate_ids)
     async with get_session(db_url) as session:
+        if candidate_ids:
+            # Once over the journal, not once per chunk: a record names its thread only in its payload.
+            payload = CodexUsageObservationModel.payload
+            rows = await session.execute(
+                select(
+                    CodexUsageObservationModel.source_namespace,
+                    func.coalesce(payload["thread_id"].as_string(), payload["session_id"].as_string()),
+                ).distinct()
+            )
+            journal.update((namespace, thread) for namespace, thread in rows if thread in candidate_ids)
         for start in range(0, len(identifiers), 300):
             chunk = identifiers[start : start + 300]
             rows = await session.scalars(
@@ -141,19 +135,6 @@ async def _existence(db_url: str, candidate_ids: set[str]):
                 .distinct()
             )
             registered.update(rows)
-            observed_thread = func.coalesce(
-                CodexUsageObservationModel.payload["thread_id"].as_string(),
-                CodexUsageObservationModel.payload["session_id"].as_string(),
-            )
-            rows = await session.execute(
-                select(
-                    CodexUsageObservationModel.source_namespace,
-                    observed_thread,
-                )
-                .where(observed_thread.in_(chunk))
-                .distinct()
-            )
-            journal.update((row[0], row[1]) for row in rows)
             cursor_thread = CodexUsageSourceCursorModel.payload["context"]["session_id"].as_string()
             rows = await session.execute(
                 select(

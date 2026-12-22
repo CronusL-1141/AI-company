@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from sqlalchemy import func, insert, select, text
 from sqlalchemy.engine import make_url
@@ -45,6 +45,16 @@ def _cursor(row: CodexUsageSourceCursorModel) -> CodexUsageSourceCursor:
     return cursor.model_copy(update={"context": cursor.context.model_copy(update={"ledger_seen": row.ledger_seen})})
 
 
+def observation_row(item: CodexUsageObservation, seq: int) -> dict[str, Any]:
+    """A fact as its table's column values: the payload, and the fields copied beside it for lookups."""
+    return {
+        "observation_id": item.observation_id, "source_namespace": item.source_namespace,
+        "source_id": item.source_id, "saved_at": item.saved_at, "payload": item.model_dump(mode="json"),
+        "seq": seq, "kind": item.kind, "occurred_at": item.occurred_at,
+        "response_id": item.response_id, "session_id": item.session_id,
+    }
+
+
 async def _insert_new_facts(session: AsyncSession, observations: list[CodexUsageObservation]) -> None:
     """Append the facts not recorded yet, numbered after the latest one."""
     known: set[str] = set()
@@ -58,13 +68,7 @@ async def _insert_new_facts(session: AsyncSession, observations: list[CodexUsage
         return
     last = int(await session.scalar(select(func.coalesce(func.max(CodexUsageObservationModel.seq), 0))))
     await session.execute(insert(CodexUsageObservationModel), [
-        {
-            "observation_id": item.observation_id, "source_namespace": item.source_namespace,
-            "source_id": item.source_id, "saved_at": item.saved_at, "payload": item.model_dump(mode="json"),
-            "seq": seq, "kind": item.kind, "occurred_at": item.occurred_at,
-            "response_id": item.response_id, "session_id": item.session_id,
-        }
-        for seq, item in enumerate(fresh, last + 1)
+        observation_row(item, seq) for seq, item in enumerate(fresh, last + 1)
     ])
 
 
@@ -109,7 +113,8 @@ class CodexUsageJournalRepository:
             rows = await session.scalars(select(CodexUsageObservationModel).order_by(
                 CodexUsageObservationModel.saved_at, CodexUsageObservationModel.observation_id,
             ).limit(max(1, min(limit, 10000))))
-            return [CodexUsageObservation.model_validate(row.payload) for row in rows]
+            # A payload that cannot be read back is None (storage.compressed_columns).
+            return [CodexUsageObservation.model_validate(row.payload) for row in rows if row.payload is not None]
 
     async def count_observations(self) -> int:
         async with get_session(self._db_url) as session:

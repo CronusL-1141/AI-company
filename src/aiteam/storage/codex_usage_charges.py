@@ -342,4 +342,4 @@ async def _counts_without_responses(session: AsyncSession, interval: WindowInter
         return 0
     return int(await session.scalar(select(func.count()).select_from(_Fact).where(
         own(_Fact.origin_node), _Fact.kind == "legacy", _within(_Fact.occurred_at, interval),
-        _Fact.session_id.in_(sessions), func.json_extract(_Fact.payload, "$.provider") == PLAN_PROVIDER)) or 0)
+        _Fact.session_id.in_(sessions), _Fact.payload["provider"].as_string() == PLAN_PROVIDER)) or 0)
