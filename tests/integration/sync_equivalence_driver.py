@@ -13,9 +13,10 @@ tree that has no sync layer at all.
 The app runs with its real lifespan (init_db, startup migrations, node identity,
 dependency wiring) over httpx's ASGI transport. Randomness and the clock are pinned
 so two runs write identical rows: ids come from a seeded ``os.urandom``, every
-``utc_now()`` is one fixed instant, the request ledger names a fixed process. The
-background loops (state reaper, watchdog, account monitor) are not started: they
-act on timers, and their effect on the same rows is covered by the governance tests.
+``utc_now()`` is one fixed instant, the request ledger names a fixed process and
+leaves out the CPU it measured. The background loops (state reaper, watchdog, account
+monitor) are not started: they act on timers, and their effect on the same rows is
+covered by the governance tests.
 Every run uses the same directory, so paths written into rows are identical too.
 """
 
@@ -68,6 +69,7 @@ def quiet_background() -> None:
     app_module.account_monitor_lifespan = no_account_monitor
     request_ledger.pid = 4242
     request_ledger.started_at = FIXED_NOW
+    request_ledger._meter = None  # measured CPU differs on every run
 
 
 async def _after_startup(variant: str, db_url: str) -> None:
