@@ -789,10 +789,12 @@ Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hook
 | `sandbox` | 沙箱开着，合并后的 `sandbox.network.allowedDomains` 与 `WebFetch(domain:…)` 放行规则都不含服务地址 | `Claude Code 的沙箱拦住了 OS。在 settings.json 的 sandbox.network.allowedDomains 里加上 "127.0.0.1"，重开会话后恢复` | `Claude Code's sandbox is blocking OS. Add "127.0.0.1" to sandbox.network.allowedDomains in settings.json, then reopen the session` |
 | `allowlist` | 设了 `allowedHttpHookUrls`，没有一项匹配登记的地址 | `Claude Code 的 allowedHttpHookUrls 名单拦住了 OS。把 OS 的本机地址（127.0.0.1，任意端口）加进名单，重开会话后恢复` | `Claude Code's allowedHttpHookUrls list is blocking OS. Add the OS address (127.0.0.1, any port) to it, then reopen the session` |
 | `old_cc`、`old_cc_plugin` | 没有登记，安装记录里的 Claude Code 版本低于 2.1.63 | `安装时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后重新运行 OS 安装`；插件安装末句为「重开会话」 | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, at install. Update it, then rerun the OS installer`；插件安装末句为 `reopen the session` |
+| `old_cc_desktop` | 同上，由桌面版接入 | `接入时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后运行 aiteam-app desktop repair` | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, when connected. Update it, then run aiteam-app desktop repair` |
 | `address` | 登记的端口与现在的服务不同 | `工具调用还发往 OS 服务以前的地址，没有被记录。重新运行 OS 安装，重开会话后恢复` | `Tool calls are not recorded: they still go to the OS service's old address. Rerun the OS installer, then reopen the session` |
 
 - 只提示，不替用户改设置，也不为这些用户保留进程 hook（用户 2026-12-22 裁定，任务 0e9d1ec7）。
-- 用户句只写在 `http_hooks.USER_LINES`，安装器在写完登记后用同一句打印 `[WARN]`。安装时没有「当前项目」，只看用户级与受管设置。
+- 用户句只写在 `http_hooks.USER_LINES`，安装器在写完登记后用同一句打印 `[WARN]`，桌面版写进接入与程序更新的结果。安装时没有「当前项目」，只看用户级与受管设置。
+- 工具事件仍由进程转发时（v1.19.0 及以前的登记）不算没有登记：进程在任何版本上都送得到。
 - 键为 `tool_events_blocked:<目录范围>:<变体>`：设置可以按项目不同，每个目录各有自己的一条，互不清除。
 
 ### 6.1 条目属性汇总
@@ -981,7 +983,7 @@ Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hook
 | # | 位置 | 偏离 | 理由 |
 |---|---|---|---|
 | 1 | E11 检测 | 是否按源码安装比对，看 `install_path.txt` 是否存在，不看 `install_kind`（插件优先） | 与 auto_install 的 `_source_owned` 同一归属规则：同时装了插件和源码的机器上，全局副本归源码安装管，插件自愈不会碰它；按 `install_kind` 判会让这类机器永远不比对 |
-| 2 | E11 检测 | hook 副本缺失只对基线 `install.py` 实际分发的文件（`HOOK_SURFACE` 加 `HOOK_SUPPORT_MODULES`，用 AST 读字面量，不执行）报；技能、agent、命令只比已存在的同名文件；缓存键从目录 mtime 改为两侧每个文件的（大小、mtime）签名 | `hook_core.py` 等不分发的文件缺失是正常状态；用户删掉的命令是用户的选择；就地改一个字节不改目录 mtime（B-1 的场景），按目录 mtime 缓存会漏掉 |
+| 2 | E11 检测 | hook 副本缺失只对基线 `install.py` 实际分发的文件（`PROCESS_HOOKS` 加 `HOOK_SUPPORT_MODULES`，v1.19.0 及以前前者叫 `HOOK_SURFACE`；用 AST 读字面量，不执行）报；技能、agent、命令只比已存在的同名文件；缓存键从目录 mtime 改为两侧每个文件的（大小、mtime）签名 | `hook_core.py` 等不分发的文件缺失是正常状态；用户删掉的命令是用户的选择；就地改一个字节不改目录 mtime（B-1 的场景），按目录 mtime 缓存会漏掉 |
 | 3 | E11 键 | 插件变体的键为 `installed_copy_stale:cc:plugin:<sha8(数量与文件名)>` | 与源码变体同前缀、同一检测器作用域，两种变体互相清除 |
 | 4 | E15 | Codex 安装回执目前没有版本字段：读取 `CODEX_VERSION_FIELDS = ("aiteam_version",)`，标 `TODO(batch C)` 由 Codex 定名；CC 侧只认插件版本，源码安装不判；任一侧缺失按「拿不到数据」处理（不产出、不清除） | 任务书：字段名未定时只判 CC 侧存在与否，任一侧缺失不判 |
 | 5 | §5.9 执行位置 | `config_change` 在 MCP 服务进程里执行（HMAC 密钥是该进程的随机数，一个会话一个进程）；决策事件经新端点 `POST /api/notices/consent` 写入，请求体就是 `kind=consent` 本地记录，和 hook 本地文件走同一个导入函数、按记录 uuid 幂等；API 不可达时追加到 `notice-local.cc.jsonl`，超过 1KB 时目标清单压成数量加 sha256 | 写的是用户目录，MCP 进程本来就在用户侧；两条路径同一 uuid，重复上报只落一条事件 |

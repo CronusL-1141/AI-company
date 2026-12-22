@@ -25,7 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -34,7 +34,7 @@ MIN_CC_VERSION = (2, 1, 63)  # the first release with http hooks
 MIN_CC_VERSION_TEXT = ".".join(map(str, MIN_CC_VERSION))
 
 # (event, matcher, timeout in seconds); matcher "" means no matcher key. Guards and
-# everything that must answer without the service stay processes (install.HOOK_SURFACE).
+# everything that must answer without the service stay processes (install.PROCESS_HOOKS).
 HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
     ("SubagentStart", "", 5),
     ("SubagentStop", "", 5),
@@ -59,8 +59,11 @@ REPLACED_SCRIPT = "send_event.py"
 REASON_SANDBOX = "sandbox"
 REASON_ALLOWLIST = "allowlist"
 REASON_OLD_CC = "old_cc"
-REASON_OLD_CC_PLUGIN = "old_cc_plugin"  # the plugin registers again by itself; the source install does not
+REASON_OLD_CC_PLUGIN = "old_cc_plugin"
+REASON_OLD_CC_DESKTOP = "old_cc_desktop"
 REASON_ADDRESS = "address"
+# By the ``kind`` of the install: who registers them once Claude Code is updated differs.
+_OLD_CC = {"source": REASON_OLD_CC, "plugin": REASON_OLD_CC_PLUGIN, "package": REASON_OLD_CC_DESKTOP}
 USER_LINES: dict[str, dict[str, str]] = {
     REASON_SANDBOX: {
         "zh": "Claude Code 的沙箱拦住了 OS。在 settings.json 的 sandbox.network.allowedDomains 里加上 "
@@ -85,6 +88,12 @@ USER_LINES: dict[str, dict[str, str]] = {
               "升级 Claude Code 后重开会话",
         "en": f"Tool calls are not recorded: Claude Code is {{version}}, below {MIN_CC_VERSION_TEXT}. "
               "Update it, then reopen the session",
+    },
+    REASON_OLD_CC_DESKTOP: {
+        "zh": f"接入时 Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，工具调用没有被记录。"
+              "升级 Claude Code 后运行 aiteam-app desktop repair",
+        "en": f"Tool calls are not recorded: Claude Code was {{version}}, below {MIN_CC_VERSION_TEXT}, when connected. "
+              "Update it, then run aiteam-app desktop repair",
     },
     REASON_ADDRESS: {
         "zh": "工具调用还发往 OS 服务以前的地址，没有被记录。重新运行 OS 安装，重开会话后恢复",
@@ -117,13 +126,18 @@ def is_ours(handler: object) -> bool:
         return False
 
 
+def _handlers(settings: object) -> Iterator[tuple[str, dict]]:
+    """(event, handler) of every hook a settings.json or a plugin manifest registers."""
+    hooks = settings.get("hooks") if isinstance(settings, dict) else None
+    for event, groups in (hooks.items() if isinstance(hooks, dict) else ()):
+        for group in groups if isinstance(groups, list) else ():
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                yield from ((event, handler) for handler in group["hooks"] if isinstance(handler, dict))
+
+
 def registered_urls(settings: object) -> set[str]:
     """The addresses a settings.json (or a plugin manifest) posts these events to; empty without any."""
-    hooks = settings.get("hooks") if isinstance(settings, dict) else None
-    return {handler["url"]
-            for groups in (hooks.values() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
-            for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
-            for handler in group["hooks"] if is_ours(handler)}
+    return {handler["url"] for _event, handler in _handlers(settings) if is_ours(handler)}
 
 
 # ---------------------------------------------------------------------------
@@ -131,9 +145,10 @@ def registered_urls(settings: object) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-def cc_version() -> str:
-    """The version of the ``claude`` on PATH ("2.1.355"), or "" when there is none or it does not say."""
-    executable = shutil.which("claude")
+def cc_version(executable: str | None = None) -> str:
+    """The version of ``executable``, by default the ``claude`` on PATH ("2.1.355"); "" when there is none or
+    it does not say."""
+    executable = executable or shutil.which("claude")
     if executable is None:
         return ""
     try:
@@ -224,16 +239,28 @@ def blocked_by(layers: list[dict], url: str) -> str:
     return "" if any(_allows(domain, host, port) for domain in allowed) else REASON_SANDBOX
 
 
-def undelivered(settings: dict, config: Path, version: str) -> dict[str, str]:
+def left_out(settings: dict, version: str, kind: str) -> str:
+    """The REASON_ an install of ``kind`` registered none of these for, Claude Code being at ``version``; else "".
+
+    Processes still registered for the events, as releases up to v1.19.0 do, deliver them
+    on any version.
+    """
+    posted = {event for event, _matcher, _timeout in HTTP_HOOKS}
+    forwarded = any(event in posted and REPLACED_SCRIPT in str(handler.get("command"))
+                    for event, handler in _handlers(settings))
+    return _OLD_CC.get(kind, REASON_OLD_CC) if too_old(version) and not forwarded else ""
+
+
+def undelivered(settings: dict, config: Path, version: str, kind: str = "source") -> dict[str, str]:
     """Why sessions of ``config`` will not post these events, by language; {} when they will.
 
-    For whoever has just written ``settings`` there, with Claude Code at ``version``. Only
-    what every session of the folder reads counts; a project's own settings are the
-    session-start notice's to judge.
+    For whoever has just written ``settings`` there (an install of ``kind``), with Claude
+    Code at ``version``. Only what every session of the folder reads counts; a project's own
+    settings are the session-start notice's to judge.
     """
     urls = registered_urls(settings)
     if not urls:
-        reason = REASON_OLD_CC if too_old(version) else ""
+        reason = left_out(settings, version, kind)
     else:
         reason = next(filter(None, (blocked_by(settings_layers(config), url) for url in urls)), "")
     host = next((urlsplit(url).hostname for url in urls), "")

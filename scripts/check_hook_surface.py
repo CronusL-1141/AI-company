@@ -5,7 +5,7 @@ Two entry points install AI Team OS and each one carries its own hook table:
 
   * plugin mode  → plugin/hooks/hooks.json          (read by CC, and by
                    auto_install._sync_main_chain when it converges the chain)
-  * source mode  → install.py HOOK_SURFACE          (written into ~/.claude/settings.json)
+  * source mode  → install.py PROCESS_HOOKS         (written into ~/.claude/settings.json)
 
 The events that are only recorded run no process: both paths register them from one
 table, http_hooks.HTTP_HOOKS (install.py and auto_install render it with the machine's
@@ -136,14 +136,14 @@ def _load_manifest() -> tuple[set[tuple], set[str], list[str], list[str]]:
 
 
 def _load_installer_surface() -> set[tuple]:
-    """Read HOOK_SURFACE out of the root install.py without running it."""
+    """Read PROCESS_HOOKS out of the root install.py without running it."""
     spec = importlib.util.spec_from_file_location("install_surface", ROOT / "install.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return {
         (event, matcher, script, arg, timeout)
-        for event, matcher, entries in module.HOOK_SURFACE
+        for event, matcher, entries in module.PROCESS_HOOKS
         for script, arg, timeout in entries
     }
 

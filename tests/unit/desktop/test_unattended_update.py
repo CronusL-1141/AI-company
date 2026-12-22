@@ -30,6 +30,7 @@ from aiteam.desktop import (
     versions,
 )
 from aiteam.desktop.layout import PackageError
+from aiteam.hooks import http_hooks
 from aiteam.runtime import coordinator, inspection, provider, readiness, registry, restart, startup, upgrade
 from aiteam.runtime.inspection import listening, observe, unanswered
 from aiteam.runtime.readiness import failure, incompatible
@@ -495,6 +496,12 @@ def test_opening_a_newer_installer_updates_and_an_older_one_does_not(program, wi
     refused = _cli("update", ok=False)
     assert refused["reason"] == "older_payload" and "1.2.3" in refused["message"]
     assert _cli("update", "--payload", str(program.root.parent / "older-again"))["build_id"] == "older-again"
+
+
+def test_the_window_that_updated_also_says_why_tool_calls_will_not_arrive(program, window, monkeypatch):
+    line = http_hooks.USER_LINES[http_hooks.REASON_OLD_CC_DESKTOP]["zh"].format(version="2.1.62")
+    monkeypatch.setattr(maintenance, "_undelivered", lambda _change: [line])
+    assert window("1.2.4", "newer")[0]["notice"] == f"已更新到 1.2.4。{line}。"
 
 
 def test_a_stopped_service_is_started_first_so_that_a_bad_release_is_undone(program, window):

@@ -43,6 +43,7 @@ HOOKS = ROOT / "plugin" / "hooks"
 golden = script_module("compute_cc_hook_golden")
 POSTED = {event for event, _matcher, _timeout in http_hooks.HTTP_HOOKS}
 SESSION = "6234d618-5148-4056-9fe2-c203dd62bcaf"
+SEARCHING = "asearching"
 WIDGET, REVIEW, REPORT = (f"{digit * 8}-dddd-eeee-ffff-{digit * 12}" for digit in "123")
 
 
@@ -137,15 +138,21 @@ def recorded_payloads() -> list[dict]:
 
 
 def spoken_payloads(side: Side) -> list[dict]:
-    """The calls OS answers: a delivered sub-agent, one crossing the hand-off line, a deep-review report."""
-    write_agent_transcript(side.transcript, AGENT, [("msg_1", HANDOFF - 10_000), ("msg_2", HANDOFF + 12_000)],
-                           pad_to=HANDOFF)
+    """The calls OS answers: a delivered sub-agent, two crossing the hand-off line, a deep-review report.
+
+    One of the two crosses it on a tool OS keeps no record of.
+    """
+    for agent in (AGENT, SEARCHING):
+        write_agent_transcript(side.transcript, agent, [("msg_1", HANDOFF - 10_000), ("msg_2", HANDOFF + 12_000)],
+                               pad_to=HANDOFF)
     session = {"session_id": SESSION, "cwd": str(side.project)}
     review = (f"# widget\n\ndeep_review_id={REVIEW}\nrepo_id={WIDGET}\n\n## 1. 真实定位\n\n" + "定位说明。" * 9_000
               + "\n\n## 5. 集成\n\n推荐动作：**learn**\n")
     return [
         {**agent_result_payload(side.transcript, "achild", total=50_000), **session, "tool_use_id": "toolu_child"},
         {**tool_payload(side.transcript, agent_id=AGENT), **session, "tool_use_id": "toolu_crossing"},
+        {**tool_payload(side.transcript, agent_id=SEARCHING, tool="ToolSearch"), **session,
+         "tool_use_id": "toolu_search"},
         {**tool_payload(side.transcript, agent_id=None, tool="mcp__ai-team-os__report_save"), **session,
          "tool_use_id": "toolu_report", "tool_input": {"report_type": "deep-review", "content": review},
          "tool_response": {"id": REPORT}},
@@ -204,9 +211,10 @@ async def test_both_ways_store_the_same_rows_and_say_the_same(side) -> None:
             for payload in payloads])
         one.stop()
     assert answers[1] == answers[0]
-    delivered, crossing, report = answers[1][-3:]
+    delivered, crossing, searching, report = answers[1][-4:]
     assert "achild" in delivered["systemMessage"]
-    assert "越过交接线" in crossing["hookSpecificOutput"]["additionalContext"]
+    for answer in (crossing, searching):
+        assert "越过交接线" in answer["hookSpecificOutput"]["additionalContext"]
     assert report == {}
     old, new = snapshot(before), snapshot(now)
     assert set(new) == set(old) >= {"agents", "agent_activities", "events", "teams", "ecosystem_deep_reviews"}

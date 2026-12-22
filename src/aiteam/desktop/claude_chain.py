@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from functools import partial
 from pathlib import Path
 
-from aiteam.assets.os_manifest import installer
+from aiteam import executables
+from aiteam.assets.os_manifest import installer, is_our_hook
 from aiteam.desktop import claude_config as config
 from aiteam.desktop import layout
 from aiteam.desktop.layout import PackageError
 from aiteam.hooks import hook_versions as versions
+from aiteam.hooks import http_hooks
 from aiteam.hooks.hook_core import cc_main_chain_command_dir
-from aiteam.paths import install_records
+from aiteam.paths import install_records, os_data_dir
 from aiteam.services import managed_paths
 from aiteam.types import AdapterTarget
 
+logger = logging.getLogger(__name__)
+
 # Where released source installers registered a script this release retired. A line anywhere else is the user's.
 _RETIRED_SOURCE_SLOTS = (("Stop", "turn_end_guard.py", ""), ("UserPromptSubmit", "turn_end_guard.py", "user-prompt"))
-# Slots of scripts this release still ships but no longer registers: the service does their work on
-# the event Claude Code posts (aiteam.api.cc_tool_followups), so left registered they would do it twice.
-_DROPPED_SLOTS = (("PostToolUse", "agent_watermark.py", "post-tool"), ("PostToolUse", "deep_review_link.py", ""))
 
 
 def read_chain(root: Path, chain: Path) -> dict:
@@ -139,6 +142,28 @@ def source_python_for(mcp: dict | None, candidates: set[Path]) -> Path | None:
     return python
 
 
+def cc_version() -> str:
+    """The user's Claude Code version; "" when it cannot be told. The desktop app's PATH can lack its folder."""
+    claude = executables.find("claude")
+    return http_hooks.cc_version(str(claude)) if claude else ""
+
+
+def record_install(target: AdapterTarget, owner: dict, version: str) -> None:
+    """Add this connection, made with Claude Code at ``version``, to the install registry, as other installers do."""
+    try:
+        versions.append_install_record(os_data_dir(), {
+            "host": "cc", "kind": owner["installed_by"], "config_dir": str(target.root), "version": owner["version"],
+            "baseline": owner["baseline"], "cc_version": version})
+    except OSError as exc:
+        logger.warning("Claude Code connection not added to the install registry (%s)", exc)
+
+
+def undelivered(target: AdapterTarget, version: str) -> str:
+    """Why sessions of this profile will not hand their tool events to OS, for the user; "" when they will."""
+    settings = http_hooks.read_settings(target.root / "settings.json")
+    return http_hooks.undelivered(settings, target.root, version, target.provider).get("zh", "")
+
+
 def _command(target: AdapterTarget, chain: Path, script: str, arg: str) -> str:
     if target.source_python is not None:
         prefix = [str(target.source_python)]
@@ -148,29 +173,28 @@ def _command(target: AdapterTarget, chain: Path, script: str, arg: str) -> str:
 
 
 def _surface(target: AdapterTarget, chain: Path, install) -> dict:
-    """The hooks the target's materials register, by (event, script, arg). An http hook has the slot of
-    the process it replaced; an older build's materials know none."""
-    surface = {(event, script, arg): (matcher, versions.command_handler(_command(target, chain, script, arg), timeout))
-               for event, matcher, hooks in install.HOOK_SURFACE for script, arg, timeout in hooks}
-    http = install._http_hooks() if hasattr(install, "_http_hooks") else None
-    if http is not None and not http.too_old(http.cc_version()):
-        posted = http.entries(target.api_url, lambda script, arg: _command(target, chain, script, arg))
-        surface |= {(event, http.REPLACED_SCRIPT, event): (matcher, handler) for event, matcher, (handler,) in posted}
-    return surface
+    """The hooks the target's materials register, by (event, script, arg)."""
+    command = partial(_command, target, chain)
+    if hasattr(install, "registrations"):
+        rows = install.registrations(command, target.api_url, cc_version())
+    else:  # going back to v1.19.0
+        rows = [(event, matcher, script, arg, versions.command_handler(command(script, arg), timeout))
+                for event, matcher, hooks in install.HOOK_SURFACE for script, arg, timeout in hooks]
+    return {(event, script, arg): (matcher, handler) for event, matcher, script, arg, handler in rows}
 
 
 def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_source: bool,
                  active: dict | None) -> tuple[list[dict], set[Path]]:
     install = installer(target.materials)
     desired = _surface(target, chain, install)
+    released = [(event, script, arg) for event, _matcher, hooks in install.HOOK_SURFACE for script, arg, _t in hooks]
     prior = {item["after"]["command"]: item for item in (active or {}).get("hooks", []) if item["after"] is not None}
-    known = set(install.HOOK_SCRIPTS) | set(install.HOOK_SUPPORT_MODULES) | set(install.RETIRED_HOOK_SCRIPTS)
     found, interpreters = {}, set()
     for event, group, index, handler in config.command_slots(document):
         command = handler["command"]
-        script = versions.hook_script(command, chain.name)
-        if script not in known:
+        if not is_our_hook(command, target.materials):
             continue
+        script = versions.hook_script(command, chain.name)
         key, python = None, None
         if command in prior:
             previous = prior[command]
@@ -179,7 +203,7 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
                     or previous["after"] != config.fingerprint(handler)):
                 raise PackageError("hook_conflict", "Claude Code 的 AI Team OS Hook 已被修改。")
         elif prior_source and active is None:
-            for candidate in (*desired, *_RETIRED_SOURCE_SLOTS, *_DROPPED_SLOTS):
+            for candidate in (*desired, *_RETIRED_SOURCE_SLOTS, *released):
                 if candidate[:2] == (event, script) and (python := _legacy_args(command, chain, script, candidate[2])):
                     key = candidate
                     break
@@ -190,7 +214,8 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
                 desired[key] = (group.get("matcher", ""), {"command": _command(target, chain, script, key[2])})
             elif prior_source or active is not None:
                 continue
-        elif key is not None and key not in desired and (command in prior or key in _DROPPED_SLOTS):
+        elif key is not None and key not in desired:
+            # The service does its work now, on the event Claude Code posts: left in, it would be done twice.
             desired[key] = (group.get("matcher", ""), None)
         if key not in desired or key in found:
             raise PackageError("hook_conflict", "Claude Code 存在无法核验或重复的 AI Team OS Hook。")

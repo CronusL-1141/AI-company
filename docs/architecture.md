@@ -52,7 +52,7 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
 - **核心只有一份**。`src/aiteam/` 全域与 hook 侧的载荷加工逻辑 `hook_core.py` 都是
   harness 中立的，任何一侧的需求都不许在核心里长出 `if harness == ...` 的分叉。
 - **适配器各占一个目录**，互不 import：`plugin/hooks/` 是 CC 面（进程 hook 由 install.py
-  的 `HOOK_SURFACE` 与 `plugin/hooks/hooks.json` 双向对钉，I8；由 Claude Code 直接投递的那些
+  的 `PROCESS_HOOKS` 与 `plugin/hooks/hooks.json` 双向对钉，I8；由 Claude Code 直接投递的那些
   登记在 `http_hooks.py` 的 `HTTP_HOOKS`，I48 核对服务端有对应路由），`plugin/harness/codex/`
   是 Codex 面（注册面由 `surface.py` 单一真相源渲染出 `hooks.json` 与 `hook-trust.lock`，
   I15/I17）。两个 harness 的事件名、工具名形态与授信模型都不同，合表只会让每一次 Codex
@@ -70,6 +70,9 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
   - 守卫与会话启动、用户提问、子 agent 上下文、压缩保存、权限拒绝恢复仍是进程 hook。
 - **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
   事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。
+  - v1.19.0 桌面版自己更新时，执行更新的是旧程序：它照旧把每个事件登记成一个进程，照常送达。
+    新版下一次改这份接入时（`aiteam-app desktop repair`、断开重接、下次更新）换成 `http`。
+    旧程序要读的名字集中在 `install.py` 的 `HOOK_SURFACE` 一段，不再支持从 v1.19.0 更新时整段删。
 - **进程入口有两个，核心只有一个**。CC 入口是 `plugin/hooks/send_event.py`，它的
   字节被 `scripts/hook_entry_freeze.json` 冻结（I1c）——用户机器上那份脚本已被授信，
   悄悄改它的行为不会有任何提示。Codex 入口用自己的文件名（`surface.py` 的

@@ -329,7 +329,7 @@ def another_build(target, name, *, registers_guard=False, appended=""):
         (materials / "plugin/hooks" / GUARD).write_text("", encoding="utf-8")
         with (materials / "install.py").open("a", encoding="utf-8") as script:
             script.write(
-                f'\nHOOK_SURFACE.append(("Stop", "", [("{GUARD}", "", 5)]))\nHOOK_SCRIPTS += ("{GUARD}",)\n'
+                f'\nPROCESS_HOOKS.append(("Stop", "", [("{GUARD}", "", 5)]))\nPROCESS_HOOK_SCRIPTS += ("{GUARD}",)\n'
                 f'RETIRED_HOOK_SCRIPTS = tuple(name for name in RETIRED_HOOK_SCRIPTS if name != "{GUARD}")\n')
     with (materials / "install.py").open("a", encoding="utf-8") as script:
         script.write(appended)
@@ -708,20 +708,9 @@ def test_detach_without_prior_source_matches_disconnect(profile):
 # --------------------------------------------------------------------------- hooks Claude Code posts itself
 
 
-# What releases up to v1.19.0 ran as processes on the events Claude Code now posts, as an older build's
-# install.py had it: the surface with these rows, and no http hooks.
-PROCESS_SURFACE = """
-HOOK_SURFACE += [(event, matcher, [("send_event.py", event, timeout)])
-                 for event, matcher, timeout in _http_hooks().HTTP_HOOKS]
-HOOK_SURFACE += [("PostToolUse", "*", [("agent_watermark.py", "post-tool", 5)]),
-                 ("PostToolUse", "mcp__ai-team-os__report_save", [("deep_review_link.py", "", 5)])]
-del _http_hooks
-"""
-
-
 def process_build(target, name):
-    """A build from before Claude Code posted events itself."""
-    return another_build(target, name, appended=PROCESS_SURFACE)
+    """A build whose materials read as those of v1.19.0: every hook in HOOK_SURFACE, a process each."""
+    return another_build(target, name, appended="\ndel registrations\n")
 
 
 def handlers(target):

@@ -26,11 +26,6 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 _TEAM_EVENTS = ("SubagentStart", "SubagentStop")
 
 
-def is_inert(payload: dict) -> bool:
-    """Whether this is a tool event OS ignores."""
-    return payload.get("hook_event_name") in TOOL_EVENTS and payload.get("tool_name", "") in IGNORED_TOOLS
-
-
 def _team_of(session_id: object) -> str | None:
     """The Claude Code team this session leads, by the team files of its config folder."""
     if not session_id:
@@ -47,23 +42,26 @@ def _team_of(session_id: object) -> str | None:
 
 
 def normalize(payload: dict) -> dict | None:
-    """The internal event of a raw payload, or None when even its skeleton is too large to handle.
+    """The internal event of a raw payload, or None when there is nothing to record: a tool OS ignores,
+    or a payload whose very skeleton is too large.
 
     Blocking (a sub-agent event reads the session's team files); runs with the
     session's config folder bound.
     """
     event = dict(payload)
     name = event.get("hook_event_name", "")
+    if name in TOOL_EVENTS and event.get("tool_name", "") in IGNORED_TOOLS:
+        return None
     if name in _TEAM_EVENTS and "cc_team_name" not in event:
         if team := _team_of(event.get("session_id")):
             event["cc_team_name"] = team
-    event = hook_core._trim_payload(event)
+    event = hook_core.trim_payload(event)
     size = len(json.dumps(event).encode("utf-8"))
     if size <= hook_core.MAX_PAYLOAD_BYTES:
         return event
     logger.info("Claude Code hook payload cut to its essential fields (%d bytes): %s", size, name)
     kept = {key: value for key, value in event.items() if key in hook_core.ESSENTIAL_FIELDS}
-    body = hook_core._fit_body({**kept, "_stripped": True, "_original_size": size}, name)
+    body = hook_core.fit_body({**kept, "_stripped": True, "_original_size": size}, name)
     return None if body is None else json.loads(body)
 
 
@@ -75,7 +73,7 @@ def render(event: str, user_lines: tuple[str, ...] = (), model_lines: tuple[str,
     """
     shown = []
     for line in user_lines:
-        if why := user_notice._valid_line(line):
+        if why := user_notice.valid_line(line):
             logger.warning("hook answer: dropped a user line (%s): %r", why, line[:80])
         else:
             shown.append(line)

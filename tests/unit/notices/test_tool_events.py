@@ -97,13 +97,23 @@ async def test_an_allowlist_without_os(isolated_home, project, db):
 
 
 @pytest.mark.parametrize(("kind", "version", "reason"), [
-    ("source", "2.1.62", "old_cc"), ("plugin", "2.1.62", "old_cc_plugin"), ("source", "2.1.355", ""),
+    ("source", "2.1.62", "old_cc"), ("plugin", "2.1.62", "old_cc_plugin"), ("package", "2.1.62", "old_cc_desktop"),
+    ("source", "2.1.355", ""),
 ])
 async def test_an_install_made_with_a_claude_code_without_http_hooks(isolated_home, project, db, kind, version, reason):
     write_json(isolated_home / ".claude" / "settings.json", {"hooks": {}})
     hook_versions.append_install_record(hook_core.os_data_dir(), {
         "host": "cc", "kind": kind, "config_dir": str(paths.own_cc_config_dir()), "cc_version": version})
     assert await _told(db, project) == (_line(reason, version=version) if reason else "")
+
+
+async def test_processes_still_registered_deliver_on_any_version(isolated_home, project, db):
+    """The desktop app of v1.19.0 updated itself: it leaves its own registration, a process for every event."""
+    write_json(isolated_home / ".claude" / "settings.json", {"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": 'aiteam-host hook cc /x/hooks/ai-team-os/send_event.py PostToolUse'}]}]}})
+    hook_versions.append_install_record(hook_core.os_data_dir(), {
+        "host": "cc", "kind": "package", "config_dir": str(paths.own_cc_config_dir()), "cc_version": "2.1.62"})
+    assert await _told(db, project) == ""
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["same-port", "another-port"])

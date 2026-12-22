@@ -74,6 +74,32 @@ async def test_a_failure_stays_out_of_the_session_and_the_other_copy_is_handled(
     assert env.handled("mk-retry") == 1
 
 
+async def test_waiting_too_long_for_the_database_stays_out_of_the_session(env, counted, monkeypatch):  # noqa: F811
+    """Only the entry Claude Code posts to; the script's client reads the 503 and sends the event again."""
+    holding, release = asyncio.Event(), asyncio.Event()
+    async with await env.client() as client:
+        [queue] = [entry for entry in client._transport.app.user_middleware
+                   if entry.cls is middleware.SQLiteConcurrencyMiddleware]
+        queue.kwargs.update(max_concurrent=1, queue_timeout=0.05)
+        handle = env.translator.handle_event
+
+        async def slow(data):
+            holding.set()
+            await release.wait()
+            return await handle(data)
+
+        monkeypatch.setattr(env.translator, "handle_event", slow)
+        busy = asyncio.create_task(client.post(SCRIPT_ENTRY, json=_pre("toolu_slow", "mk-slow")))
+        await holding.wait()
+        posted = await client.post(http_hooks.PATH, json=_pre("toolu_late", "mk-late"))
+        sent = await client.post(SCRIPT_ENTRY, json=_pre("toolu_late", "mk-late"))
+        release.set()
+        await busy
+    assert (posted.status_code, posted.json(), counted["failed"]) == (200, {}, 1)
+    assert (sent.status_code, sent.json()) == (503, {"detail": "Server busy, please retry"})
+    assert env.handled("mk-slow") == 1 and env.handled("mk-late") == 0
+
+
 async def test_the_record_outlives_a_failing_followup(env, counted, monkeypatch):  # noqa: F811
     async def broken(*_args):
         raise OSError("transcript gone")

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 
 # 版本门卫必须先于任何含 PEP 604 注解（X | Y）的 def——Python <3.10 在 def 时
 # 即抛 TypeError，放在 main() 里的检查永远执行不到（macOS 自带 3.9.6 首当其冲）。
@@ -178,7 +179,7 @@ def run(args: list[str], cwd: str | None = None, **kwargs) -> subprocess.Complet
 # ---------------------------------------------------------------------------
 # Hook registration surface
 # ---------------------------------------------------------------------------
-# HOOK_SURFACE is the single source of truth for the hooks that run a process, and
+# PROCESS_HOOKS is the single source of truth for the hooks that run a process, and
 # must stay 1:1 with plugin/hooks/hooks.json (event set, matcher, script, arg and
 # timeout). scripts/check_invariants.sh I8 machine-checks the two against each
 # other - before that check existed the two paths shipped two different OSes
@@ -187,7 +188,7 @@ def run(args: list[str], cwd: str | None = None, **kwargs) -> subprocess.Complet
 #
 # The events that are only recorded or annotated start no process: Claude Code posts
 # them to the service. Those entries come from http_hooks.HTTP_HOOKS, and
-# ``_surface_commands`` puts the two together.
+# ``registrations`` puts the two together.
 #
 # auto_install.py is deliberately absent: it is the plugin's self-heal entry and
 # must never enter the installed chain (it would re-register the chain from
@@ -195,7 +196,7 @@ def run(args: list[str], cwd: str | None = None, **kwargs) -> subprocess.Complet
 #
 # Entry form: (event, matcher, [(script, arg, timeout), ...]); matcher "" means
 # the group carries no matcher key at all, matching the plugin manifest.
-HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
+PROCESS_HOOKS: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("SessionStart", "", [
         ("session_bootstrap.py", "", 15),
         ("send_event.py", "SessionStart", 5),
@@ -236,8 +237,8 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
 
 # Every script the source install distributes, derived from the surface above so
 # a new hook can never be registered without being copied.
-HOOK_SCRIPTS: tuple[str, ...] = tuple(
-    dict.fromkeys(script for _e, _m, entries in HOOK_SURFACE for script, _a, _t in entries)
+PROCESS_HOOK_SCRIPTS: tuple[str, ...] = tuple(
+    dict.fromkeys(script for _e, _m, entries in PROCESS_HOOKS for script, _a, _t in entries)
 )
 
 # Modules the registered hooks import from their own directory. They are not
@@ -276,6 +277,30 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
     # wakes an idle session itself (docs/wake-layer-relocation-design.md §9.2)
     "turn_end_guard.py",
 )
+
+# What releases up to v1.19.0 registered, every hook a process. This release installs
+# nothing from it. Two readers need it:
+#
+# * The v1.19.0 desktop app updates itself with the code it already has. That code reads
+#   HOOK_SURFACE, HOOK_SCRIPTS and RETIRED_HOOK_SCRIPTS of the new release, and one of its
+#   own hooks missing from them stops the whole update. With all of them here it leaves the
+#   processes registered, and they go on working until this release's own code next changes
+#   the profile (connect, repair, update) and registers the http hooks instead.
+# * desktop/claude_chain.py tells by it which hooks of an older install to take out.
+#
+# A process hook that a later release stops registering moves to the added rows. Delete the
+# block, and the other uses of the two names, with the first release that no longer updates
+# a v1.19.0 desktop app.
+HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
+    *PROCESS_HOOKS,
+    *((event, "", [("send_event.py", event, 5)]) for event in (
+        "SubagentStart", "SubagentStop", "TaskCompleted", "TaskCreated", "TeammateIdle", "SessionEnd", "Stop",
+        "PostCompact", "WorktreeRemove")),
+    *((event, "*", [("send_event.py", event, 5)]) for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure")),
+    ("PostToolUse", "*", [("agent_watermark.py", "post-tool", 5)]),
+    ("PostToolUse", "mcp__ai-team-os__report_save", [("deep_review_link.py", "", 5)]),
+]
+HOOK_SCRIPTS: tuple[str, ...] = (*PROCESS_HOOK_SCRIPTS, "deep_review_link.py")
 
 # Slash commands retired from plugin/commands/. The installers no longer decide by this
 # list: the asset ledger (plugin/config/asset-ledger.json, design D6) records every
@@ -349,13 +374,14 @@ def _is_our_hook(command: str) -> bool:
     runs, in every spelling an OS installer wrote, is ``hook_versions.hook_script``.
     """
     return _hook_versions().hook_script(command, RUNTIME_HOOKS_DIRNAME) in (
-        *HOOK_SCRIPTS, *HOOK_SUPPORT_MODULES, *RETIRED_HOOK_SCRIPTS)
+        *PROCESS_HOOK_SCRIPTS, *HOOK_SUPPORT_MODULES, *RETIRED_HOOK_SCRIPTS)
 
 
 def hook_release(project_root: Path, *, version: str | None = None):
     """The hook files this checkout installs as one version: the entries and the modules they load."""
-    return _hook_versions().Release.from_folder(project_root / "plugin" / "hooks", HOOK_SCRIPTS + HOOK_SUPPORT_MODULES,
-                                                HOOK_SCRIPTS, version or source_version(project_root))
+    return _hook_versions().Release.from_folder(
+        project_root / "plugin" / "hooks", PROCESS_HOOK_SCRIPTS + HOOK_SUPPORT_MODULES, PROCESS_HOOK_SCRIPTS,
+        version or source_version(project_root))
 
 
 def _quoted(value: Path | str) -> str:
@@ -451,14 +477,26 @@ class ChainUpdate:
                       f"version{'s' if len(removed.versions) > 1 else ''}: {', '.join(removed.versions)}")
 
 
+def registrations(command: Callable[[str, str], str], api_url: str,
+                  cc_version: str) -> list[tuple[str, str, str, str, dict]]:
+    """Every hook this checkout registers: (event, matcher, script, arg, handler as settings.json holds it).
+
+    ``command(script, arg)`` spells a process. An http hook, left out where ``cc_version`` has
+    none, goes by the script and arg of the process it replaced.
+    """
+    http, handler = _http_hooks(), _hook_versions().command_handler
+    rows = [(event, matcher, script, arg, handler(command(script, arg), timeout))
+            for event, matcher, entries in PROCESS_HOOKS for script, arg, timeout in entries]
+    if not http.too_old(cc_version):
+        rows += [(event, matcher, http.REPLACED_SCRIPT, event, posted)
+                 for event, matcher, (posted,) in http.entries(api_url, command)]
+    return rows
+
+
 def _surface_commands() -> list[tuple[str, str, list[dict]]]:
-    """What this checkout registers: the process hooks, and the http hooks this Claude Code can run."""
-    handler = _hook_versions().command_handler
-    surface = [(event, matcher, [handler(hook_command(script, arg), timeout) for script, arg, timeout in entries])
-               for event, matcher, entries in HOOK_SURFACE]
-    if _http_hooks().too_old(_cc_version()):
-        return surface
-    return surface + _http_hooks().entries(_hook_core()._get_api_url(), hook_command)
+    """The registration of this install, as ``hook_versions.merge_registration`` takes it."""
+    return [(event, matcher, [handler]) for event, matcher, _script, _arg, handler
+            in registrations(hook_command, _hook_core()._get_api_url(), _cc_version())]
 
 
 def register_settings() -> bool:

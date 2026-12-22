@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 
 from aiteam import paths
+from aiteam.hooks import http_hooks
 from arch_baseline.common import REPO_ROOT, default_db, md_table, median, num, open_ro, pct, quantile, ranked
 
 NAME = "routes"
@@ -22,7 +23,8 @@ TITLE = "4.2 API 路由（附录 H）"
 HEAVY = False
 
 ROLLUP_EVENT = "api.request_rollup"
-HOOK_ROUTE = "POST /api/hooks/event"
+SCRIPT_ROUTE = "POST /api/hooks/event"  # the hook scripts' posts, which their delivery ledger covers
+HOOK_ROUTES = (SCRIPT_ROUTE, f"POST {http_hooks.PATH}")
 _PARAM = re.compile(r"\{[^}]*\}")
 _METHODS = {"get", "post", "put", "delete", "patch"}
 
@@ -77,14 +79,20 @@ def summarize_rollups(rollups: list[tuple[str, dict]]) -> dict:
                 ingest[name] += value
     # Every hour some API process rolled up counts, hooks or not (the report's 486 buckets).
     buckets = {str(d.get("bucket")) for _, d in rollups}
-    hook_hours = [hourly.get(HOOK_ROUTE, Counter()).get(b, 0) for b in buckets]
+    hook_hours = {b: sum(hourly[route][b] for route in HOOK_ROUTES if route in hourly) for b in buckets}
+    per_hour = list(hook_hours.values())
     return {
         "rows": len(rollups),
         "buckets": len(buckets),
         "processes": len(processes),
         "finals": len(finals),
         "per_process": dict(processes),
-        "hook_hourly": {"median": median(hook_hours), "p90": quantile(hook_hours, 0.9)},
+        "hooks": {
+            "requests": sum(per_hour),
+            "median": median(per_hour),
+            "p90": quantile(per_hour, 0.9),
+            "peak": max(hook_hours.items(), key=lambda item: item[1], default=("", 0)),
+        },
         "by_route": dict(by_route),
         "by_source": dict(by_source),
         "hook_ingest": dict(ingest),
@@ -242,23 +250,25 @@ def render_declared(declared: list[dict], roll: dict) -> list[str]:
 
 def render_ingest(roll: dict, delivery: dict) -> list[str]:
     """Hook POSTs per hour, the server's ingest counters and the client's delivery ledger."""
-    hooks = roll["by_route"].get(HOOK_ROUTE, 0)
+    hooks = roll["hooks"]
+    scripted = roll["by_route"].get(SCRIPT_ROUTE, 0)
     parts = []
-    if hooks:
-        peak = roll["peaks"][HOOK_ROUTE]
+    if hooks["requests"]:
+        bucket, top = hooks["peak"]
+        split = "、".join(f"`{route}` {num(roll['by_route'].get(route, 0))}" for route in HOOK_ROUTES)
         parts.append(
-            f"hook POST（`{HOOK_ROUTE}`）{num(hooks)} 次；按小时中位 {num(roll['hook_hourly']['median'])}、"
-            f"p90 {num(roll['hook_hourly']['p90'])}、最大 {num(peak[1])}（{peak[0]} UTC）。"
+            f"hook POST {num(hooks['requests'])} 次（{split}）；按小时中位 {num(hooks['median'])}、"
+            f"p90 {num(hooks['p90'])}、最大 {num(top)}（{bucket} UTC）。"
         )
     classes = (
         "、".join(
-            f"{k} {num(v)}（{pct(v, hooks, 2)}）"
+            f"{k} {num(v)}（{pct(v, scripted, 2)}）"
             for k, v in sorted(delivery["classes"].items(), key=lambda item: -item[1])
         )
         or "无"
     )
     parts.append(f"服务端 hook_ingest 计数：{ranked(roll['hook_ingest'])}。")
-    parts.append(f"客户端投递账本（占 hook POST 的比例）：{classes}；重放：{ranked(delivery['replays'])}。")
+    parts.append(f"客户端投递账本（占 `{SCRIPT_ROUTE}` 的比例）：{classes}；重放：{ranked(delivery['replays'])}。")
     return parts
 
 

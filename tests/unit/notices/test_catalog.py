@@ -210,8 +210,10 @@ def test_action_and_decision_items_tell_the_user_what_to_do(entry, variant):
         assert "Check the desktop app for updates" in texts.user["en"]
         return
     if entry.id == "tool_events_blocked":  # what to change, in the user's own settings or install
-        assert "重开会话" in texts.user["zh"] or "重新运行 OS 安装" in texts.user["zh"]
-        assert "reopen the session" in texts.user["en"] or "rerun the OS installer" in texts.user["en"]
+        steps = {"zh": ("重开会话", "重新运行 OS 安装", "运行 aiteam-app desktop repair"),
+                 "en": ("reopen the session", "rerun the OS installer", "run aiteam-app desktop repair")}
+        for language, phrases in steps.items():
+            assert any(phrase in texts.user[language] for phrase in phrases)
         return
     assert "对 {assistant} 说「" in texts.user["zh"] or "运行" in texts.user["zh"]
     assert 'Tell {assistant} "' in texts.user["en"] or "Run " in texts.user["en"] \

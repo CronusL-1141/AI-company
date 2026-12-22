@@ -98,9 +98,9 @@ def test_source_install_really_copies_it(tmp_path, monkeypatch):
     assert installer.FAILED == []
     runtime = home / ".claude" / "hooks" / "ai-team-os"
     version = runtime / "versions" / (runtime / "CURRENT").read_text(encoding="utf-8").strip()
-    for name in (*installer.HOOK_SCRIPTS, *installer.HOOK_SUPPORT_MODULES):
+    for name in (*installer.PROCESS_HOOK_SCRIPTS, *installer.HOOK_SUPPORT_MODULES):
         assert (version / name).read_bytes() == (ROOT / "plugin/hooks" / name).read_bytes(), name
     stub = (ROOT / "plugin/hooks/entry_stub.py").read_bytes()
-    for name in installer.HOOK_SCRIPTS:
+    for name in installer.PROCESS_HOOK_SCRIPTS:
         assert (runtime / name).read_bytes() == stub, f"{name}: the registration runs the entry stub"
     assert not (runtime / "user_notice.py").exists(), "support modules live only in the version folder"

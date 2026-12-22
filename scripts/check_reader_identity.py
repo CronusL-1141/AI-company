@@ -3,7 +3,7 @@
 
 信道未读按 (reader, channel, project_id) 记已读水位，reader 是被点名的名字。每个会话
 有自己的名字（基础名、声明名、task-<任务前 8 位>），未读提示按这些名字取；此外各宿主
-的未读入口仍用 argv 写死一个**共享名**作兼容：CC 侧 install.py 的 HOOK_SURFACE 写
+的未读入口仍用 argv 写死一个**共享名**作兼容：CC 侧 install.py 的 PROCESS_HOOKS 写
 leader-cc，Codex 侧 surface.py 的 CODEX_HOOK_SURFACE 写 leader-codex。
 
 把这件事变成机检，是因为配错的后果既严重又完全无声：两侧若共用同一个 reader，
@@ -54,7 +54,7 @@ def _load(path: Path, name: str):
 
 
 def _cc_readers(errors: list[str]) -> set[str]:
-    """从 install.py 的 HOOK_SURFACE 收集 CC 侧的 reader。
+    """从 install.py 的 PROCESS_HOOKS 收集 CC 侧的 reader。
 
     条目形状：(event, matcher, [(script, arg, timeout), ...])
     """
@@ -65,7 +65,7 @@ def _cc_readers(errors: list[str]) -> set[str]:
         return set()
 
     readers: set[str] = set()
-    for _event, _matcher, entries in getattr(install, "HOOK_SURFACE", []):
+    for _event, _matcher, entries in install.PROCESS_HOOKS:
         for script, arg, *_rest in entries:
             if script in READER_CARRYING_SCRIPTS:
                 readers.add((arg or "").strip())

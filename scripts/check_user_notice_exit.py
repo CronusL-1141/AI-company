@@ -18,7 +18,7 @@ Checks the CC hook directories and ``plugin/harness/codex/hooks/*.py``:
 2. The user-facing words below appear only in ``user_notice.py``.
 3. Exceptions live in ``ALLOWED`` with a written reason (empty today).
 4. Every sibling module a distributed hook loads (``user_notice.py``) is copied
-   by the source installer (``install.py`` HOOK_SCRIPTS + HOOK_SUPPORT_MODULES):
+   by the source installer (``install.py`` PROCESS_HOOK_SCRIPTS + HOOK_SUPPORT_MODULES):
    a hook copied without it silently loses every user line.
 
 Usage: python3 scripts/check_user_notice_exit.py [repo root]
@@ -83,7 +83,7 @@ def check(root: Path) -> tuple[list[str], str]:
                         )
 
     installer = _load_installer(root)
-    distributed = set(installer.HOOK_SCRIPTS)
+    distributed = set(installer.PROCESS_HOOK_SCRIPTS)
     shipped = distributed | set(getattr(installer, "HOOK_SUPPORT_MODULES", ()))
     plugin_dir = root / "plugin" / "hooks"
     siblings = {path.name for path in plugin_dir.glob("*.py")}

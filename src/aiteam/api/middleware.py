@@ -107,7 +107,7 @@ _HOOK_SLOW_LOGGED_PER_MINUTE = 5
 #   slow - queue + handler over _HOOK_SLOW_SECONDS.
 # Events Claude Code posted itself (/api/hooks/cc), whose answer never says so:
 #   oversized - over _MAX_RAW_HOOK_BYTES, dropped unread.
-#   failed - a step of handling one raised; the debug log has the traceback.
+#   failed - it waited too long for a DB slot, or a step of handling it raised; the debug log says which.
 # These are this process's totals since start. Each count also goes to the request
 # ledger, which rolls it up hourly into the event stream (and on exit), so the
 # numbers outlive a restart; os_health_check reads them via /api/hooks/ingest-stats.
@@ -180,15 +180,19 @@ def _body_limit(request: Request) -> int:
     return _MAX_RAW_HOOK_BYTES if _is_raw_hook(request) else _MAX_BODY_BYTES
 
 
+def _drop_raw_hook(outcome: str, why: str) -> JSONResponse:
+    """An event Claude Code posted goes unhandled: counted and logged, never an error in the user's session."""
+    total = note_hook_ingest(outcome)
+    logger.warning("Claude Code hook event dropped: %s (%s, total %d)", why, outcome, total)
+    return JSONResponse({})
+
+
 async def _oversized_body_response(request: Request, size: int | None) -> JSONResponse:
     if _is_raw_hook(request):
         # Read to the end first: answering while the client still sends resets its connection.
         async for _chunk in request.stream():
             pass
-        total = note_hook_ingest("oversized")
-        logger.warning("Claude Code hook payload dropped, over %d bytes (%s, total %d)",
-                       _MAX_RAW_HOOK_BYTES, size, total)
-        return JSONResponse({})
+        return _drop_raw_hook("oversized", f"{size} bytes, over {_MAX_RAW_HOOK_BYTES}")
     logger.warning(
         "Guardrail L1 rejected oversized body (%s bytes): %s %s",
         size if size is not None else "?", request.method, request.url.path,
@@ -370,6 +374,8 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
                     await self._semaphore.acquire()
                     total_acquired = True
             except TimeoutError:
+                if _is_raw_hook(request):
+                    return _drop_raw_hook("failed", f"{self._queue_timeout}s in the request queue")
                 logger.warning(
                     "Request queue timeout (%ss): %s %s",
                     self._queue_timeout, request.method, request.url.path,

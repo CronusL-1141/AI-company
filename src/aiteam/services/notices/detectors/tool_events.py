@@ -29,15 +29,16 @@ def _registered(config: Path) -> set[str]:
                          for path in (config / "settings.json", *plugins)))
 
 
-def _old_claude_code(config: Path) -> tuple[str, dict[str, str]]:
+def _left_out(config: Path) -> tuple[str, dict[str, str]]:
     """Nothing is registered: whether the install left it out because Claude Code had no http hooks."""
+    folder = config.resolve()  # the desktop app records the resolved one
     record = next((record for record in reversed(paths.install_records())
-                   if record.get("host") == "cc" and record.get("config_dir") == str(config)), {})
+                   if record.get("host") == "cc" and Path(str(record.get("config_dir"))).resolve() == folder), {})
     version = record.get("cc_version")
-    if not isinstance(version, str) or not http_hooks.too_old(version):
+    if not isinstance(version, str):
         return "", {}
-    plugin = record.get("kind") == "plugin"
-    return http_hooks.REASON_OLD_CC_PLUGIN if plugin else http_hooks.REASON_OLD_CC, {"version": version}
+    settings = http_hooks.read_settings(config / "settings.json")
+    return http_hooks.left_out(settings, version, str(record.get("kind"))), {"version": version}
 
 
 def _why(db_url: str, directory: str) -> tuple[str, dict[str, str]]:
@@ -45,7 +46,7 @@ def _why(db_url: str, directory: str) -> tuple[str, dict[str, str]]:
     config = paths.cc_config_dir()
     urls = _registered(config)
     if not urls:
-        return _old_claude_code(config)
+        return _left_out(config)
     _database, own = install_scope.service_target(db_url)
     if own and urlsplit(own).port not in {urlsplit(url).port for url in urls}:
         return http_hooks.REASON_ADDRESS, {}

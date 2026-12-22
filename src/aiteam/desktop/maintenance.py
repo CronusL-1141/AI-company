@@ -37,14 +37,25 @@ def _report(change: DesktopOperation, *, preview: bool = False, removed: dict | 
         message += "部分入口仍在使用，关闭相关进程后运行 aiteam-app desktop repair 完成替换。"
     if targets and not preview:
         message += "请重新载入对应的宿主，按宿主提示核对授信。"
+    warnings = [] if preview or change.action == "uninstall" else _undelivered(change)
+    message += "".join(f"{line}。" for line in warnings)
     skipped = change.connections.skipped
     if skipped:
         message += "\n" + "\n".join(item.message for item in skipped)
     provider = change.target.kind if change.target else "none"
     return {"ok": True, "action": change.action, "dry_run": preview, **(removed or {}), "message": message,
             "build_id": change.desired.build_id, "provider": "package" if provider == "desktop" else provider,
-            "skipped": [item.model_dump(mode="json") for item in skipped],
+            "skipped": [item.model_dump(mode="json") for item in skipped], "warnings": warnings,
             "profiles": targets, "pending_commands": change.pending_commands}
+
+
+def _undelivered(change: DesktopOperation) -> list[str]:
+    """Why Claude Code will not hand its tool events to OS in a changed profile, each reason once."""
+    from aiteam.desktop import claude_chain
+
+    targets = [target for target in change.connections.targets if target.host == "cc"]
+    version = claude_chain.cc_version() if targets else ""
+    return list(dict.fromkeys(filter(None, (claude_chain.undelivered(target, version) for target in targets))))
 
 
 def _undo_preparation(root: Path, change: DesktopOperation) -> None:
@@ -260,7 +271,9 @@ def update_from_application(root: Path) -> str:
         result = run("update", payload=seed.parents[1])
     except (PackageError, RuntimeConflict, OSError) as exc:
         return f"新版 {offered} 还没有装上，下次打开窗口会再试。{exc}"
-    return f"已更新到 {offered}。" if result["ok"] else result["message"]
+    if not result["ok"]:
+        return result["message"]
+    return "".join(f"{line}。" for line in (f"已更新到 {offered}", *result["warnings"]))
 
 
 def setup(application: Path | None, *, dry_run: bool = False, login: bool = True,

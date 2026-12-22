@@ -329,7 +329,7 @@ async def receive_claude_code_hook(
     object: an error status would only put a red line in the user's session.
     """
     payload = await _raw_payload(request)
-    if payload is None or cc_hook_adapter.is_inert(payload):
+    if payload is None:
         return {}
     event_name = payload["hook_event_name"]
     folder = await hook_ingest.folder_of(payload)

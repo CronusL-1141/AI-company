@@ -301,6 +301,12 @@ _TOOL_EVENTS_BLOCKED = {
         "升级后插件会在会话启动时自己补上登记，不用重装。",
         "After the update the plugin registers the rest by itself at session start; no reinstall is needed.",
     ),
+    http_hooks.REASON_OLD_CC_DESKTOP: _tool_events_blocked(
+        http_hooks.REASON_OLD_CC_DESKTOP,
+        "升级后由用户运行这条命令，或在桌面应用里断开再接入 Claude Code，然后重开会话。",
+        "After the update the user runs that command, or disconnects and reconnects Claude Code in the desktop app, "
+        "then reopens the session.",
+    ),
     http_hooks.REASON_ADDRESS: _tool_events_blocked(
         http_hooks.REASON_ADDRESS,
         "OS 服务换了端口，登记没有跟上。源码安装在安装目录运行 python3 install.py --update；桌面版在 AI Team OS "

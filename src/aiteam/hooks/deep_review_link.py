@@ -119,7 +119,7 @@ def _read_stdin_json() -> dict:
         return {}
 
 
-def _extract_anchors(payload: dict) -> tuple[str | None, str | None, str | None, str]:
+def extract_anchors(payload: dict) -> tuple[str | None, str | None, str | None, str]:
     """Pull (deep_review_id, repo_id, report_id, content) out of a PostToolUse payload.
 
     Looks at ``tool_input`` for the report content, and at ``tool_response``
@@ -235,7 +235,7 @@ def _parse_recommendation(integration_md: str) -> str | None:
     return m.group(1).lower() if m is not None else None
 
 
-def _build_link_payload(report_id: str, content: str) -> dict[str, object]:
+def build_link_payload(report_id: str, content: str) -> dict[str, object]:
     """Assemble the link_report POST body with parsed 5-section fields."""
     sections = _split_sections(content)
     summary_md = sections.get("1", "")
@@ -275,11 +275,11 @@ def main() -> None:
     only clean output is none at all.
     """
     payload = _read_stdin_json()
-    deep_review_id, _repo_id, report_id, content = _extract_anchors(payload)
+    deep_review_id, _repo_id, report_id, content = extract_anchors(payload)
     if not deep_review_id or not report_id:
         return
 
-    body = _build_link_payload(report_id, content)
+    body = build_link_payload(report_id, content)
     _http_post(
         f"/api/ecosystem/deep_reviews/{deep_review_id}/link_report",
         body,

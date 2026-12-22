@@ -109,7 +109,8 @@ def db(tmp_path: Path) -> Path:
             ),
             (
                 "api.request_rollup",
-                json.dumps(rollup("2026-12-01T10", {"POST /api/hooks/event|hook-or-mcp": 10}, pid=2, final=True)),
+                json.dumps(rollup("2026-12-01T10", {"POST /api/hooks/event|hook-or-mcp": 10,
+                                                    "POST /api/hooks/cc|unknown": 8}, pid=2, final=True)),
                 inside,
             ),
             ("api.request_rollup", json.dumps(rollup("2026-12-01T11", {"GET /api/gone|dashboard": 1})), inside),
@@ -437,11 +438,15 @@ def test_rollups_sum_one_hour_across_processes(db, tmp_path, monkeypatch):
     assert roll["rows"] == 3 and roll["buckets"] == 2 and roll["processes"] == 2 and roll["finals"] == 1
     assert roll["by_route"]["POST /api/hooks/event"] == 40
     assert roll["peaks"]["POST /api/hooks/event"] == ("2026-12-01T10", 40, 1)
-    # Hours count every bucket some process rolled up, hooks or not.
-    assert roll["hook_hourly"]["median"] == 20
+    # Both entries are one figure. Hours count every bucket some process rolled up, hooks or not.
+    assert roll["hooks"] == {"requests": 48, "median": 24, "p90": pytest.approx(43.2), "peak": ("2026-12-01T10", 48)}
     assert roll["hook_ingest"] == {"slow": 2}
     assert result["delivery"] == {"classes": {"timeout_after_send": 1}, "replays": {"duplicate": 1}}
-    assert "| 路由 | 次数 | 占比 | 峰值小时（UTC 桶） | 峰值次数 | 有请求的小时 |" in routes.render(result)
+    text = routes.render(result)
+    assert "| 路由 | 次数 | 占比 | 峰值小时（UTC 桶） | 峰值次数 | 有请求的小时 |" in text
+    assert "hook POST 48 次（`POST /api/hooks/event` 40、`POST /api/hooks/cc` 8）" in text
+    # Only the scripts keep a delivery ledger, so its share is of their posts.
+    assert "占 `POST /api/hooks/event` 的比例）：timeout_after_send 1（2.50%）" in text
 
 
 def test_declared_routes_apply_prefixes_and_match_requests(tmp_path):

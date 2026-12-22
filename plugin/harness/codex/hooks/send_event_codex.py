@@ -205,7 +205,7 @@ def _prepare_delivery(payload: dict) -> tuple[dict, dict, str]:
     from codex_observation import enrich_payload, preserve_identity
 
     enriched = enrich_payload(payload, core=hook_core)
-    trimmed = hook_core._trim_payload(enriched)
+    trimmed = hook_core.trim_payload(enriched)
     # The queue home must survive the shared payload's 200-character truncation.
     trimmed["codex_home_dir"] = enriched["codex_home_dir"]
     trimmed = preserve_identity(trimmed, hook_core.ESSENTIAL_FIELDS, hook_core.MAX_PAYLOAD_BYTES)
