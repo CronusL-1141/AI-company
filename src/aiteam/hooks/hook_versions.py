@@ -63,10 +63,11 @@ def _beside(name: str):
 
 
 if __package__ == "aiteam.hooks":
-    from aiteam.hooks import hook_core, managed_paths
+    from aiteam.hooks import hook_core, http_hooks, managed_paths
 else:  # a hook, the plugin's self-heal or an installer loaded this file by path: its siblings, same version
     managed_paths = _beside("managed_paths")
     hook_core = _beside("hook_core")
+    http_hooks = _beside("http_hooks")
 
 VERSIONS = "versions"
 CURRENT = "CURRENT"
@@ -1010,18 +1011,34 @@ def hook_script(command: str, folder_name: str, *, windows: bool | None = None) 
     return f"{module.group(1)}.py" if module else script
 
 
-def merge_registration(settings: dict, surface: list[tuple[str, str, list[tuple[str, int | None]]]],
+def command_handler(command: str, timeout: int | None) -> dict:
+    """A process hook as settings.json holds it."""
+    return {"type": "command", "command": command, **({} if timeout is None else {"timeout": timeout})}
+
+
+def _owned(handler: object, owns: Callable[[str], bool]) -> str | None:
+    """What an OS entry is named by in a report (its command, else its address); None for any other hook."""
+    if not isinstance(handler, dict):
+        return None
+    command = handler.get("command")
+    if isinstance(command, str) and owns(command):
+        return command
+    return command or handler["url"] if http_hooks.is_ours(handler) else None
+
+
+def merge_registration(settings: dict, surface: list[tuple[str, str, list[dict]]],
                        owns: Callable[[str], bool]) -> tuple[dict, int, list[dict]]:
-    """(settings with every hook ``owns`` dropped and ``surface`` added, how many added that were new, the dropped).
+    """(settings with every OS hook dropped and ``surface`` added, how many added that were new, the dropped).
 
-    The dropped are {event, matcher, command}, in settings order.
+    OS hooks are the commands ``owns`` and the http entries of ``http_hooks``. The
+    dropped are {event, matcher, command}, in settings order.
 
-    ``surface``: (event, matcher, [(command, timeout)]); matcher "" means no matcher key.
-    Hooks not owned stay exactly where they were; a null ``hooks`` or event is taken as missing.
+    ``surface``: (event, matcher, [handler]); matcher "" means no matcher key. Hooks not
+    owned stay exactly where they were; a null ``hooks`` or event is taken as missing.
     """
     result = json.loads(json.dumps(settings))
     hooks = result["hooks"] = result.get("hooks") or {}
-    previous, dropped = set(), []
+    previous, dropped = [], []
     for event in list(hooks):
         surviving = []
         for group in hooks.get(event) or []:
@@ -1030,12 +1047,11 @@ def merge_registration(settings: dict, surface: list[tuple[str, str, list[tuple[
                 continue
             kept = []
             for hook in group["hooks"]:
-                command = hook.get("command") if isinstance(hook, dict) else None
-                if isinstance(command, str) and owns(command):
-                    previous.add(command)
-                    dropped.append({"event": event, "matcher": group.get("matcher", ""), "command": command})
-                else:
+                if (name := _owned(hook, owns)) is None:
                     kept.append(hook)
+                    continue
+                previous.append((event, hook))
+                dropped.append({"event": event, "matcher": group.get("matcher", ""), "command": name})
             if kept:
                 surviving.append(group if len(kept) == len(group["hooks"]) else {**group, "hooks": kept})
         if surviving:
@@ -1043,19 +1059,15 @@ def merge_registration(settings: dict, surface: list[tuple[str, str, list[tuple[
         else:
             del hooks[event]
     added = 0
-    for event, matcher, commands in surface:
+    for event, matcher, handlers in surface:
         groups = hooks.setdefault(event, [])
         target = next((group for group in groups if isinstance(group, dict) and group.get("matcher", "") == matcher
                        and isinstance(group.get("hooks", []), list)), None)
         if target is None:
             target = {"matcher": matcher, "hooks": []} if matcher else {"hooks": []}
             groups.append(target)
-        for command, timeout in commands:
-            entry = {"type": "command", "command": command}
-            if timeout is not None:
-                entry["timeout"] = timeout
-            target.setdefault("hooks", []).append(entry)
-            added += command not in previous
+        target.setdefault("hooks", []).extend(json.loads(json.dumps(handlers)))
+        added += sum((event, handler) not in previous for handler in handlers)
     if not hooks:
         result.pop("hooks")
     return result, added, dropped

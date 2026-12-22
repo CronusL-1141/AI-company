@@ -22,6 +22,8 @@ import sys
 import time
 from pathlib import Path
 
+from aiteam.hooks import http_hooks
+
 ROOT = Path(__file__).resolve().parents[2]
 FAKE_CLAUDE = f"#!{sys.executable}\nimport sys\nsys.exit(1)\n"
 # Runs a hook script as Python runs a script (sys.path[0] = its folder, __main__) and, at exit,
@@ -87,6 +89,13 @@ def closed_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def service_took_over(event: str, command: str) -> bool:
+    """Whether the service now does what this process hook of an earlier release did, on the event it is posted."""
+    posted = {name for name, _matcher, _timeout in http_hooks.HTTP_HOOKS}
+    return "/ai-team-os/" in command and event in posted and (
+        event == "PostToolUse" or Box.script_of(command).endswith("send_event.py"))
 
 
 class Box:
@@ -166,10 +175,16 @@ class Box:
         return json.loads((config / "settings.json").read_text(encoding="utf-8"))
 
     def registered(self, config: Path) -> list[tuple[str, str]]:
-        """(event, command) of every hook settings.json registers."""
+        """(event, command) of every hook settings.json registers that runs a process."""
+        return [(event, hook["command"]) for event, hook in self._hooks(config) if hook["type"] == "command"]
+
+    def posted(self, config: Path) -> list[tuple[str, str]]:
+        """(event, url) of every hook Claude Code posts itself."""
+        return [(event, hook["url"]) for event, hook in self._hooks(config) if hook["type"] == "http"]
+
+    def _hooks(self, config: Path) -> list[tuple[str, dict]]:
         hooks = self.settings(config).get("hooks", {})
-        return [(event, hook["command"]) for event, groups in hooks.items() for group in groups
-                for hook in group.get("hooks", [])]
+        return [(event, hook) for event, groups in hooks.items() for group in groups for hook in group.get("hooks", [])]
 
     def fire(self, command: str, event: str, config: Path, *, timeout: float = 60,
              **extra: str) -> subprocess.CompletedProcess[str]:

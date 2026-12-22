@@ -6010,3 +6010,17 @@ class HookEventAnswer(BaseModel):
     tool_call_id: str | None = None
     activity_id: str | None = None
     codex_unread_hint: CodexUnreadHint | None = None
+
+
+class ClaudeHookSpecificOutput(BaseModel):
+    """The part of a Claude Code hook output that names its event."""
+
+    hookEventName: str  # noqa: N815 - Claude Code's spelling
+    additionalContext: str | None = None  # noqa: N815
+
+
+class ClaudeHookOutput(BaseModel):
+    """/api/hooks/cc: what Claude Code reads as the hook's output. An empty object says nothing."""
+
+    systemMessage: str | None = None  # noqa: N815 - Claude Code's spelling
+    hookSpecificOutput: ClaudeHookSpecificOutput | None = None  # noqa: N815

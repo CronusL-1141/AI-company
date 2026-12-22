@@ -78,7 +78,7 @@ def _registered(machine: Machine) -> list[str]:
 def _assert_surface_installed(machine: Machine) -> None:
     """The rest of the update happened whatever the data directory did."""
     commands = _registered(machine)
-    assert len(commands) == sum(len(entries) for _e, _m, entries in _installer().HOOK_SURFACE)
+    assert len(commands) == sum(len(handlers) for _e, _m, handlers in _installer()._surface_commands())
     assert all(SHELL_DIR in command for command in commands), "absolute commands rewritten to the variable form"
     owner = json.loads((machine.home / ".claude" / "hooks" / "ai-team-os" / ".chain-owner.json").read_text())
     assert (owner["installed_by"], owner["baseline"]) == ("source", str(machine.checkout))

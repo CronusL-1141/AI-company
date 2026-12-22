@@ -13,6 +13,8 @@
 - hook 出任何错都不出声、退出 0。它从不拦截，也不写文件。
 - 已知限制三条（§9）：非 auto 模式下主会话忙时完成的后台 agent 漏标；嵌套 agent 的后台交付不覆盖；转录末尾 4 MiB 内没有 usage 时漏标。
 
+**入口更新（架构优化第 4 批）**：`post-tool` 那两条路径不再起进程。PostToolUse 由 Claude Code 直接投给本机服务，`api/cc_tool_followups.py` 用 `agent_watermark.post_tool_lines` 算同样的两行，经响应注入；`user-prompt` 入口照旧是进程。下文各节写的判定、文字与路径都不变，`post-tool` 的命令行入口留给更新前打开、还没重启的会话。用户语言在服务端按会话的配置目录判定，都没写语言时 Linux 上读的是服务进程的 `LANG`。
+
 ## 1. 为什么不在子 agent 侧拦交付
 
 第一步实测（报告 b1fc7fa9，claude -p 2.1.332）证明拦截可行：auto 模式下用 PreToolUse 拒绝 SubagentHandback，子 agent 会照理由补行再交付；非 auto 模式下 SubagentStop 返回 block，也能让子 agent 重写最终报告。但这条路有两处硬伤：

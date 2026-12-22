@@ -11,6 +11,10 @@ K5: hook also parses the 5-section markdown body into structured fields
 (summary / architecture / learnings / risks / integration / demo) and ships
 them in the link_report payload so the row reflects the actual report.
 
+Claude Code now posts the event to the service itself, which reads the report with
+this file's parser (aiteam.api.cc_tool_followups). The script still ships: sessions
+opened before that run it until they restart, and the link is made once either way.
+
 Stdlib only — runs in any Python the CC harness happens to use.
 """
 

@@ -55,7 +55,7 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
     # ...and every write under the Codex home through the one link rule (managed_paths, in the hook folder).
     shutil.copy2(ROOT / "src/aiteam/hooks/managed_paths.py", source / "src/aiteam/hooks/managed_paths.py")
     # ...and the observer folder's versions, CURRENT and entry stubs through the one version store.
-    for name in ("hook_versions.py", "entry_stub.py"):
+    for name in ("hook_versions.py", "http_hooks.py", "entry_stub.py"):
         shutil.copy2(ROOT / "src/aiteam/hooks" / name, source / "src/aiteam/hooks" / name)
     (source / "src/aiteam/services").mkdir()
     # ...and whether its install receipt can be used, and what one release is, through the rules it shares

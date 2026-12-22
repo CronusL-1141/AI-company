@@ -51,19 +51,33 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
 
 - **核心只有一份**。`src/aiteam/` 全域与 hook 侧的载荷加工逻辑 `hook_core.py` 都是
   harness 中立的，任何一侧的需求都不许在核心里长出 `if harness == ...` 的分叉。
-- **适配器各占一个目录**，互不 import：`plugin/hooks/` 是 CC 面（注册面由 install.py
-  的 `HOOK_SURFACE` 与 `plugin/hooks/hooks.json` 双向对钉，I8），`plugin/harness/codex/`
+- **适配器各占一个目录**，互不 import：`plugin/hooks/` 是 CC 面（进程 hook 由 install.py
+  的 `HOOK_SURFACE` 与 `plugin/hooks/hooks.json` 双向对钉，I8；由 Claude Code 直接投递的那些
+  登记在 `http_hooks.py` 的 `HTTP_HOOKS`，I48 核对服务端有对应路由），`plugin/harness/codex/`
   是 Codex 面（注册面由 `surface.py` 单一真相源渲染出 `hooks.json` 与 `hook-trust.lock`，
   I15/I17）。两个 harness 的事件名、工具名形态与授信模型都不同，合表只会让每一次 Codex
   改动都落到一个 CC 分发文件上。
-- **送事件的入口有两个，核心只有一个**。CC 入口是 `plugin/hooks/send_event.py`，它的
+- **CC 的工具事件不起进程**。工具、子 agent、任务与会话结束这 12 种事件注册成 `type: "http"`，
+  Claude Code 把原始载荷直接 POST 到 `/api/hooks/cc`，响应体就是该事件的 hook 输出。
+  归一、裁剪与渲染在 `api/cc_hook_adapter.py`，两件原先各起一个进程的后续（子 agent 水位、
+  deep review 关联）在 `api/cc_tool_followups.py`；事件之后仍走同一个 `HookTranslator`。
+  这个入口出任何错都回 200 加空对象：Claude Code 会把别的状态码显示成一行报错。请求体上限
+  16 MB，超限只计数不落库，由会话记录对账补齐。
+  - 地址由安装器渲染进 settings.json（Claude Code 不替换 URL 里的环境变量），所以静态的
+    `plugin/hooks/hooks.json` 里没有这些项：插件用户由自愈写入，两处都登记会各跑一次。
+  - 每项都带一个 `command` 字段，写的是它顶替的旧命令：Claude Code 不读它，旧版安装器
+    靠它认出并清掉这些项，回退时不会留下多余的注册。
+  - 守卫与会话启动、用户提问、子 agent 上下文、压缩保存、权限拒绝恢复仍是进程 hook。
+- **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
+  事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。
+- **进程入口有两个，核心只有一个**。CC 入口是 `plugin/hooks/send_event.py`，它的
   字节被 `scripts/hook_entry_freeze.json` 冻结（I1c）——用户机器上那份脚本已被授信，
   悄悄改它的行为不会有任何提示。Codex 入口用自己的文件名（`surface.py` 的
   `CODEX_HOOK_SCRIPTS` 是唯一登记处），与 CC 侧零重名，I1 反过来断言这些名字不许出现在
   两个 CC hook 目录里。两个入口共享的加工逻辑住在 `hook_core.py`：仓内三处各一份，
-  I1 三方逐字节对钉。刻意的重复只有一处——`send_event.py` 里那几段与 `hook_core.py`
-  同源的代码没有改成 import，因为 import 会把共享文件拖进 CC 运行时目录；**这不是待
-  清理的重复代码**，改任何一处都必须同步全部副本。
+  I1 三方逐字节对钉。刻意的重复只有一处——`send_event.py` 里载荷整形那几段与
+  `hook_core.py` 同源而没有改成 import，因为 CC 入口的字节是冻结的；**这不是待清理的
+  重复代码**，改任何一处都必须同步全部副本（`test_hook_core_equivalence.py` 对钉）。
 - **DB 是唯一共享面**。两个 harness 的观测都汇入同一套表，harness 维度靠 `agents.harness`
   等可空列区分，未知就留空由观测回填。适配器之间不通过任何进程内接口互相看见。
 

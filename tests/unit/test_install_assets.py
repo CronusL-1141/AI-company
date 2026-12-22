@@ -594,8 +594,8 @@ class TestRegisterHooks:
     def test_registers_the_full_surface(self, install_mod, fake_home):
         install_mod.register_hooks(REPO_ROOT)
         registered = _settings(fake_home)["hooks"]
-        expected_events = {event for event, _m, _e in install_mod.HOOK_SURFACE}
-        assert set(registered) == expected_events
+        posted = install_mod._http_hooks().HTTP_HOOKS
+        assert set(registered) == {event for event, _m, _x in (*install_mod.HOOK_SURFACE, *posted)}
         # The four events the source install used to be missing entirely. The CC
         # task hook moved from TaskCreated to TaskCompleted in v1.11 (the bridge
         # became a completion-time ledger) — the point of the assertion is that
@@ -607,8 +607,8 @@ class TestRegisterHooks:
         install_mod.register_hooks(REPO_ROOT)
         groups = _settings(fake_home)["hooks"]["PreToolUse"]
         by_matcher = {g.get("matcher", ""): g for g in groups}
-        # send_event keeps full telemetry; workflow_reminder stays on its own tools.
-        assert any("send_event.py" in h["command"] for h in by_matcher["*"]["hooks"])
+        # Every tool is recorded, by Claude Code's own POST; workflow_reminder stays on its own tools.
+        assert [h["type"] for h in by_matcher["*"]["hooks"]] == ["http"]
         narrow = by_matcher["Agent|Bash|Edit|Write|Workflow"]["hooks"]
         assert any("workflow_reminder.py" in h["command"] for h in narrow)
 
@@ -780,8 +780,7 @@ class TestRegisterHooks:
             assert name not in surface, f"{name} still in HOOK_SURFACE"
             for tree in ("plugin/hooks", "src/aiteam/hooks"):
                 assert not (REPO_ROOT / tree / name).exists(), f"{tree}/{name} still shipped"
-        post = json.loads(manifest)["hooks"]["PostToolUse"]
-        assert not any("workflow_reminder.py" in h["command"] for g in post for h in g["hooks"])
+        assert "PostToolUse" not in json.loads(manifest)["hooks"]
 
 
 # ---------------------------------------------------------------------------

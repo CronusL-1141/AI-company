@@ -37,6 +37,7 @@ from aiteam.api.always_load import normalize_tool_name
 from aiteam.api.channel_identity_observer import TOOL as CHANNEL_IDENTITY_TOOL
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver, bare_tool_name
 from aiteam.api.event_bus import EventBus, broadcast
+from aiteam.api.hook_copies import HookCopies
 from aiteam.api.project_context import registered_directory
 from aiteam.api.wake_push.observer import WakePushObserver
 from aiteam.clock import ensure_utc, utc_now
@@ -436,6 +437,7 @@ class HookTranslator:
     def __init__(self, repo: StorageRepository, event_bus: EventBus) -> None:
         self.repo = repo
         self.event_bus = event_bus
+        self.copies = HookCopies()  # read by aiteam.api.hook_ingest, before an event gets here
         self._file_tracker = _FileEditTracker()
         self._prompt_template: str | None = None
         # pending_spans: key = "{agent_id}:{session_id}:{tool_name}"

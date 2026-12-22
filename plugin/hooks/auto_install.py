@@ -17,6 +17,7 @@ or the plugin version changed, or 24 hours after the failure. A package that is 
 this self-heal's (an editable install of a source tree, or the package of a config
 folder a source install owns) is never upgraded: one stderr line says what to run.
 """
+import functools
 import hashlib
 import importlib.util
 import json
@@ -174,13 +175,24 @@ def _upgrade_held(notice, core) -> str:
 
 def _main_chain_registered(core) -> bool:
     """True if the config folder's settings.json runs any script of the main chain folder (one judge:
-    hook_versions.registration, by the chain folder's name in the command)."""
+    hook_versions.registration, by the chain folder's name in the command) and its http hooks post to
+    the service's present address (none at all, when this Claude Code has no http hooks)."""
     versions = _hook_versions()
     try:
         config = core.cc_config_dir()
+        http = versions.http_hooks
+        urls = http.registered_urls(json.loads((config / "settings.json").read_text(encoding="utf-8")))
+        if urls != {core._get_api_url() + http.PATH} and (urls or not http.too_old(_cc_version(versions))):
+            return False
         return bool(versions.registration(config, config / "settings.json", core.cc_main_chain_dir()).names)
     except Exception:
         return False
+
+
+@functools.cache
+def _cc_version(versions) -> str:
+    """This Claude Code's version, asked at most once per run; "" when it cannot be told."""
+    return versions.http_hooks.cc_version()
 
 
 # pip gets this long; the SessionStart hook timeout in hooks.json is 300s, so a
@@ -357,9 +369,11 @@ _EXTRACT = re.compile(r'/hooks/([\w-]+\.py)"?(?:\s+(\S+))?\s*$')
 def _plugin_chain(core, versions):
     """(the plugin's hook release, the registration surface) read from CLAUDE_PLUGIN_ROOT; (None, []) without one.
 
-    The plugin's own hooks.json is the source of truth (minus auto_install: the
-    self-heal entry must never be in the installed chain). Commands use install.py's
-    exact format, so this and a source install converge on the same registration.
+    The plugin's own hooks.json is the source of truth for the hooks that run a process
+    (minus auto_install: the self-heal entry must never be in the installed chain); the
+    http hooks come from http_hooks, with this machine's service address, unless this
+    Claude Code has none. Commands use install.py's exact format, so this and a source
+    install converge on the same registration.
     """
     from pathlib import Path
 
@@ -374,6 +388,11 @@ def _plugin_chain(core, versions):
         return None, []
     py_exe = str(sys.executable).replace("\\", "/")
     command_dir = core.cc_main_chain_command_dir()  # ${CLAUDE_CONFIG_DIR:-...} on POSIX (install.py hook_command)
+
+    def command(script: str, arg: str) -> str:
+        line = f'"{py_exe}" "{command_dir}/{script}"'
+        return f"{line} {arg}" if arg else line
+
     surface, entries = [], set(_MANUAL_ENTRIES)
     for event, groups in manifest.get("hooks", {}).items():
         for group in groups:
@@ -384,14 +403,16 @@ def _plugin_chain(core, versions):
                     continue
                 script, arg = found.group(1), found.group(2) or ""
                 entries.add(script)
-                command = f'"{py_exe}" "{command_dir}/{script}"'
-                rebuilt.append((f"{command} {arg}" if arg else command, hook.get("timeout")))
+                rebuilt.append(versions.command_handler(command(script, arg), hook.get("timeout")))
             if rebuilt:
                 surface.append((event, group.get("matcher", ""), rebuilt))
     try:
         release = versions.Release.from_folder(hooks, names, sorted(entries & set(names)), _plugin_version() or "")
     except OSError:
         return None, []
+    http = versions.http_hooks
+    if not http.too_old(_cc_version(versions)):
+        surface += http.entries(core._get_api_url(), command)
     return release, surface
 
 
@@ -413,7 +434,7 @@ def _sync_main_chain(core, owner: str = ""):
     if release is None:
         return 0
     config, chain = core.cc_config_dir(), core.cc_main_chain_dir()
-    owned = set(release.entries) | set(RETIRED_HOOK_SCRIPTS)
+    owned = set(release.files) | set(RETIRED_HOOK_SCRIPTS)
     counts = {}
 
     def change(settings: dict) -> dict:
@@ -430,11 +451,28 @@ def _sync_main_chain(core, owner: str = ""):
                                        "version": release.version})
         outcome = versions.update_json(config, config / "settings.json", change, key="hooks",
                                        backup=versions.backup_suffix())
-        if outcome.state in ("written", "unchanged"):
+        registered = outcome.state in ("written", "unchanged")
+        _post_from_plugin(versions, [] if registered else surface)
+        if registered:
             versions.prune(config, chain)
     except Exception:  # noqa: BLE001 - a session start must go on
         return 0
     return counts.get("added", 0) if outcome.state == "written" else 0
+
+
+def _post_from_plugin(versions, surface) -> None:
+    """Keep the http hooks of ``surface`` in the plugin's own hooks.json, and no others.
+
+    Only while settings.json cannot carry them (it is the user's link): registered in
+    both, each would run twice. Takes effect at the next session start.
+    """
+    from pathlib import Path
+
+    root = Path(os.environ.get("CLAUDE_PLUGIN_ROOT", ""))
+    http = [(event, matcher, handlers) for event, matcher, handlers in surface
+            if all(map(versions.http_hooks.is_ours, handlers))]
+    versions.update_json(root, root / "hooks" / "hooks.json", key="hooks", create=False,
+                         change=lambda manifest: versions.merge_registration(manifest, http, lambda _command: False)[0])
 
 
 def _main_chain_diff(core):
@@ -469,7 +507,7 @@ def _mark_plugin_chain(core, plugin_ver) -> None:
     try:
         versions.append_install_record(core.os_data_dir(), {
             "host": "cc", "kind": "plugin", "config_dir": str(core.cc_config_dir()), "version": plugin_ver or "",
-            "baseline": root})
+            "baseline": root, "cc_version": _cc_version(versions)})
     except OSError:
         pass
 

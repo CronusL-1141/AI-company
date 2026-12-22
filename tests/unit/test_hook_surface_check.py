@@ -84,7 +84,7 @@ def test_real_readmes_are_pinned_to_the_manifest():
     """The shipped READMEs must agree with hooks.json — the check's whole point."""
     _manifest, scripts, events, errors = checker._load_manifest()
     assert errors == []
-    assert checker._readme_counts(len(scripts), len(events)) == []
+    assert checker._readme_counts(len(scripts), len(checker._covered_events(events))) == []
 
 
 @pytest.mark.parametrize(
@@ -104,7 +104,7 @@ def test_plugin_description_counts(description, drifted):
 def test_real_plugin_manifest_is_pinned_to_the_manifest():
     _manifest, scripts, events, errors = checker._load_manifest()
     assert errors == []
-    assert checker._plugin_counts(len(scripts), len(events)) == []
+    assert checker._plugin_counts(len(scripts), len(checker._covered_events(events))) == []
 
 
 @pytest.mark.parametrize(
@@ -256,3 +256,11 @@ def test_real_hook_directories_have_no_orphans():
     _manifest, scripts, _events, errors = checker._load_manifest()
     assert errors == []
     assert checker._directory_coverage(scripts, checker._load_installer_surface()) == []
+
+
+def test_an_event_claude_code_posts_is_not_forwarded_by_the_script_too():
+    posted = (("Stop", "", 5), ("PostToolUse", "*", 5))
+    surface = {("Stop", "", "send_event.py", "Stop", 5), ("Stop", "", "other.py", "", 5),
+               ("SessionStart", "", "send_event.py", "SessionStart", 5)}
+    [failure] = checker.scan_forwarded_twice(surface, posted, "send_event.py")
+    assert "Stop" in failure and "send_event.py" in failure

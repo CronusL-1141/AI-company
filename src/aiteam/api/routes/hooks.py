@@ -5,30 +5,35 @@ Receives Claude Code Hook events and translates them into OS system operations v
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aiteam.api import background_jobs, cc_config_scope, hook_receipts
+from aiteam.api import background_jobs, cc_config_scope, cc_hook_adapter, cc_tool_followups, hook_ingest
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.contract import declared_answer
-from aiteam.api.deps import asset_backup_if_started, get_hook_translator, get_repository
+from aiteam.api.deps import get_hook_translator, get_repository
+from aiteam.api.hook_copies import HookEntry
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
 from aiteam.api.middleware import note_hook_ingest
 from aiteam.clock import utc_now
+from aiteam.hooks import agent_watermark
 from aiteam.paths import DEFAULT_DATA_DIR
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.text_safety import clean_text
-from aiteam.types import HarnessId, HookEventAnswer, RouteSurface, SurrogateTolerantBody
+from aiteam.types import ClaudeHookOutput, HarnessId, HookEventAnswer, RouteSurface, SurrogateTolerantBody
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +199,14 @@ class HookEventPayload(SurrogateTolerantBody):
             extra["codex_observation"] = cleaned
         return self
 
+    def event(self) -> dict:
+        """The event as the translator takes it.
+
+        A tool_input the host left out stays out: "no arguments seen" is not "called
+        with none" (a channel_identity completion then settles from its start's).
+        """
+        return self.model_dump(exclude=None if "tool_input" in self.model_fields_set else {"tool_input"})
+
 
 class DiagnoseDenialRequest(SurrogateTolerantBody):
     """Payload for classifying a PermissionDenied event."""
@@ -242,21 +255,6 @@ def _dump_raw_hook_payload(dump_path: str, data: dict) -> None:
         logger.warning("hook raw dump failed: %s", dump_path, exc_info=True)
 
 
-def _note_for_backup(note) -> None:
-    """Tell the workflow backup (aiteam.assets) about a hook: lookups only, its work runs later.
-
-    A failure there never fails the hook: the backup catches up at the folder's next
-    comparison.
-    """
-    backup = asset_backup_if_started()
-    if backup is None:
-        return
-    try:
-        note(backup)
-    except Exception:  # noqa: BLE001 - the hook's answer must not depend on the backup
-        logger.warning("workflow backup could not note a hook event", exc_info=True)
-
-
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -289,9 +287,7 @@ async def receive_hook_event(
     ``hook_translator.HOOK_REPLAY_FIELD``；计数经 ``middleware.note_hook_ingest`` 进进程计数
     与请求账本（重启不丢，``GET /api/hooks/ingest-stats`` 可读）。
     """
-    # A tool_input the host left out stays out: "no arguments seen" is not "called
-    # with none" (a channel_identity completion then settles from its start's).
-    data = payload.model_dump(exclude=None if "tool_input" in payload.model_fields_set else {"tool_input"})
+    data = payload.event()
     dump_path = os.environ.get(HOOK_RAW_DUMP_ENV, "")
     if dump_path:
         # What is recorded is the validated payload, after SurrogateTolerantBody has
@@ -307,17 +303,9 @@ async def receive_hook_event(
         # Whatever becomes of the event itself, its session is writing to this log.
         if isinstance(log := data.get("transcript_path"), str) and log:
             recorder.mark(log)
-    # The event's files (transcripts, session registry) are in its session's config
-    # folder: where its transcript is, else what the session reported (cc_config_scope).
-    # Bound only: the translator keeps it for the session when a live event has passed
-    # the dedupe (a redelivered one may be from before the session moved).
-    folder = await cc_config_scope.folder_for(
-        data.get("session_id"), cc_config_scope.folder_of_transcript(data.get("transcript_path")),
-    )
+    folder = await hook_ingest.folder_of(data)
     with cc_config_scope.bound(folder):
-        result = await hook_receipts.handle_once(translator.repo, data, translator.handle_event,
-                                                 whole=translator.handles_whole(data))
-    _note_for_backup(lambda backup: backup.note_hook_event(data, folder))
+        result = await hook_ingest.take(data, HookEntry.SCRIPT, translator, folder)
     if replayed:
         note_hook_ingest("replayed")
         if isinstance(result, dict) and result.get("duplicate") is True:
@@ -325,6 +313,59 @@ async def receive_hook_event(
         elif isinstance(result, dict) and result.get("reason") == "replay_unsupported_event":
             note_hook_ingest("replay_skipped")
     return result
+
+
+@router.post("/cc", **declared_answer(ClaudeHookOutput))
+async def receive_claude_code_hook(
+    request: Request,
+    translator: HookTranslator = Depends(get_hook_translator),
+) -> dict:
+    """Claude Code posts these events itself: the raw payload in, the hook's output back.
+
+    Which events and why no process runs for them: ``aiteam.hooks.http_hooks``. The
+    payload becomes the event ``/api/hooks/event`` receives (``cc_hook_adapter``) and is
+    handled the same way, without a receipt. Whatever goes wrong is logged and counted
+    ("failed" in ``GET /api/hooks/ingest-stats``), and the answer is still an empty
+    object: an error status would only put a red line in the user's session.
+    """
+    payload = await _raw_payload(request)
+    if payload is None or cc_hook_adapter.is_inert(payload):
+        return {}
+    event_name = payload["hook_event_name"]
+    folder = await hook_ingest.folder_of(payload)
+    said, taken = agent_watermark.SILENT, None
+    with cc_config_scope.bound(folder):
+        with _counted(event_name):
+            event = await asyncio.to_thread(cc_hook_adapter.normalize, payload)
+            if event is not None:
+                data = HookEventPayload.model_validate(event).event()
+                taken = await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
+        if event_name == "PostToolUse" and taken is not hook_ingest.COPY:
+            with _counted("watermark"):
+                said = await cc_tool_followups.watermark(payload)
+            with _counted("deep review link"):
+                await cc_tool_followups.link_deep_review(payload, request.app)
+    return cc_hook_adapter.render(event_name, said.user, said.model)
+
+
+async def _raw_payload(request: Request) -> dict | None:
+    """The payload Claude Code sent, or None (logged and counted) when it is not one."""
+    with _counted("payload"):
+        payload = json.loads(await request.body())
+        if isinstance(payload, dict) and isinstance(payload.get("hook_event_name"), str):
+            return payload
+        raise ValueError("not a hook payload: no hook_event_name")
+    return None
+
+
+@contextmanager
+def _counted(step: str) -> Iterator[None]:
+    """One step of handling an event Claude Code posted: a failure is logged and counted, the next step runs."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001 - the tool call must not wait for or report OS trouble
+        total = note_hook_ingest("failed")
+        logger.exception("Claude Code hook: %s failed (total %d)", step, total)
 
 
 @router.post("/diagnose_denial", response_model=DiagnoseDenialResponse)

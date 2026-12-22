@@ -22,7 +22,8 @@ LONE = "x" + chr(0xD800) + "y"
 
 # Every POST a hook script sends besides /api/hooks/event (covered end to end with
 # the real send_event.py in test_lone_surrogate_e2e): plugin/hooks and
-# plugin/harness/codex/hooks, found by their POST call sites.
+# plugin/harness/codex/hooks, found by their POST call sites. And what Claude Code
+# posts for the hooks that run no script.
 HOOK_POSTS = {
     "/api/hooks/diagnose_denial": {"tool_name": "Bash", "tool_input": {"command": LONE}, "reason": LONE},
     "/api/notices/pending": {"host": "cc", "event": "UserPromptSubmit", "session_id": "s1",
@@ -32,6 +33,8 @@ HOOK_POSTS = {
                              "targets": [{"path": "/x", "action": "write"}]},
     "/api/context/resolve": {"cwd": "/w/" + LONE, "auto_create": False},
     "/api/ecosystem/deep_reviews/dr-1/link_report": {"report_id": "r1", "summary_md": LONE},
+    "/api/hooks/cc": {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": "/w/" + LONE,
+                      "tool_name": "Bash", "tool_input": {"command": LONE}, "tool_use_id": "t1"},
 }
 
 

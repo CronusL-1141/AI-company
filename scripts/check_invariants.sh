@@ -711,9 +711,11 @@ fi
 #        两份副本）、send_event.py 缺 hook_delivery 时的回退分支（两份）、hook_core 的
 #        post_event（Codex 入口用，三份）、Codex 的 completion 补投。其余 hook 一律调
 #        hook_delivery.post_body，不留豁免。
+#        /api/hooks/cc 是 Claude Code 自己投递的入口，没有任何 hook 进程往那里发：它只许写在登记表
+#        http_hooks.py 里（两份副本）。
 #        两道检查：
 #        ① 扫 plugin/hooks、src/aiteam/hooks、plugin/harness/*/hooks 下全部 .py（含未跟踪），
-#           语法解析后找含 "/api/hooks/event" 的字符串常量（f-string 的字面段也算），docstring 不算。
+#           语法解析后找含这两个路径的字符串常量（f-string 的字面段也算），docstring 不算。
 #           边界：路径拆成几段再拼（+ 拼接、% 格式化、join）、写成 bytes 字面量、从配置读出来的
 #           写法都看不见，靠审查。
 #        ② hook_delivery.py 不得引入后台执行手段：import（含 from … import）threading/_thread/
@@ -739,11 +741,14 @@ import ast, subprocess, sys
 
 TARGET = "/api/hooks/event"
 ALLOWED = {
-    "plugin/hooks/hook_delivery.py", "src/aiteam/hooks/hook_delivery.py",
-    "plugin/hooks/send_event.py", "src/aiteam/hooks/send_event.py",
-    "plugin/hooks/hook_core.py", "src/aiteam/hooks/hook_core.py",
-    "plugin/harness/codex/hooks/hook_core.py",
-    "plugin/harness/codex/hooks/codex_completion_delivery.py",
+    TARGET: {
+        "plugin/hooks/hook_delivery.py", "src/aiteam/hooks/hook_delivery.py",
+        "plugin/hooks/send_event.py", "src/aiteam/hooks/send_event.py",
+        "plugin/hooks/hook_core.py", "src/aiteam/hooks/hook_core.py",
+        "plugin/harness/codex/hooks/hook_core.py",
+        "plugin/harness/codex/hooks/codex_completion_delivery.py",
+    },
+    "/api/hooks/cc": {"plugin/hooks/http_hooks.py", "src/aiteam/hooks/http_hooks.py"},
 }
 DELIVERY = ("plugin/hooks/hook_delivery.py", "src/aiteam/hooks/hook_delivery.py")
 BANNED_MODULES = {"threading", "_thread", "sched", "subprocess", "multiprocessing",
@@ -775,11 +780,15 @@ for path in sorted(set(files)):
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
                 docstrings.add(id(body[0].value))
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and TARGET in node.value and id(node) not in docstrings):
-            posters.add(path)
-            if path not in ALLOWED:
-                problems.append(f"{path}:{node.lineno}: 自行 POST {TARGET}，应改走 hook_delivery.post_body")
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in docstrings:
+            continue
+        for target, allowed in ALLOWED.items():
+            if target not in node.value:
+                continue
+            if target == TARGET:
+                posters.add(path)
+            if path not in allowed:
+                problems.append(f"{path}:{node.lineno}: 自行 POST {target}，应改走 hook_delivery.post_body")
     if path in DELIVERY:
         for node in ast.walk(tree):
             names = []
@@ -1311,6 +1320,19 @@ if [ $? -eq 0 ]; then
 else
   fail I47 "压缩内容的预置字典变了:
 $I47_OUT"
+fi
+
+# ── I48: 由 Claude Code 直接投递的 hook，每个入口路径在服务端都有 POST 路由（任务 50359b93，设计
+#        docs/architecture-optimization-design.md §3.2）。命令 hook 指错脚本会当场报错；http hook 指错路径只会得到
+#        404，工具照常放行，事件静默丢失。登记表是 aiteam.hooks.http_hooks，路由从 api_router 读。插件的静态
+#        hooks.json 不许放 http 项：它不知道本机地址，且与 settings.json 里的同一项不去重。
+#        实现在 scripts/check_http_hooks.py。──
+I48_OUT="$(PYTHONPATH=src python3 scripts/check_http_hooks.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I48 "$I48_OUT"
+else
+  fail I48 "http hook 的入口与服务端路由对不上:
+$I48_OUT"
 fi
 
 echo

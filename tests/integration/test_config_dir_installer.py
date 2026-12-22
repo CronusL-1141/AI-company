@@ -75,6 +75,7 @@ def test_t3_source_install_lands_in_the_configured_folder(machine, tmp_path, mon
     # Where the files land is under test, not this machine's pip install (its own tests and
     # scripts/check_pep668_lifecycle.py cover that; a worktree or a stale record would fail here).
     monkeypatch.setattr(installer, "package_problem", lambda root: None)
+    installer._cc_version()  # asked once per run; the stand-in keeps only the last call
     project = tmp_path / "project"  # where a fallback .mcp.json would go; never the checkout
     project.mkdir()
 
@@ -96,7 +97,7 @@ def test_t3_source_install_lands_in_the_configured_folder(machine, tmp_path, mon
     assert seen["config_dir"] == str(profile), "the CLI is run for the target folder"
 
     commands = _commands(profile / "settings.json")
-    assert len(commands) == sum(len(entries) for _e, _m, entries in installer.HOOK_SURFACE)
+    assert len(commands) == sum(len(handlers) for _e, _m, handlers in installer._surface_commands())
     assert all(f'"{sys.executable}" "{SHELL_DIR}' in command for command in commands)
     owner = json.loads((profile / "hooks" / "ai-team-os" / ".chain-owner.json").read_text())
     assert (owner["installed_by"], owner["baseline"]) == ("source", str(ROOT))

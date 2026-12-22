@@ -11,6 +11,7 @@ from aiteam.desktop import claude_config as config
 from aiteam.desktop.adapter_state import read_state, write_state
 from aiteam.desktop.layout import PackageError
 from aiteam.hooks import hook_versions as versions
+from aiteam.hooks import http_hooks
 from aiteam.paths import (
     CC_DEFAULT_CONFIG_DIR,
     CC_DEFAULT_GLOBAL_CONFIG,
@@ -373,6 +374,10 @@ def _pending(target: AdapterTarget, profile: Profile, state: dict, pending: dict
     write_state(original_target, state)
     result = profile.result(changed=bool(changes), changes=changes)
     result.kept = kept
+    if phase == "commit" and not withdrawing:
+        settings, _global_settings, _originals = profile.documents()
+        blocked = http_hooks.undelivered(settings, profile.root, http_hooks.cc_version()).get("zh")
+        result.message = " ".join(filter(None, (result.message, blocked)))
     if changes and reverse and delta.get("skip_source_restore"):
         result.message = "已断开接入，已跳过原源码注册的恢复。请重开所选 Claude Code。"
     return result

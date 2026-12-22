@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.install_box import ROOT, Box, archive
+from tests.integration.install_box import ROOT, Box, archive, service_took_over
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell commands")
 
@@ -74,7 +74,9 @@ def test_update_from_a_release_with_the_guard_removes_it_and_keeps_the_rest(tmp_
     assert {key: value for key, value in after.items() if key != "hooks"} == \
         {key: value for key, value in before.items() if key != "hooks"}
     assert _not_owned(after) == _not_owned(before)
-    assert {(event, command) for event, command in released if GUARD not in command} <= set(current)
+    kept = {(event, command) for event, command in released
+            if GUARD not in command and not service_took_over(event, command)}
+    assert kept <= set(current)
     chain = config / CHAIN
     version = (chain / "CURRENT").read_text(encoding="utf-8").strip()
     assert not (chain / "versions" / version / GUARD).exists()

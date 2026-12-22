@@ -315,8 +315,9 @@ def test_source_previous_values_and_third_party_slots_survive_round_trip(profile
     assert execute(profile, "status").provider == "source"
 
 
-def another_build(target, name, *, registers_guard=False):
-    """A further build of the same program, optionally from before the guard was retired."""
+def another_build(target, name, *, registers_guard=False, appended=""):
+    """A further build of the same program, optionally from before the guard was retired; ``appended`` goes
+    to the end of its install.py."""
     from aiteam.assets.os_manifest import installer
 
     version = target.version_dir.with_name(name)
@@ -330,6 +331,8 @@ def another_build(target, name, *, registers_guard=False):
             script.write(
                 f'\nHOOK_SURFACE.append(("Stop", "", [("{GUARD}", "", 5)]))\nHOOK_SCRIPTS += ("{GUARD}",)\n'
                 f'RETIRED_HOOK_SCRIPTS = tuple(name for name in RETIRED_HOOK_SCRIPTS if name != "{GUARD}")\n')
+    with (materials / "install.py").open("a", encoding="utf-8") as script:
+        script.write(appended)
     release = installer(materials).hook_release(materials)
     write(version / "build.json", {"version": release.version, "hook_releases": {"cc": release.name}})
     return target.model_copy(update={"version_dir": version})
@@ -700,3 +703,96 @@ def test_detach_without_prior_source_matches_disconnect(profile):
     assert not (profile.root / "settings.json").exists()
     assert not profile.global_config.exists()
     assert execute(profile, "status").provider == "none"
+
+
+# --------------------------------------------------------------------------- hooks Claude Code posts itself
+
+
+# What releases up to v1.19.0 ran as processes on the events Claude Code now posts, as an older build's
+# install.py had it: the surface with these rows, and no http hooks.
+PROCESS_SURFACE = """
+HOOK_SURFACE += [(event, matcher, [("send_event.py", event, timeout)])
+                 for event, matcher, timeout in _http_hooks().HTTP_HOOKS]
+HOOK_SURFACE += [("PostToolUse", "*", [("agent_watermark.py", "post-tool", 5)]),
+                 ("PostToolUse", "mcp__ai-team-os__report_save", [("deep_review_link.py", "", 5)])]
+del _http_hooks
+"""
+
+
+def process_build(target, name):
+    """A build from before Claude Code posted events itself."""
+    return another_build(target, name, appended=PROCESS_SURFACE)
+
+
+def handlers(target):
+    return [(event, handler) for event, groups in read(target.root / "settings.json").get("hooks", {}).items()
+            for group in groups for handler in group["hooks"]]
+
+
+def assert_posted_once(target):
+    """Every event Claude Code posts is registered once, at the target's address, and by no process."""
+    from aiteam.hooks import http_hooks
+
+    posted = [(event, handler["url"]) for event, handler in handlers(target) if handler["type"] == "http"]
+    assert sorted(posted) == sorted((event, target.api_url + http_hooks.PATH)
+                                    for event, _matcher, _timeout in http_hooks.HTTP_HOOKS)
+    processes = [(event, handler["command"]) for event, handler in handlers(target) if handler["type"] == "command"]
+    assert not [command for event, command in processes if "post-tool" in command or "deep_review_link" in command]
+    assert not {event for event, command in processes if "send_event" in command} & {event for event, _url in posted}
+
+
+def test_an_update_turns_the_forwarding_processes_into_posts(profile):
+    # Given a profile connected by a build that ran a process for every event, and a user's own hook.
+    write(profile.root / "settings.json", {"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [VENDOR]}]}})
+    older = process_build(profile, "older")
+    transact(older, "connect", "connect")
+    assert not [handler for _event, handler in handlers(older) if handler["type"] == "http"]
+    # When the program moves on, then the service takes another port.
+    transact(profile, "connect", "update")
+    assert_posted_once(profile)
+    moved = profile.model_copy(update={"api_url": "http://127.0.0.1:2"})
+    transact(moved, "repair", "moved")
+    # Then the events go to the new address only, and leaving takes everything out but the user's hook.
+    assert_posted_once(moved)
+    assert execute(moved, "status").ok
+    transact(moved, "disconnect", "leave")
+    assert [handler for _event, handler in handlers(moved)] == [VENDOR]
+
+
+@pytest.mark.parametrize("ending", ["disconnect", "detach"])
+def test_a_source_installs_processes_come_back_when_the_desktop_leaves(profile, tmp_path, monkeypatch, ending):
+    # Given a source install of a release that ran a process for every event.
+    _source, _chain, python = source_install(profile, tmp_path, monkeypatch)
+    write(profile.global_config, {"mcpServers": {SERVER: {
+        "command": str(python), "args": ["-m", "aiteam.mcp.server"]}}})
+
+    def registered(script, arg=""):
+        return {"type": "command", "command": install.hook_command(script, arg, python=python), "timeout": 5}
+
+    original = {"hooks": {
+        "PostToolUse": [
+            {"matcher": "*", "hooks": [registered("send_event.py", "PostToolUse"), VENDOR,
+                                       registered("agent_watermark.py", "post-tool")]},
+            {"matcher": "mcp__ai-team-os__report_save", "hooks": [registered("deep_review_link.py")]}],
+        "Stop": [{"hooks": [registered("send_event.py", "Stop")]}],
+    }}
+    write(profile.root / "settings.json", original)
+    # When the desktop app takes the profile over and is updated once.
+    transact(profile, "connect", "take-over")
+    assert_posted_once(profile)
+    newer = another_build(profile, "newer")
+    transact(newer, "connect", "update")
+    assert_posted_once(newer)
+    # Then leaving restores the source registration, or with detach leaves only the user's hook.
+    transact(newer, ending, "leave")
+    assert (read(profile.root / "settings.json") == original if ending == "disconnect"
+            else [handler for _event, handler in handlers(newer)] == [VENDOR])
+
+
+def test_connecting_says_when_claude_code_will_not_deliver(profile, monkeypatch):
+    from aiteam.hooks import http_hooks
+
+    write(profile.root / "settings.json", {"sandbox": {"enabled": True}})
+    for phase in ("prepare", "commit"):
+        result = execute(profile, "connect", phase, "connect")
+    assert http_hooks.USER_LINES["sandbox"]["zh"].format(host="127.0.0.1") in result.message

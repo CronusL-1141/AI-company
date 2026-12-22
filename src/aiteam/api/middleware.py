@@ -23,6 +23,7 @@ from aiteam.api.guardrails import LONE_SURROGATE_DETAIL, check_dict
 from aiteam.api.request_ledger import request_ledger
 from aiteam.clock import utc_now
 from aiteam.diagnostics import record_event
+from aiteam.hooks import http_hooks
 from aiteam.surrogates import has_lone_surrogate
 
 logger = logging.getLogger(__name__)
@@ -42,14 +43,21 @@ _GUARDRAIL_SKIP_PREFIXES = ("/assets", "/docs", "/openapi", "/favicon")
 # Legitimate large payloads (reports, meeting minutes) stay well under 2 MB.
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
-# 不过规则扫描、只守 2MB 上限的入口：hook 事件接收端。载荷来自本机 hook 进程，工具
+# Claude Code posts its hook payload whole, tool output included (a file read, an image):
+# the forwarding script used to cut it first, now aiteam.api.cc_hook_adapter does, after
+# parsing. 16 MB parse in about 20 ms on the event loop. A larger one is not refused (an
+# error answer puts a red line in the user's session): it is read, dropped and counted
+# ("oversized"), and the tool goes on.
+_MAX_RAW_HOOK_BYTES = 16 * 1024 * 1024
+
+# 不过规则扫描、只守大小上限的入口：hook 事件接收端。载荷来自本机 hook 进程，工具
 # 输入/输出里正常出现的上跳路径、执行调用等字样一命中就整条 400，事件随之丢失，所以这里
 # 早已只标记不拦（用户 2026-09-23 裁定，任务墙 d3e0d6bb）；标记一直没有读者，扫描连同
-# 第二次解析请求体一起去掉（架构优化第 3 批，任务 c1ab91a7）。2MB 上限照旧 413。
+# 第二次解析请求体一起去掉（架构优化第 3 批，任务 c1ab91a7）。上限见 _body_limit。
 # 方法与路径都精确匹配：GET/PUT/PATCH、/api/hooks/eventx、/api/hooks/diagnose_denial 不在内。
-_UNSCANNED_ROUTES = frozenset({("POST", "/api/hooks/event")})
+_UNSCANNED_ROUTES = frozenset({("POST", "/api/hooks/event"), ("POST", http_hooks.PATH)})
 
-# Routes the hooks POST to. A lone surrogate in their body is replaced by U+FFFD in
+# Routes the hooks, or Claude Code for them, POST to. A lone surrogate in their body is replaced by U+FFFD in
 # the request model (aiteam.types.SurrogateTolerantBody; the consent route, which has
 # no model, replaces in the route) instead of being refused below: the host never
 # resends a hook request, so a refusal loses an enrolment, an event or a notice.
@@ -57,6 +65,7 @@ _UNSCANNED_ROUTES = frozenset({("POST", "/api/hooks/event")})
 HOOK_SOURCED_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     ("POST", re.compile(pattern)) for pattern in (
         r"/api/hooks/event",
+        re.escape(http_hooks.PATH),
         r"/api/hooks/diagnose_denial",
         r"/api/notices/pending",
         r"/api/notices/consent",
@@ -96,12 +105,16 @@ _HOOK_SLOW_LOGGED_PER_MINUTE = 5
 #   replay_skipped - redelivered lifecycle events, which have no replay semantics
 #       yet (hook_translator.REPLAYABLE_EVENTS) and are not handled.
 #   slow - queue + handler over _HOOK_SLOW_SECONDS.
+# Events Claude Code posted itself (/api/hooks/cc), whose answer never says so:
+#   oversized - over _MAX_RAW_HOOK_BYTES, dropped unread.
+#   failed - a step of handling one raised; the debug log has the traceback.
 # These are this process's totals since start. Each count also goes to the request
 # ledger, which rolls it up hourly into the event stream (and on exit), so the
 # numbers outlive a restart; os_health_check reads them via /api/hooks/ingest-stats.
 hook_ingest_stats = {
     "client_gone": 0, "body_lost": 0, "slow": 0,
     "replayed": 0, "replay_duplicate": 0, "replay_skipped": 0,
+    "oversized": 0, "failed": 0,
 }
 
 
@@ -155,10 +168,27 @@ _slow_hook_log = _SlowHookLog()
 
 
 def _is_hook_ingest(request: Request) -> bool:
-    return request.method == "POST" and request.url.path == "/api/hooks/event"
+    """One of the two entries hook events arrive at; the same two whose bodies are not scanned."""
+    return (request.method, request.url.path) in _UNSCANNED_ROUTES
 
 
-def _oversized_body_response(request: Request, size: int | None) -> JSONResponse:
+def _is_raw_hook(request: Request) -> bool:
+    return (request.method, request.url.path) == ("POST", http_hooks.PATH)
+
+
+def _body_limit(request: Request) -> int:
+    return _MAX_RAW_HOOK_BYTES if _is_raw_hook(request) else _MAX_BODY_BYTES
+
+
+async def _oversized_body_response(request: Request, size: int | None) -> JSONResponse:
+    if _is_raw_hook(request):
+        # Read to the end first: answering while the client still sends resets its connection.
+        async for _chunk in request.stream():
+            pass
+        total = note_hook_ingest("oversized")
+        logger.warning("Claude Code hook payload dropped, over %d bytes (%s, total %d)",
+                       _MAX_RAW_HOOK_BYTES, size, total)
+        return JSONResponse({})
     logger.warning(
         "Guardrail L1 rejected oversized body (%s bytes): %s %s",
         size if size is not None else "?", request.method, request.url.path,
@@ -224,8 +254,8 @@ class InputGuardrailMiddleware(BaseHTTPMiddleware):
             # Read error — let the route handler deal with it
             return await call_next(request)
 
-        if len(raw) > _MAX_BODY_BYTES:
-            return _oversized_body_response(request, len(raw))
+        if len(raw) > _body_limit(request):
+            return await _oversized_body_response(request, len(raw))
         if (request.method, path) in _UNSCANNED_ROUTES:
             return await call_next(request)
 
@@ -386,7 +416,7 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
     async def _preread_body(request: Request) -> tuple[Response | None, bool]:
         """Buffer a hook body up front. Returns (early response, whether the body was read).
 
-        Requires a Content-Length (every hook client sends one) so the read is
+        Requires a Content-Length (every hook client sends one, Claude Code too) so the read is
         bounded before it starts; without one the body stays for the routes to
         read, as before. The size cap is the guardrail's, answered the same way.
         """
@@ -394,8 +424,8 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
         if not declared.isdigit():
             return None, False
         size = int(declared)
-        if size > _MAX_BODY_BYTES:
-            return _oversized_body_response(request, size), False
+        if size > _body_limit(request):
+            return await _oversized_body_response(request, size), False
         try:
             await request.body()
         except ClientDisconnect:

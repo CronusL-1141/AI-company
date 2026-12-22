@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.install_box import ROOT, Box, archive, checkout_copy
+from tests.integration.install_box import ROOT, Box, archive, checkout_copy, service_took_over
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell commands and links")
 
@@ -129,10 +129,11 @@ def test_l2_l3_upgrading_a_flat_chain_keeps_it_as_the_rollback_target(box: Box, 
                      str(box.checkout), str(config)]))
     else:
         _ok(box.install_into(config))
-    retired = {(event, command) for event, command in commands if Path(Box.script_of(command)).name in RETIRED}
+    retired = {(event, command) for event, command in commands
+               if Path(Box.script_of(command)).name in RETIRED or service_took_over(event, command)}
     after = set(_commands(box, config))
     assert set(commands) - retired <= after  # every registered command kept, byte for byte
-    assert not retired & after  # but a retired script's registrations are gone
+    assert not retired & after  # but a retired script's registrations are gone, and what the service took over
     owner = json.loads((chain / ".chain-owner.json").read_text(encoding="utf-8"))
     legacy = owner["previous"]
     assert "-legacy-" in legacy
