@@ -1,8 +1,9 @@
-"""Tool calls no hook event brought, filled in from Claude Code transcripts.
+"""Tool calls no hook event brought, filled in from Claude Code transcripts: their rows.
 
 Through the hook entry (HookTranslator.handle_event) and a service start, on a database file;
-what is asserted is read back from that file. tests/unit/api/test_tool_call_reconcile_kill.py
-does the same with a service process that is killed.
+what is asserted is read back from that file. What some calls leave beside their row is in
+test_tool_call_reconcile_records.py; test_tool_call_reconcile_kill.py does the same with a
+service process that is killed.
 """
 
 from __future__ import annotations
@@ -12,88 +13,29 @@ import json
 import logging
 import os
 import random
-import sqlite3
-from contextlib import closing
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
 from aiteam.api import tool_call_reconcile
-from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.clock import parse_utc, utc_now
 from aiteam.ids import cc_tool_activity_id
 from aiteam.storage import transcript_tool_calls as storage
-from aiteam.storage.connection import close_db
-from aiteam.storage.repository import StorageRepository
 from aiteam.storage.tool_call_events import TOOL_CALL_EVENT_TYPES, list_tool_call_events
-from tests.cc_transcripts import Call, Transcript
+from tests.cc_transcripts import Call
+from tests.unit.api._reconcile_world import ANOTHER, FROM_TRANSCRIPT, SESSION, open_world
 
-SESSION = "11111111-2222-4333-8444-555555555555"
-ANOTHER = "99999999-2222-4333-8444-555555555555"
-FROM_TRANSCRIPT = {"recorded_from": "transcript"}
 # What a row says of its call, whoever wrote it.
 FACTS = ("agent_id", "session_id", "tool_name", "input_summary", "output_summary", "status", "error",
          "turn_id", "ended_at", "origin_node")
 
 
-class World:
-    """A registered project, Claude Code's transcripts of it, and the service over one database file."""
-
-    def __init__(self, folder: Path, database: Path, url: str) -> None:
-        self.root = folder / "project"
-        self.root.mkdir()
-        self.projects = folder / "config" / "projects"
-        self.database = database
-        self.repo = StorageRepository(db_url=url)
-        self.restart()
-
-    def restart(self) -> None:
-        """A service process with nothing in memory."""
-        self.translator = HookTranslator(repo=self.repo, event_bus=EventBus(repo=self.repo))
-
-    async def start(self) -> None:
-        """What a service start does about transcripts (deps.init_dependencies)."""
-        self.restart()
-        await self.translator.start_tool_call_reconcile()
-        await self.translator.drain()
-
-    async def post(self, payload: dict) -> dict:
-        result = await self.translator.handle_event(payload)
-        await self.translator.drain()
-        return result
-
-    def session(self, session_id: str = SESSION, **more) -> Transcript:
-        return Transcript.main(self.projects, session_id, **{"cwd": str(self.root), **more})
-
-    def rows(self) -> dict[str, dict]:
-        """Every activity row, by id."""
-        return {row["id"]: row for row in self.query("SELECT * FROM agent_activities")}
-
-    def row(self, call: Call, session_id: str = SESSION) -> dict:
-        return self.rows()[cc_tool_activity_id(session_id, call.id)]
-
-    def query(self, sql: str) -> list[dict]:
-        with closing(sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)) as con:
-            con.row_factory = sqlite3.Row
-            return [dict(row) for row in con.execute(sql)]
-
-    def agents(self) -> dict[str, dict]:
-        return {row["name"]: row for row in self.query("SELECT * FROM agents")}
-
-
 @pytest_asyncio.fixture()
 async def world(tmp_path, migrated_db, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
-    database = tmp_path / "aiteam.db"
-    world = World(tmp_path, database, migrated_db(database))
-    await world.repo.create_project("project", root_path=str(world.root))
-    await world.start()  # from here on, tool calls are taken from transcripts
-    yield world
-    await world.translator.drain()
-    await close_db()
+    async with open_world(tmp_path, migrated_db, monkeypatch) as world:
+        yield world
 
 
 CALLS = [

@@ -3353,8 +3353,9 @@ class CcTranscriptPositionModel(Base):
 
     Committed with the activity rows of the calls read up to it, so a process killed in
     between has read nothing. ``anchor`` digests the bytes before ``offset``: a file that
-    is no longer the one read does not match. Local to this machine; rows of files that
-    are gone go when the service starts.
+    is no longer the one read does not match. ``open`` is where in the file the calls start
+    that had no result by then. Local to this machine; rows of files that are gone go when
+    the service starts.
     """
 
     __tablename__ = "cc_transcript_positions"
@@ -3362,6 +3363,7 @@ class CcTranscriptPositionModel(Base):
     path: Mapped[str] = mapped_column(Text, primary_key=True)
     offset: Mapped[int] = mapped_column(Integer, nullable=False)
     anchor: Mapped[str] = mapped_column(String(32), nullable=False)
+    open: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
 class CcTranscriptCutoffModel(Base):

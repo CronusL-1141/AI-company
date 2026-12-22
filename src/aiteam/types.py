@@ -5616,7 +5616,9 @@ class DispatchKind(enum.StrEnum):
 
 
 class DispatchSource(enum.StrEnum):
-    """Who wrote a dispatch record: the tool-completion hook, or the history backfill script."""
+    """Who wrote a dispatch record: the tool-completion hook, or what read it back afterwards,
+    from the session's transcript (aiteam.api.tool_call_reconcile) or from the activity log
+    (the history backfill script)."""
 
     HOOK = "hook"
     BACKFILL = "backfill"

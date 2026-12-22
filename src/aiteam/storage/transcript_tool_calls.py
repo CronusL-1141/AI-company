@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Iterable, Sequence
+from dataclasses import asdict
 from datetime import datetime
 
 from sqlalchemy import bindparam, delete, func, select, update
@@ -55,11 +56,11 @@ class TranscriptToolCallStore:
 
     async def positions(self, paths: Collection[str] | None = None) -> dict[str, Position]:
         """How far these transcripts (every known one if None) were read, for those that were."""
-        query = select(_POSITION.path, _POSITION.offset, _POSITION.anchor)
+        query = select(_POSITION.path, _POSITION.offset, _POSITION.anchor, _POSITION.open)
         if paths is not None:
             query = query.where(_POSITION.path.in_(paths))
         async with get_session(self._db_url) as session:
-            return {path: Position(offset, anchor) for path, offset, anchor in await session.execute(query)}
+            return {path: Position(*position) for path, *position in await session.execute(query)}
 
     async def forget(self, paths: Iterable[str]) -> None:
         """Drop the positions of transcripts that are gone."""
@@ -68,12 +69,12 @@ class TranscriptToolCallStore:
                 await (await session.connection()).execute(
                     delete(_POSITION.__table__).where(_POSITION.path == bindparam("gone")), gone)
 
-    async def unrecorded(self, session_id: str, calls: Sequence[CallStart]) -> list[CallStart]:
-        """The calls that have no activity row yet."""
-        ids = {cc_tool_activity_id(session_id, call.tool_use_id): call for call in calls}
+    async def recorded(self, session_id: str, tool_use_ids: Iterable[str]) -> dict[str, Collection[str]]:
+        """Those of the calls that have an activity row, with the phases ("start", "end") recorded of each."""
+        ids = {cc_tool_activity_id(session_id, call_id): call_id for call_id in tool_use_ids}
         async with get_session(self._db_url) as session:
-            known = set(await session.scalars(select(_CALL.id).where(_CALL.id.in_(ids))))
-        return [call for row_id, call in ids.items() if row_id not in known]
+            rows = await session.execute(select(_CALL.id, _CALL.tool_events).where(_CALL.id.in_(ids)))
+            return {ids[row_id]: phases or () for row_id, phases in rows}
 
     async def record(
         self, path: str, position: Position, *, session_id: str, agent_id: str, agent_name: str,
@@ -91,10 +92,8 @@ class TranscriptToolCallStore:
                     "timestamp": parse_utc(call.at), "status": "running", "tool_events": {"start": said},
                 } for call in starts])
             await _close(session, {cc_tool_activity_id(session_id, call.tool_use_id): call for call in ends}, said)
-            await session.execute(
-                sqlite_insert(_POSITION).values(path=path, offset=position.offset, anchor=position.anchor)
-                .on_conflict_do_update(index_elements=[_POSITION.path],
-                                       set_={"offset": position.offset, "anchor": position.anchor}))
+            await session.execute(sqlite_insert(_POSITION).values(path=path, **asdict(position)).on_conflict_do_update(
+                index_elements=[_POSITION.path], set_=asdict(position)))
 
 
 async def _close(session: AsyncSession, ends: dict[str, CallEnd], said: dict[str, str]) -> None:
