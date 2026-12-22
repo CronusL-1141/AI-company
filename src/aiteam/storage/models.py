@@ -869,12 +869,13 @@ class AgentActivityModel(OriginNodeMixin, Base):
 
 
 class AgentDispatchModel(OriginNodeMixin, Base):
-    """Dispatches, wakes and handbacks, one row per completed tool call (append-only).
+    """Dispatches, wakes and handbacks, one row per completed tool call.
 
     Written by the tool-completion hook (aiteam.services.dispatch_capture) and, for
     history, by scripts/backfill_agent_dispatches.py. Ids derive from the session,
     the kind and the host's call id, so a redelivered hook event or a second backfill
-    run adds nothing. Never deleted, like the agent rows it describes.
+    run adds nothing. A caller not known at the time may be filled in later; nothing
+    else is changed. Never deleted, like the agent rows it describes.
     See docs/subagent-execution-lanes-design.md §6.7.
     """
 

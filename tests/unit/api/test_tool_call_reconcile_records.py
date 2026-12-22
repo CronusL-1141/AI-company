@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import sqlite3
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
@@ -19,6 +21,7 @@ from aiteam.api import event_bus, tool_call_reconcile
 from aiteam.api.wake_push.observer import WakePushObserver
 from aiteam.clock import parse_utc
 from aiteam.hooks import send_event
+from aiteam.ids import cc_tool_activity_id
 from aiteam.services import tool_call_records
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.channel_identities import ChannelIdentityStore
@@ -73,19 +76,22 @@ async def world(tmp_path, migrated_db, monkeypatch):
         yield world
 
 
-def _records(world: World, session_id: str) -> dict[str, list[dict]]:
-    """What the calls of a session left beside their rows, in words that name no session."""
-    agents = {row["id"]: row["name"] for row in world.query("SELECT id, name FROM agents")}
+def _records(world: World, session_id: str, agent_id: str = "<no agent>") -> dict[str, list[dict]]:
+    """What the calls of a session left beside their rows, with this session and its sub-agent unnamed.
+
+    An agent is given by its role and session: a caller of another session does not read as this one's.
+    """
+    agents = {row["id"]: f"{row['role']} of {row['session_id']}" for row in world.query("SELECT * FROM agents")}
     events = [{**row, "data": json.loads(row["data"])} for row in world.query(
         f"SELECT id, type, source, data, entity_id, entity_type, state_snapshot, timestamp FROM events "
         f"WHERE json_extract(data, '$.session_id') = '{session_id}' AND type != 'cc.session_end' ORDER BY type, id")]
     dispatches = world.query(f"SELECT * FROM agent_dispatches WHERE session_id = '{session_id}' ORDER BY kind")
     for row in dispatches:
-        row["caller_agent_id"] = agents[row["caller_agent_id"]]
+        row["caller_agent_id"] = agents.get(row["caller_agent_id"])
     launches = [json.loads(row["payload"]) for row in world.query("SELECT payload FROM codex_exec_launches")]
     launches = [row for row in launches if row["caller_session_id"] == session_id]
     text = json.dumps({"events": events, "dispatches": dispatches, "launches": launches}, ensure_ascii=False)
-    return json.loads(text.replace(session_id, "<session>"))
+    return json.loads(text.replace(session_id, "<session>").replace(agent_id, "<agent>"))
 
 
 # When something happened, who recorded it, and ids derived from the session.
@@ -199,19 +205,51 @@ async def test_a_lost_declaration_names_the_session_unless_a_later_one_did(world
 async def test_a_subagents_lost_calls_are_recorded_as_its_own(world):
     calls = [Call("toolu_1", "SendMessage", {"to": "main", "message": "half way"}, {"success": True}),
              Call("toolu_2", "SubagentHandback", {"message": "All done."}, receipts.HANDBACK_DELIVERED)]
-    for session, arrived in ((world.session(ANOTHER), ("PreToolUse", "PostToolUse")), (world.session(), ())):
-        agent = session.subagent("a0b1c2d3", "builder")
+    hosts = {ANOTHER: "a0b1c2d3", SESSION: "e4f5a6b7"}
+    for session_id, arrived in ((ANOTHER, ("PreToolUse", "PostToolUse")), (SESSION, ())):
+        agent = world.session(session_id).subagent(hosts[session_id], "builder")
         if arrived:
             await world.post(agent.live("SubagentStart"))
         for call in calls:
             await _play(world, agent, call, arrived)
         await world.post(agent.live("SubagentStop"))
-    records = _records(world, SESSION)
-    assert _facts(records) == _facts(_records(world, ANOTHER))
-    assert [event["data"]["sender"] for event in records["events"]] == ["builder"]
-    (handback,) = records["dispatches"]
-    assert (handback["caller_agent_id"], handback["subject_host_id"], handback["body_head"]) == (
-        "builder", "a0b1c2d3", "All done.")
+
+    made_up, as_it_happened = (_records(world, session_id, hosts[session_id]) for session_id in (SESSION, ANOTHER))
+    assert _facts(made_up) == _facts(as_it_happened)
+    assert [event["data"]["sender"] for event in made_up["events"]] == ["builder"]
+    # The agent, its rows and what it handed back are all of its own session.
+    for session_id, host in hosts.items():
+        of_session = f"WHERE session_id = '{session_id}'"
+        (builder,) = world.query(f"SELECT * FROM agents {of_session} AND role = 'builder'")
+        assert builder["cc_tool_use_id"] == host
+        assert world.query(f"SELECT id, agent_id FROM agent_activities {of_session} ORDER BY id") == sorted(
+            ({"id": cc_tool_activity_id(session_id, call.id), "agent_id": builder["id"]} for call in calls),
+            key=lambda row: row["id"])
+        (handback,) = world.query(f"SELECT * FROM agent_dispatches {of_session}")
+        assert (handback["caller_agent_id"], handback["subject_host_id"], handback["body_head"]) == (
+            builder["id"], host, "All done.")
+
+
+async def test_a_dispatch_recorded_before_its_caller_was_known_gets_the_caller_and_nothing_else(world):
+    """A sub-agent whose start was lost goes on once the service is back: its calls arrive, it is not known yet."""
+    session, call = world.session(), CALLS["a dispatch in the background"]
+    await _play(world, session, Call("toolu_0"), ("PreToolUse", "PostToolUse"))
+    agent = session.subagent("e4f5a6b7", "builder")
+    await _play(world, agent, call, ("PreToolUse", "PostToolUse"))
+    (told,) = world.query("SELECT * FROM agent_dispatches")
+    assert told["caller_agent_id"] is None
+
+    await world.post(agent.live("SubagentStop"))
+    builder = world.agents()["builder"]
+    assert world.row(call)["agent_id"] == builder["id"]
+    named = [{**told, "caller_agent_id": builder["id"]}]
+    assert world.query("SELECT * FROM agent_dispatches") == named
+    # A caller once known is not changed, nor is anything else of the record.
+    (record,) = await AgentDispatchRepository(world.repo.db_url).for_sessions([SESSION], with_bodies=True)
+    for caller in ("another agent", None):
+        await AgentDispatchRepository(world.repo.db_url).record(
+            record.model_copy(update={"caller_agent_id": caller, "title": "another title"}))
+    assert world.query("SELECT * FROM agent_dispatches") == named
 
 
 async def test_a_call_that_ends_long_after_it_was_read_is_still_known_by_its_start(world):
@@ -289,12 +327,27 @@ async def test_a_call_the_host_turned_down_happened_only_in_the_transcript(world
     assert _records(world, SESSION)["events"] == []
 
 
-async def test_a_session_outside_every_project_leaves_no_records(world, tmp_path):
+@pytest.mark.parametrize("agents", [(), ("Explore",), ("Explore", "Leader")],
+                         ids=["no agent", "a sub-agent alone", "a Leader of no project"])
+async def test_a_session_with_no_leader_of_a_project_is_not_taken_in(world, tmp_path, agents):
+    """Live handling registers sub-agents of a session outside every project too. That makes none of
+    them the one who made the session's own calls."""
     stray = world.session(cwd=str(tmp_path / "elsewhere"))
+    explorer, going_on = stray.subagent("e4f5a6b7", "Explore"), Call("toolu_0")
+    if "Explore" in agents:
+        await world.post(explorer.live("SubagentStart"))
+        await _play(world, explorer, going_on, ("PreToolUse",))
+    if "Leader" in agents:
+        (team,) = world.query("SELECT id FROM teams")
+        await world.repo.create_agent(team_id=team["id"], name="Leader", role="leader", session_id=SESSION)
+    before = world.rows(), world.query("SELECT * FROM agents"), _records(world, SESSION)
     for n, call in enumerate(CALLS.values()):
-        stray.run(Call(f"toolu_1{n}", call.tool, call.input, call.response))
+        for transcript in (stray, explorer):
+            transcript.run(Call(f"toolu_{transcript.agent_id}_{n}", call.tool, call.input, call.response))
     await world.start()
-    assert not any(_records(world, SESSION).values())
+    assert (world.rows(), world.query("SELECT * FROM agents"), _records(world, SESSION)) == before
+    assert {row["path"]: row["offset"] for row in world.query("SELECT * FROM cc_transcript_positions")} == {
+        str(transcript.path): transcript.path.stat().st_size for transcript in (stray, explorer)}
 
 
 async def test_a_database_that_takes_no_record_is_asked_again(world, monkeypatch):
@@ -319,6 +372,61 @@ async def test_a_database_that_takes_no_record_is_asked_again(world, monkeypatch
     records = _records(world, SESSION)
     assert sorted(row["call_id"] for row in records["dispatches"]) == [lost.id, live.id]
     assert len(records["events"]) == 2
+
+
+@pytest.mark.parametrize("arrived", [(), ("PreToolUse",)], ids=["both events lost", "its end refused"])
+async def test_a_declaration_the_database_refused_is_made_up_for(world, monkeypatch, arrived):
+    session = world.session()
+    call = Call("toolu_1", "mcp__ai-team-os__channel_identity", {"name": "builder-one"})
+    await _play(world, session, Call("toolu_0"), ("PreToolUse", "PostToolUse"))
+    await _play(world, session, call, arrived)
+
+    async def refuse(self, plan):
+        raise OperationalError("UPDATE", {}, Exception("database is locked"))
+
+    async def declared() -> str:
+        return (await ChannelIdentityStore(world.repo.db_url).get(SESSION)).declared_name
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ChannelIdentityStore, "settle", refuse)
+        if arrived:
+            with pytest.raises(OperationalError):
+                await world.post(session.live("PostToolUse", call))
+            assert world.row(call)["status"] == "running"
+        await world.post(session.live("Stop"))
+    assert not await declared()
+    await world.start()
+    assert await declared() == "builder-one" and world.row(call)["status"] == "completed"
+
+
+def _as_left_by_an_earlier_version(world: World, marks: str = "NULL") -> None:
+    """v1.19.0 marks no phase on a call's row, and gives each event beside one an id of its own."""
+    with closing(sqlite3.connect(world.database)) as con, con:
+        con.execute(f"UPDATE agent_activities SET tool_events = {marks}")
+        con.execute("UPDATE events SET id = lower(hex(randomblob(16)))")
+
+
+@pytest.mark.parametrize("marks", ["NULL", "json_remove(tool_events, '$.end')"], ids=["the call", "its end"])
+@pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
+async def test_what_an_earlier_version_recorded_is_not_recorded_again(world, call, marks):
+    """Back on v1.19.0 for a while and up again: the calls of that time are in the transcripts."""
+    session = world.session()
+    await _play(world, session, call, ("PreToolUse", "PostToolUse"))
+    _as_left_by_an_earlier_version(world, marks)
+    before = world.rows(), _records(world, SESSION)
+    await world.start()
+    assert (world.rows(), _records(world, SESSION)) == before
+
+
+@pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
+async def test_a_call_still_running_when_an_earlier_version_stopped_ends_as_its_transcript_says(world, call):
+    live, lossy = world.session(ANOTHER), world.session()
+    await _play(world, live, call, ("PreToolUse", "PostToolUse"))
+    await _play(world, lossy, call, ("PreToolUse",))
+    _as_left_by_an_earlier_version(world)
+    await world.start()
+    assert _facts(_records(world, SESSION)) == _facts(_records(world, ANOTHER))
+    assert world.row(call)["status"] == "completed"
 
 
 @pytest.mark.parametrize("tool", sorted(tool_call_records.IGNORED_TOOLS))

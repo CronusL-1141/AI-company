@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from dataclasses import asdict
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
+import aiteam
 from aiteam.clock import parse_utc
-from aiteam.services.transcript_tool_calls import Position, hook_payload, read
+from aiteam.services.transcript_tool_calls import hook_payload, read
+from aiteam.types import TranscriptPosition
 from tests.cc_transcripts import Call, Transcript
 
 SESSION = "11111111-2222-4333-8444-555555555555"
@@ -21,7 +27,10 @@ def main(tmp_path) -> Transcript:
     return Transcript.main(tmp_path / "projects", SESSION)
 
 
-def _read(transcript: Transcript, position: Position = Position(), *, since=None, limit: int = 1000):
+START = TranscriptPosition()
+
+
+def _read(transcript: Transcript, position: TranscriptPosition = START, *, since=None, limit: int = 1000):
     since = since or transcript.now - timedelta(days=1)
     return read(str(transcript.path), transcript.session_id, position, since=since, limit=limit)
 
@@ -164,7 +173,7 @@ def test_a_file_that_is_not_the_one_read_is_read_from_its_start(main):
 def test_a_long_read_stops_at_its_limit_and_goes_on_from_there(main):
     for n in range(5):
         main.run(Call(f"toolu_{n}"))
-    position, seen, reads = Position(), [], 0
+    position, seen, reads = TranscriptPosition(), [], 0
     while True:
         batch = _read(main, position, limit=4)
         seen += _started(batch)
@@ -201,7 +210,7 @@ def test_a_forked_subagents_file_starts_after_the_call_that_launched_it(main):
     fork.run(Call("toolu_parent"))
     fork.start(Call("toolu_launch", "Agent"))
     before = _read(fork)  # the copy is not complete yet: nothing is known to be the fork's own
-    assert (before.starts, before.ends, before.position) == ([], [], Position())
+    assert (before.starts, before.ends, before.position) == ([], [], TranscriptPosition())
     fork.end(Call("toolu_launch", "Agent"))
     fork.run(Call("toolu_own"))
     batch = _read(fork)
@@ -215,3 +224,11 @@ def test_a_subagent_that_is_no_fork_is_read_whole(main):
     plain.run(Call("toolu_1"))
     batch = _read(plain)
     assert (_started(batch), batch.agent_type) == (["toolu_1"], "builder")
+
+
+def test_the_reader_starts_without_the_types_of_the_service():
+    """A long read is a process of its own, and aiteam.types takes several times as long to import as the rest."""
+    code = f"import sys, {read.__module__}; print('aiteam.types' in sys.modules, 'pydantic' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                          env={**os.environ, "PYTHONPATH": str(Path(aiteam.__file__).parents[1])})
+    assert done.stdout.split() == ["False", "False"]

@@ -67,8 +67,10 @@ MOMENTS = {
     "before a wake": DIES.format(place="agent_dispatches.AgentDispatchRepository.record", through=False),
     "between two lost events": DIES.format(place="hook_translator.HookTranslator._record_lost_event", through=True),
 }
-# Killed as it handles the third tool event: what it leaves beside its row is there, the row is not.
+# Killed as it handles the third tool event: what it leaves beside its row is there, the row is not;
+# or the row is there too, and says nothing yet of the event (as no row of v1.19.0 does).
 DIES_HANDLING = DIES.format(place="StorageRepository.record_cc_tool_activity", through=False)
+DIES_MARKING = DIES.format(place="StorageRepository.keep_tool_event", through=False)
 # Calls that leave records, each of its own kind of record.
 KINDS = [
     ("Agent", receipts.agent_input("Look it up", "Where?"), receipts.agent_completed("a0", "Where?", "There.")),
@@ -277,3 +279,33 @@ def test_killed_while_handling_an_event_its_records_are_there_once(machine):
     _once_each(machine, calls)
     assert {row["source"] for row in machine.query("SELECT source FROM agent_dispatches WHERE kind != 'wake'")} == {
         "hook"}  # as recorded before the kill
+
+
+def test_killed_before_a_start_is_marked_what_its_end_leaves_is_made_up_for(machine):
+    """The row is there without a mark, running: its end never came."""
+    calls = _calls(5)
+    first, message = calls[1], calls[2]
+    with machine.service() as service:
+        service.post("/api/projects", {"name": "project", "root_path": str(machine.project)})
+    session = machine.session()
+    with machine.service(DIES_MARKING) as service:
+        service.hook(session.live("SessionStart") | {"source": "startup"})
+        session.start(first)
+        service.hook(session.live("PreToolUse", first))
+        session.end(first)
+        service.hook(session.live("PostToolUse", first))
+        session.start(message)
+        with pytest.raises(OSError):
+            service.hook(session.live("PreToolUse", message))
+        service.process.wait(DEADLINE_S)
+        assert service.process.returncode == -9
+    row = machine.rows()[cc_tool_activity_id(SESSION, message.id)]
+    assert (row["status"], row["tool_events"]) == ("running", None)
+
+    session.end(message)
+    for call in calls:
+        if call not in (first, message):
+            session.run(call)
+    with machine.service():
+        _until(_all_ended(machine, len(calls)))
+    _once_each(machine, calls)

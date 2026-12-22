@@ -37,6 +37,11 @@ from aiteam.hooks.hook_core import watermark_tier
 from aiteam.ids import new_id
 from aiteam.surrogates import has_lone_surrogate, replace_lone_surrogates
 from aiteam.text_safety import clean_text, scan_invisible, strip_invisible
+from aiteam.transcript_calls import TranscriptBatch as TranscriptBatch
+from aiteam.transcript_calls import TranscriptCallEnd as TranscriptCallEnd
+from aiteam.transcript_calls import TranscriptCallEvent as TranscriptCallEvent
+from aiteam.transcript_calls import TranscriptCallStart as TranscriptCallStart
+from aiteam.transcript_calls import TranscriptPosition as TranscriptPosition
 from aiteam.usage_tally import USAGE_BUCKET_SECONDS
 
 # Request field types for text other people will read (write-side rules, see

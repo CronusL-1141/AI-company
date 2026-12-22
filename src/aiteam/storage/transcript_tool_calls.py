@@ -28,9 +28,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import parse_utc
 from aiteam.ids import cc_tool_activity_id
-from aiteam.services.transcript_tool_calls import CallEnd, CallStart, Position
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import AgentActivityModel, CcTranscriptCutoffModel, CcTranscriptPositionModel
+from aiteam.types import TranscriptCallEnd, TranscriptCallStart, TranscriptPosition
 
 # On an event whose phase was read from the transcript, not reported by a hook.
 FROM_TRANSCRIPT = {"recorded_from": "transcript"}
@@ -54,13 +54,13 @@ class TranscriptToolCallStore:
                 since = await session.scalar(select(_CUTOFF.since))
             return since
 
-    async def positions(self, paths: Collection[str] | None = None) -> dict[str, Position]:
+    async def positions(self, paths: Collection[str] | None = None) -> dict[str, TranscriptPosition]:
         """How far these transcripts (every known one if None) were read, for those that were."""
         query = select(_POSITION.path, _POSITION.offset, _POSITION.anchor, _POSITION.open)
         if paths is not None:
             query = query.where(_POSITION.path.in_(paths))
         async with get_session(self._db_url) as session:
-            return {path: Position(*position) for path, *position in await session.execute(query)}
+            return {path: TranscriptPosition(*position) for path, *position in await session.execute(query)}
 
     async def forget(self, paths: Iterable[str]) -> None:
         """Drop the positions of transcripts that are gone."""
@@ -70,15 +70,20 @@ class TranscriptToolCallStore:
                     delete(_POSITION.__table__).where(_POSITION.path == bindparam("gone")), gone)
 
     async def recorded(self, session_id: str, tool_use_ids: Iterable[str]) -> dict[str, Collection[str]]:
-        """Those of the calls that have an activity row, with the phases ("start", "end") recorded of each."""
+        """Those of the calls that have an activity row, with the phases ("start", "end") that came of each."""
         ids = {cc_tool_activity_id(session_id, call_id): call_id for call_id in tool_use_ids}
         async with get_session(self._db_url) as session:
-            rows = await session.execute(select(_CALL.id, _CALL.tool_events).where(_CALL.id.in_(ids)))
-            return {ids[row_id]: phases or () for row_id, phases in rows}
+            rows = await session.execute(select(_CALL.id, _CALL.status, _CALL.tool_events).where(_CALL.id.in_(ids)))
+            return {ids[row_id]: _came(status, marks) for row_id, status, marks in rows}
+
+    async def pass_over(self, path: str, position: TranscriptPosition) -> None:
+        """Store the position a transcript was read up to, and nothing of what is in it."""
+        async with get_session(self._db_url) as session:
+            await _move_to(session, path, position)
 
     async def record(
-        self, path: str, position: Position, *, session_id: str, agent_id: str, agent_name: str,
-        starts: Sequence[CallStart], ends: Sequence[CallEnd],
+        self, path: str, position: TranscriptPosition, *, session_id: str, agent_id: str, agent_name: str,
+        starts: Sequence[TranscriptCallStart], ends: Sequence[TranscriptCallEnd],
     ) -> None:
         """Add ``starts`` as calls of ``agent_id``, close the running calls among ``ends``, and
         store the position they were read up to."""
@@ -92,11 +97,29 @@ class TranscriptToolCallStore:
                     "timestamp": parse_utc(call.at), "status": "running", "tool_events": {"start": said},
                 } for call in starts])
             await _close(session, {cc_tool_activity_id(session_id, call.tool_use_id): call for call in ends}, said)
-            await session.execute(sqlite_insert(_POSITION).values(path=path, **asdict(position)).on_conflict_do_update(
-                index_elements=[_POSITION.path], set_=asdict(position)))
+            await _move_to(session, path, position)
 
 
-async def _close(session: AsyncSession, ends: dict[str, CallEnd], said: dict[str, str]) -> None:
+def _came(status: str, marks: dict | None) -> list[str]:
+    """The phases of a call that were handled as they came, or made up for: what they leave beside
+    the row is there.
+
+    The row itself tells, whichever version wrote it. An end closes it, after what the end
+    leaves; and only a start leaves it running. What a closed row does not tell is whether
+    its start came before: ``marks`` says so, and a row without any is of v1.19.0, which marked
+    nothing and handled both.
+    """
+    if status == "running":
+        return ["start"]
+    return ["start", "end"] if marks is None or "start" in marks else ["end"]
+
+
+async def _move_to(session: AsyncSession, path: str, position: TranscriptPosition) -> None:
+    await session.execute(sqlite_insert(_POSITION).values(path=path, **asdict(position)).on_conflict_do_update(
+        index_elements=[_POSITION.path], set_=asdict(position)))
+
+
+async def _close(session: AsyncSession, ends: dict[str, TranscriptCallEnd], said: dict[str, str]) -> None:
     """End the running rows among ``ends``; each spans its own start to the result."""
     running = (await session.execute(
         select(_CALL.id, _CALL.timestamp).where(_CALL.id.in_(ends), _CALL.status == "running"))).all()

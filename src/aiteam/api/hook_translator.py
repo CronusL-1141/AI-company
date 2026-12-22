@@ -22,7 +22,7 @@ from pathlib import Path
 from uuid import UUID
 from weakref import WeakValueDictionary
 
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 
 from aiteam import ids as row_ids
 from aiteam.api import (
@@ -44,10 +44,9 @@ from aiteam.services import codex_rollout_usage, token_attribution, tool_call_re
 from aiteam.services.agent_identity import pick_reusable_row
 from aiteam.services.agent_liveness import automatic_offline_at, source_activity_time
 from aiteam.services.dispatch_capture import dispatch_records
-from aiteam.services.tool_call_records import WORKFLOW_TOOL, CallPhase
+from aiteam.services.tool_call_records import WORKFLOW_TOOL, CallPhase, beside
 from aiteam.services.tool_call_text import FILE_EDIT_TOOLS, TOOL_USE_ID_RE
 from aiteam.services.transcript_path import TranscriptRef
-from aiteam.services.transcript_tool_calls import Batch
 from aiteam.services.usage_buckets import as_claude_buckets
 from aiteam.single_flight import BackgroundJob, KeyedSingleFlight
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
@@ -65,7 +64,9 @@ from aiteam.types import (
     Event,
     EventType,
     HarnessId,
+    Team,
     TokenSource,
+    TranscriptBatch,
     UnattributedReason,
     WorkflowRun,
 )
@@ -427,23 +428,6 @@ def _handling(replay: HookReplay | None, arrived: datetime) -> Iterator[None]:
         _HOOK_HANDLED.reset(token)
 
 
-@contextmanager
-def _beside(what: str, payload: dict) -> Iterator[None]:
-    """Record something beside a tool call's activity row: failing at it costs the call neither its
-    row nor its other records.
-
-    Not so when the database would not take it (locked too long, disk full) and the call is
-    in a Claude Code transcript: the event then goes unrecorded as a whole, and is made up
-    for from there.
-    """
-    try:
-        yield
-    except Exception as error:  # noqa: BLE001 - see above
-        if isinstance(error, OperationalError) and payload.get("harness") != HarnessId.CODEX:
-            raise
-        logger.warning("%s of a %s call not recorded", what, payload.get("tool_name"), exc_info=True)
-
-
 class _ReplayEventBus:
     """EventBus view for a replayed hook being handled by this task.
 
@@ -563,6 +547,13 @@ class HookTranslator:
         """Whether the event this task is handling was read from a transcript, and so may be long over."""
         replay = self._replay()
         return replay is not None and replay.from_transcript
+
+    def _at_work(self, **fields: object) -> dict:
+        """``fields`` of an agent this event is of, and that it is at work now. An event of the past,
+        redelivered or read from a transcript, does not say that: ``fields`` alone."""
+        if self._replay() is not None:
+            return fields
+        return {"status": "busy", **fields, "last_active_at": utc_now()}
 
     def _event_time(self) -> datetime:
         """When the hook being handled happened: its origin time if redelivered, else when it arrived."""
@@ -1023,12 +1014,7 @@ class HookTranslator:
         if cc_agent_id:
             existing = await self.repo.find_agent_by_cc_id(cc_agent_id)
             if existing:
-                updates: dict = {
-                    "status": "busy",
-                    "session_id": session_id,
-                    "last_active_at": utc_now(),
-                }
-                await self.repo.update_agent(existing.id, **updates)
+                await self.repo.update_agent(existing.id, **self._at_work(session_id=session_id))
                 return {"status": "updated", "agent_id": existing.id, "kind": "workflow"}
 
         # 2. Resolve the workflow run -> team key (strict 1:1; fall back to session).
@@ -1081,7 +1067,7 @@ class HookTranslator:
                     {"team_id": team.id, "name": team_key, "kind": "workflow"},
                 )
         else:
-            await self._reactivate_workflow_team(team)
+            await self._revive_if_completed(team, "new workflow member or run")
 
         # 5. Register this internal agent as a distinct member (unique name per cc id).
         member_name = f"wf-{(cc_agent_id or session_id or 'anon')[:10]}"
@@ -1106,20 +1092,11 @@ class HookTranslator:
             existing = await self.repo.find_agent_by_cc_id(cc_agent_id)
             if existing is None:
                 raise
-            claim_updates: dict = {
-                "status": "busy",
-                "session_id": session_id,
-                "project_id": project_id,
-                "last_active_at": utc_now(),
-            }
-            await self.repo.update_agent(existing.id, **claim_updates)
+            await self.repo.update_agent(
+                existing.id, **self._at_work(session_id=session_id, project_id=project_id))
             return {"status": "updated", "agent_id": existing.id, "kind": "workflow"}
         await self.repo.update_agent(
-            new_agent.id,
-            status="busy",
-            project_id=project_id,
-            last_active_at=utc_now(),
-        )
+            new_agent.id, **self._at_work(project_id=project_id, last_active_at=self._event_time()))
         await self.event_bus.emit(
             "decision.agent_created",
             f"agent:{new_agent.id}",
@@ -1131,23 +1108,6 @@ class HookTranslator:
             "team_id": team.id,
             "kind": "workflow",
         }
-
-    async def _reactivate_workflow_team(self, team: object) -> None:
-        """Re-open a closed workflow team that a new subagent just joined.
-
-        A ``workflow-session-<sid8>`` shell is reachable by name forever, so a long
-        lived session can register into one the reaper already closed (its previous
-        runs having settled). Members landing in a ``completed`` team are invisible to
-        every active-only view; the reaper's contradiction self-heal catches it within
-        a tick, but joining is the exact moment we know the team is in use again.
-        Best-effort: a failure here just falls back to that self-heal.
-        """
-        if team is None or not str(getattr(team, "status", "")).endswith("completed") or self._from_transcript():
-            return
-        try:
-            await self.repo.update_team(team.id, status="active")
-        except Exception:  # noqa: BLE001 — 复活失败由 reaper 的矛盾态自愈兜底
-            logger.debug("workflow team reactivation failed team=%s", getattr(team, "id", "?"))
 
     async def _promote_workflow_team(self, agent: object, payload: dict) -> None:
         """Re-key a workflow subagent from the session-fallback team to its per-run team.
@@ -1299,9 +1259,7 @@ class HookTranslator:
                         "liveness_reason": "offline_requires_fresh_activity"}
             # Already registered -> update status, bind session and CC agent ID
             update_fields: dict = {
-                "status": "busy",
-                "session_id": session_id,
-                "last_active_at": utc_now(),
+                **self._at_work(session_id=session_id),
                 **self._codex_harness_fields(payload, existing),
             }
             # Never blank out an existing binding: cc_tool_use_id is this row's
@@ -1380,9 +1338,7 @@ class HookTranslator:
                 return {"status": "updated", "agent_id": existing.id,
                         "liveness_reason": "offline_requires_fresh_activity"}
             late_fields: dict = {
-                "status": "busy",
-                "session_id": session_id,
-                "last_active_at": utc_now(),
+                **self._at_work(session_id=session_id),
                 **self._codex_harness_fields(payload, existing),
             }
             if cc_agent_id:
@@ -1429,11 +1385,9 @@ class HookTranslator:
             system_prompt=auto_system_prompt,
             harness=_payload_harness(payload),
         )
-        # create_agent defaults to status=waiting, immediately set to busy
+        # create_agent defaults to status=waiting; an agent at work is set to busy
         update_kwargs: dict = {
-            "status": "busy",
-            "project_id": agent_project_id,
-            "last_active_at": utc_now(),
+            **self._at_work(project_id=agent_project_id, last_active_at=self._event_time()),
             **self._codex_harness_fields(payload, new_agent),
         }
         if auto_task:
@@ -1705,11 +1659,6 @@ class HookTranslator:
                 existing_team.id,
                 existing_team.status,
             )
-            # Auto-revive completed team if a new agent is joining — keeps
-            # team.status consistent with reality (busy member exists).
-            # Without this, agents end up "in a historical team" on the
-            # dashboard, which confused the user when ecosystem-indexer
-            # registered into a closed phase1-impl.
             # 项目补绑（2026-07-25 实锤：wenge 队 project_id 为空，前端项目视图筛不到，
             # 4 个在跑 agent 全盲）。旧逻辑只在建队时绑项目——建队那一刻若 Leader 尚未
             # 注册（或 owner 会话 id 与 CC 内部团队名不同源）就绑不上，且此后永无补绑
@@ -1728,21 +1677,7 @@ class HookTranslator:
                         "CC team mapping: back-filled project %s onto team '%s'",
                         pid, cc_team_name,
                     )
-            if existing_team.status == "completed":
-                await self.repo.update_team(existing_team.id, status="active")
-                logger.warning(
-                    "Team '%s' was completed; auto-revived to active because "
-                    "a new agent (cc_team_name=%s) is registering.",
-                    cc_team_name, cc_team_name,
-                )
-                await self.event_bus.emit(
-                    "team.auto_revived",
-                    f"team:{existing_team.id}",
-                    {"team_id": existing_team.id, "team_name": cc_team_name,
-                     "reason": "new agent registration on completed team"},
-                )
-                existing_team.status = "active"
-            return existing_team
+            return await self._revive_if_completed(existing_team, "new agent registration on completed team")
 
         # 2. Auto-create same-name OS team. Stamp owner_session_id so SessionEnd
         # only closes teams owned by the ending session (fleet-layer design §5,
@@ -2188,21 +2123,21 @@ class HookTranslator:
     async def _record_beside(self, phase: CallPhase, payload: dict, agent: Agent | None) -> None:
         """What this moment of a tool call leaves beside its activity row (services.tool_call_records).
 
-        Written before the row, whose mark of the phase thus says that these are there: what
-        has no mark is made up for from the transcript (aiteam.api.tool_call_reconcile). Each
-        is identified by the call, so writing it again, or twice at once, leaves one.
+        Written before the row, which thus says that these are there: what it does not say
+        is made up for from the transcript (aiteam.api.tool_call_reconcile). Each is
+        identified by the call, so writing it again, or twice at once, leaves one.
         """
         if not tool_call_records.leaves_records(payload):
             return
         if payload.get("tool_name") == WORKFLOW_TOOL:
-            with _beside("workflow run", payload):
+            with beside("workflow run", payload):
                 await self._observe_workflow_call(phase, payload)
-        with _beside("Codex launch", payload):
+        with beside("Codex launch", payload):
             await self._observe_exec_launch(payload, agent)
         if phase == "end":
-            with _beside("dispatch", payload):
+            with beside("dispatch", payload):
                 await self._record_dispatches(payload, agent)
-        with _beside("event", payload):
+        with beside("event", payload):
             if (event := tool_call_records.call_event(phase, payload)) is not None:
                 event_type, data = event
                 await self._emit_for_call(payload, event_type, f"session:{data['session_id']}", data)
@@ -2681,7 +2616,7 @@ class HookTranslator:
             if fallback is not None and fb_wf in (None, "", wf_id):
                 team = fallback
                 fallback = None  # 已认养整队，无需再迁成员
-                await self._reactivate_workflow_team(team)
+                await self._revive_if_completed(team, "new workflow member or run")
         team_id = team.id if team else None
         project_id = (getattr(team, "project_id", None) or "") if team else ""
         if not project_id:
@@ -3088,11 +3023,7 @@ class HookTranslator:
             # unbound (the "7 orphan rows"). One cwd per session makes this stable.
             # A redelivered hook happened in the past and must not move liveness
             # (see HOOK_REPLAY_FIELD): the row is born waiting, for a live event to heal.
-            if self._replay() is None:
-                liveness: dict = {"status": "busy", "last_active_at": utc_now()}
-            else:
-                liveness = {"status": "waiting"}
-            await self.repo.update_agent(leader.id, project_id=project.id, **liveness)
+            await self.repo.update_agent(leader.id, project_id=project.id, **self._at_work())
             # Link the container team to its leader so find_active_team_by_leader
             # resolves (used by _on_subagent_start's no-cc_team_name fallback and
             # by SessionEnd ownership inference).
@@ -3417,38 +3348,37 @@ class HookTranslator:
         await self._tool_calls.since()
         self._schedule(("tool-calls", "every transcript"), self._tool_calls.catch_up_all)
 
-    async def _transcript_owner(self, path: str, ref: TranscriptRef, batch: Batch) -> Agent | None:
-        """The agent whose calls a transcript holds, found or registered as its hook events do it.
+    async def _transcript_owner(self, path: str, ref: TranscriptRef, batch: TranscriptBatch) -> Agent | None:
+        """The agent whose calls a transcript holds, found or registered as its hook events do it;
+        None when nothing is to be made up for from it.
 
-        Whatever is registered here was at work when the transcript was written, not now:
-        it is born in replay mode and waiting. A sub-agent of a session with no agent at
-        all is not taken in: that session is outside every registered project, and none of
-        its events ever arrived.
+        Only sessions with a Leader in a registered project are taken in. Any agent of the session
+        does not do: live handling registers the sub-agents of the others as well. Whoever is
+        registered here was at work when the transcript was written, not now.
         """
         last = parse_utc((batch.ends or batch.starts)[-1].at)
         with _handling(HookReplay(last, from_transcript=True), last):
             payload = {"session_id": ref.session_id, "cwd": batch.cwd, "transcript_path": path}
             await self._ensure_session_leader(payload)
-            cc_agent_id = ref.cc_agent_id or ""
-            agent = await self._resolve_agent(cc_agent_id, batch.agent_type, ref.session_id)
-            if agent is not None or not batch.agent_type or await self._find_leader(ref.session_id) is None:
-                return agent
-            await self._on_subagent_start({**payload, "agent_id": cc_agent_id, "agent_type": batch.agent_type})
-            agent = await self.repo.find_agent_by_cc_id(cc_agent_id)
-            if agent is not None:
-                await self.repo.update_agent(agent.id, status="waiting", last_active_at=last)
+            leader = await self._session_leader_row(ref.session_id)
+            if leader is None or leader.project_id is None:
+                return None
+            if ref.cc_agent_id is None:
+                return leader
+            agent = await self._resolve_agent(ref.cc_agent_id, batch.agent_type, ref.session_id)
+            if agent is None and batch.agent_type:
+                await self._on_subagent_start(
+                    {**payload, "agent_id": ref.cc_agent_id, "agent_type": batch.agent_type})
+                agent = await self.repo.find_agent_by_cc_id(ref.cc_agent_id)
             return agent
 
-    async def _record_lost_event(self, payload: dict, at: datetime, agent: Agent | None) -> None:
+    async def _record_lost_event(self, payload: dict, at: datetime, agent: Agent) -> None:
         """Record what a tool event read from a transcript would have left beside its call's row.
 
         The same as its live handling writes (_record_beside), dated ``at`` and marked. The
         rest of handling an event speaks of the present and is left out: no sign of life, no
-        wake, no notice, no file conflict, nothing shown live. A session with no agent at all
-        leaves no records either, as it gets no rows (_transcript_owner).
+        wake, no notice, no file conflict, nothing shown live.
         """
-        if agent is None and await self._find_leader(payload["session_id"]) is None:
-            return
         with _handling(HookReplay(at, from_transcript=True), at):
             if bare_tool_name(payload["tool_name"]) == tool_call_records.CHANNEL_IDENTITY_TOOL:
                 await self._channel_identity.observe(payload, main="agent_id" not in payload, at=at)
@@ -3595,7 +3525,7 @@ class HookTranslator:
                     == session_id
                     or team.name == container_name
                 ):
-                    return await self._revive_if_completed(team)
+                    return await self._revive_if_completed(team, "session container back in use")
 
         # 2. Create this session's own container team (never reuse another session's).
         # race-safe：同会话两并发 hook 事件都建 session-<sid8> 容器队会撞 teams.name
@@ -3631,7 +3561,7 @@ class HookTranslator:
             return team
         # 既有容器队可能已被 SessionEnd/reaper 关闭（同 id 会话恢复的生命周期黑洞，
         # 8705dac2 病灶②）——复活，对齐 _resolve_cc_team 的 auto-revive 先例。
-        return await self._revive_if_completed(team)
+        return await self._revive_if_completed(team, "session container back in use")
 
     async def _infer_project_id(
         self, session_id: str, *, allow_cwd_fallback: bool = True
@@ -3711,19 +3641,18 @@ class HookTranslator:
         # 3) 队自身绑定
         return getattr(team, "project_id", None) or None
 
-    async def _revive_if_completed(self, team):
-        """completed 的会话容器队复活为 active（新成员/会话恢复即事实上在用）。"""
-        if team is not None and team.status == "completed":
+    async def _revive_if_completed(self, team: Team, reason: str) -> Team:
+        """Reopen a completed team that is in use again: an agent joins it, or its session goes on.
+
+        A team is found by name forever, so a long-lived session comes back to one that was
+        closed, and every view of active teams would miss who works in it. Not for an event
+        read from a transcript, which may be long over: the team stays closed.
+        """
+        if team.status == "completed" and not self._from_transcript():
             await self.repo.update_team(team.id, status="active")
-            logger.warning(
-                "Session container team '%s' was completed; auto-revived to active.",
-                team.name,
-            )
+            logger.warning("Team '%s' was completed; auto-revived to active: %s.", team.name, reason)
             await self.event_bus.emit(
-                "team.auto_revived",
-                f"team:{team.id}",
-                {"team_id": team.id, "team_name": team.name,
-                 "reason": "session container back in use"},
-            )
+                "team.auto_revived", f"team:{team.id}",
+                {"team_id": team.id, "team_name": team.name, "reason": reason})
             team.status = "active"
         return team
