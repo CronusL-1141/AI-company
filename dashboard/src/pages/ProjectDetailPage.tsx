@@ -21,7 +21,6 @@ import { useActiveTeams } from '@/api/teams';
 import { useT } from '@/i18n';
 import { agentKindLabel, sessionName } from '@/lib/agentPresentation';
 import { formatDate } from '@/lib/datetime';
-import { useHarnessChoice } from '@/lib/harnessChoice';
 import { withParam } from '@/lib/searchParams';
 import type { Team } from '@/types';
 import { FoldBox } from '@/components/desk/Fold';
@@ -184,7 +183,6 @@ export function ProjectDetailPage() {
   const d = t.projectDetail;
   const { projectId = '' } = useParams<{ projectId: string }>();
   const [search, setSearch] = useSearchParams();
-  const [harness] = useHarnessChoice();
   const tab = search.get('tab');
   // An old address (?tab=teams or a tab that no longer exists) opens the first tab.
   const activeTab = tab === 'usage' || tab === 'ecosystem' ? tab : 'teams';
@@ -261,8 +259,8 @@ export function ProjectDetailPage() {
           <UsageOverview
             project={project.id}
             lead={(
-              <Link to={`/usage/overview?${withParam('harness', harness)(new URLSearchParams({ project: project.id }))}`}
-                className="d-btn">
+              // The page opens on what is seen here: this provider, this range of time.
+              <Link to={`/usage/overview?${withParam('project', project.id)(withParam('tab', '')(search))}`} className="d-btn">
                 {t.usageOverview.openPage}
               </Link>
             )}

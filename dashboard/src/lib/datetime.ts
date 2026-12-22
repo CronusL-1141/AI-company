@@ -141,6 +141,16 @@ export function calendarDate(day: string): Date {
 
 const DAY_MS = 86_400_000;
 
+/** The date `by` days after such a date, before it where `by` is negative. */
+export function shiftDay(day: string, by: number): string {
+  return new Date(calendarDate(day).getTime() + by * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** How many days there are from one such date to another, both of them included. */
+export function daysFromTo(first: string, last: string): number {
+  return (calendarDate(last).getTime() - calendarDate(first).getTime()) / DAY_MS + 1;
+}
+
 /**
  * How many days such a date (`YYYY-MM-DD`) lies before today on this computer's calendar, `now` given as a
  * Date or epoch milliseconds: 0 today, 1 yesterday; NaN when unreadable.

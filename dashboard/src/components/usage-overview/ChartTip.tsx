@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { placeBeside, type Box } from '@/lib/usageChart';
 import { FigureList, type Figure } from './FigureList';
 
@@ -9,14 +9,22 @@ export interface TipContent {
   notes: string[];
 }
 
-/** One floating tip for a chart: `bind(content)` goes on each mark, `tip` beside the chart. */
+/**
+ * One floating tip for a chart, `tip` beside it: `bind(content)` goes on each mark, to be pointed at or
+ * reached by the keyboard; `show` puts it beside a mark for as long as the chart says so.
+ */
 export function useChartTip() {
   const [at, setAt] = useState<{ content: TipContent; mark: Box } | null>(null);
+  const show = useCallback((content: TipContent, mark: Element) => setAt({ content, mark: mark.getBoundingClientRect() }), []);
+  const hide = useCallback(() => setAt(null), []);
   const bind = useCallback((content: TipContent) => ({
-    onPointerEnter: (event: PointerEvent) => setAt({ content, mark: event.currentTarget.getBoundingClientRect() }),
-    onPointerLeave: () => setAt(null),
-  }), []);
-  return { bind, tip: at && <ChartTip {...at} /> };
+    onPointerEnter: (event: PointerEvent) => show(content, event.currentTarget),
+    onPointerLeave: hide,
+    // A press focuses the mark too: then the tip is the pointer's, and leaves with it.
+    onFocus: (event: FocusEvent) => { if (event.currentTarget.matches(':focus-visible')) show(content, event.currentTarget); },
+    onBlur: hide,
+  }), [show, hide]);
+  return { bind, show, hide, tip: at && <ChartTip {...at} /> };
 }
 
 /** Beside its mark, wherever that leaves it whole: placed once its own size is known. */

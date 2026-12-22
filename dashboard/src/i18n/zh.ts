@@ -1339,6 +1339,19 @@ export const zh = {
       importedProject: (name: string, computer: string) => `${name}（${computer}）`,
     },
 
+    // 时间范围
+    rangeLabel: '时间范围',
+    presets: { '24h': '24 小时', '7d': '7 天', '30d': '30 天', '1y': '一年', all: '总计' },
+    rangeNames: { '24h': '最近 24 小时', '7d': '近 7 天', '30d': '近 30 天', '1y': '近一年', all: '总计' },
+    allSince: (day: string) => `总计 · ${day} 起`,
+    stretch: (first: string, last: string) => `${first} 至 ${last}`,
+    customDates: '自定义日期',
+    firstDay: '开始日期',
+    lastDay: '结束日期',
+    datesBetween: '至',
+    showDates: '查看',
+    clearDates: '取消选择（Esc）',
+
     // 筛选与口径
     providerLabel: '服务商',
     allProviders: '全部',
@@ -1359,32 +1372,31 @@ export const zh = {
     noAmountsHint: '切到 Tokens 或消息可以看用量',
 
     // 汇总
-    last30: '近 30 天',
-    outputTile: '输出 Tokens',
     activeDays: '活跃天数',
-    streak: '连续使用',
+    activeHours: '活跃时长',
+    streak: '连续使用（到今天）',
     streakNote: (days: number) => `最长 ${days} 天`,
     days: (n: number) => `${n} 天`,
+    hours: (n: number) => `${n} 小时`,
 
     // 各项目用量
     projects: '各项目用量',
-    projectsSum: (what: string, sum: string) => `${what} · 合计 ${sum}`,
+    projectsSum: (range: string, what: string, sum: string) => `${range} · ${what} · 合计 ${sum}`,
     projectsHint: '点一行只看这个项目',
-    periodLabel: '时段',
-    periodMonth: '近 30 天',
-    periodYear: '近一年',
 
     // 热力图
     heatmap: '活动热力图',
     heatmapMeta: (what: string) => `近一年 · 每格一天 · 颜色深浅：${what}`,
+    pickDays: '点一天或拖选一段',
+    pickDay: '点一天只看那天',
     onlyGroup: (name: string) => `只看 ${name}`,
     less: '少',
     more: '多',
 
-    // 柱图
-    last7: '近 7 天',
-    last7Meta: (average: string, sum: string) => `日均 ${average} · 合计 ${sum}`,
-    last24: '每小时用量 · 最近 24 小时',
+    // 走势
+    trendBy: { hour: '用量走势 · 每小时', day: '用量走势 · 每天', week: '用量走势 · 每周' },
+    trendSum: (sum: string) => `合计 ${sum}`,
+    trendMeta: (average: string, sum: string) => `日均 ${average} · 合计 ${sum}`,
     splitLabel: '拆分方式',
     byModel: '按模型',
     byProject: '按项目',
@@ -1399,16 +1411,18 @@ export const zh = {
     // 一步的说明
     stepNothing: '没有用量',
     stepSoFar: '到目前为止',
+    stepAhead: '还没到',
 
     // 空状态
     emptyFresh: '还没有分时用量记录',
     emptyFreshHint: '会话进行时会自动计入，不需要设置',
     emptyProject: '这个项目还没有分时用量记录',
     emptyScope: '当前筛选下没有分时用量记录',
-    emptyDay: '最近 24 小时没有用量',
-    emptyDayHint: (at: string) => `上一次使用是 ${at}`,
-    unmeteredDay: '最近 24 小时没有测到用量',
-    unmeteredDayHint: (at: string) => `昨天以来有会话或派工没有计量，不等于没有用量。上一次测到用量是 ${at}`,
+    emptyRange: '这段时间没有用量',
+    unmeteredRange: '这段时间没有测到用量',
+    unmeteredHint: '有会话或派工没有计量，不等于没有用量',
+    lastUsed: (at: string) => `上一次测到用量是 ${at}`,
+
     // 两面与刷新
     facesLabel: '用量',
     faceByDate: '概览',

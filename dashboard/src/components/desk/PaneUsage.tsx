@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useUsageImports } from '@/api/usageTransfer';
-import { useUsageSeries } from '@/api/usageSeries';
+import { useUsageSeries, YEAR_BY_DAY } from '@/api/usageSeries';
 import { amountMeasure } from '@/components/usage-overview/amountMeasure';
 import { LoadFailed } from '@/components/usage-overview/LoadFailed';
 import { ProviderSwitch } from '@/components/usage-overview/ProviderSwitch';
@@ -25,7 +25,7 @@ export function PaneUsage({ projectId }: { projectId: string }) {
   const { data: imports } = useUsageImports();
   const [harness] = useHarnessChoice();
   const [only, setOnly] = useState<string | null>(null);
-  const year = useUsageSeries('day', 365, 'model', { project: projectId, harness });
+  const year = useUsageSeries(YEAR_BY_DAY, 'model', { project: projectId, harness });
   useReadAgainWhenBack(year);
 
   let body: ReactNode;
@@ -37,8 +37,8 @@ export function PaneUsage({ projectId }: { projectId: string }) {
     const picked = groups.find(({ key }) => key === only) ?? null;
     body = (
       <>
-        <SummaryTiles series={year.data.usage} amounts={amounts} />
-        <YearCard series={year.data.usage} measure={amounts} only={picked} />
+        <SummaryTiles name={t.usageOverview.rangeNames['30d']} steps={year.data.usage.buckets.slice(-30)} year={year.data.usage} amounts={amounts} />
+        <YearCard series={year.data.usage} measure={amounts} amounts={amounts} only={picked} />
         {groups.length > 0 && <SeriesLegend groups={groups} only={picked?.key ?? null} onOnly={setOnly} />}
       </>
     );

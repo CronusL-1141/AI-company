@@ -334,7 +334,7 @@ test('a project picked shows its four figures (a figure not read is a dash, not 
   const wall = record.queries.find((query) => query.queryKey[0] === 'project-task-wall');
   await wall.queryFn();
   assert.deepEqual(record.fetched, ['/api/projects/p1/task-wall?limit=0&fields=card']);
-  assert.ok(record.queries.some((query) => query.queryKey.includes('p1') && query.queryKey.includes(365)), 'the year of this project');
+  assert.ok(record.queries.some(({ queryKey: [, kind, asked] }) => kind === 'series' && asked === 'grain=day&span=365&project_id=p1'), 'the year of this project');
   // Its runs are those of the machine chosen in the header, as on the runs' own page; its usage is every
   // machine's and every imported computer's together, as on the usage page.
   const onNode = harness({ overview, search: '?project=p1', node: 'studio-mac' });

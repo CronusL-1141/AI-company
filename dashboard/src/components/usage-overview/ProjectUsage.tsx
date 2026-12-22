@@ -1,20 +1,17 @@
-import { UNASSIGNED, type SeriesAnswer, type SeriesStep } from '@/api/usageSeries';
 import { useState } from 'react';
+import { UNASSIGNED, type SeriesAnswer, type SeriesStep } from '@/api/usageSeries';
 import { FoldToggle } from '@/components/desk/Fold';
-import { SegmentedControl } from '@/components/shared/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT } from '@/i18n';
 import { ChartCard } from './ChartCard';
 import { useChartTip } from './ChartTip';
 import { LoadFailed } from './LoadFailed';
-import { headline, leftOutNotes, stated, type Measure, type Reading } from './measures';
+import { headline, leftOutNotes, nothingUsed, stated, type Measure, type Reading } from './measures';
 import { shownGroups, type ShownGroup } from './seriesView';
+import type { RangeSteps } from './useRangeUsage';
 
 /** Rows shown before the rest are folded; one more than this is shown whole. */
 const SHOWN = 6;
-
-export type Period = 'month' | 'year';
-export const PROJECT_DAYS: Record<Period, number> = { month: 30, year: 365 };
 
 interface ProjectRow {
   key: string;
@@ -34,17 +31,20 @@ function projectRows(projects: ShownGroup[], steps: SeriesStep[], measure: Measu
 }
 
 /**
- * What each project used over the last year or thirty days. Every project with usage has its row:
- * its answer is unfolded, where the charts fold the projects beyond their colours into one.
+ * What each project used over the range. Every project with usage has its row: its answer is
+ * unfolded, where the charts fold the projects beyond their colours into one.
  * Pressing a row narrows the page to that project.
  */
-export function ProjectUsage({ query: { data, error }, measureOf, period, onPeriod, projectNames, onProject }: {
-  /** The last year by project. */
-  query: { data: SeriesAnswer | undefined; error: Error | null };
+export function ProjectUsage({ usage, error, name, evidence, measureOf, projectNames, onProject }: {
+  /** The steps of the range, by project; null while they are not there yet. */
+  usage: RangeSteps | null;
+  error: Error | null;
+  /** What the range is called. */
+  name: string;
+  /** The steps that tell a lack of use from a lack of metering. */
+  evidence: SeriesStep[];
   /** The measure the page shows, for the steps of this answer. */
   measureOf: (answer: SeriesAnswer) => Measure;
-  period: Period;
-  onPeriod: (period: Period) => void;
   /** Names of the projects other computers brought. */
   projectNames: ReadonlyMap<string, string>;
   onProject: (key: string) => void;
@@ -54,23 +54,17 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
   const { bind, tip } = useChartTip();
   const [all, setAll] = useState(false);
   if (error) return <LoadFailed error={error} />;
-  if (!data) return <Skeleton className="h-64 w-full" />;
-  if (data.usage.groups.length === 0) return null;
+  if (!usage) return <Skeleton className="h-64 w-full" />;
+  const { answer, steps } = usage;
+  if (answer.usage.last_used_at === null) return null;
 
-  const measure = measureOf(data);
-  const steps = data.usage.buckets.slice(-PROJECT_DAYS[period]);
-  const rows = projectRows(shownGroups(data.usage, t, projectNames), steps, measure);
+  const measure = measureOf(answer);
+  const rows = projectRows(shownGroups(answer.usage, t, projectNames), steps, measure);
   const most = Math.max(...rows.map(({ reading }) => reading.amount ?? 0));
   const folds = rows.length > SHOWN + 1;
   return (
-    <ChartCard title={text.projects} aside={(
-      <div className="flex flex-wrap items-center gap-2">
-        {text.projectsSum(measure.name, headline(measure, steps, measure.read(steps, null)))}
-        <SegmentedControl small label={text.periodLabel} value={period} onChange={onPeriod}
-          options={[{ value: 'month', label: text.periodMonth }, { value: 'year', label: text.periodYear }]} />
-      </div>
-    )}>
-      {rows.length === 0 && <p className="text-sm text-muted-foreground">{text.emptyScope}</p>}
+    <ChartCard title={text.projects} aside={text.projectsSum(name, measure.name, headline(measure, evidence, measure.read(steps, null)))}>
+      {rows.length === 0 && <p className="text-sm text-muted-foreground">{nothingUsed(evidence) ? text.emptyRange : text.unmeteredRange}</p>}
       <ul>
         {(folds && !all ? rows.slice(0, SHOWN) : rows).map(({ key, name, reading }) => (
           <li key={key}>

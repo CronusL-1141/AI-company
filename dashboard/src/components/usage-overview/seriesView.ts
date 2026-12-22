@@ -8,7 +8,7 @@ import type { Translations } from '@/i18n';
 import { readableHarness } from '@/lib/agentPresentation';
 import type { TipContent } from './ChartTip';
 import type { Figure } from './FigureList';
-import { leftOutNotes, type Measure, type Reading } from './measures';
+import { leftOutNotes, type Measure } from './measures';
 import type { ChartColumn } from './StackedColumns';
 
 /** A group as shown: its name and its colour, the same on every chart of the page. */
@@ -49,28 +49,37 @@ export function hostName(t: Translations, harness: string): string {
   return readableHarness(harness, t.usageOverview.unknownHost);
 }
 
-/** The tip of a day in the heatmap: one number, and what it is made of. */
-export function dayTip(step: SeriesStep, reading: Reading | null, only: ShownGroup | null, t: Translations): TipContent {
+/** The tip of days on the heatmap, one or many in a row: what they come to in each measure, the page's own in full. */
+export function daysTip(steps: SeriesStep[], title: string, options: {
+  measure: Measure; summary: Measure[]; only: ShownGroup | null; t: Translations;
+}): TipContent {
+  const { measure, summary, only, t } = options;
+  const readings = summary.flatMap((each) => {
+    const shown = each.id === measure.id ? measure : each;
+    const reading = shown.read(steps, only?.key ?? null);
+    return reading ? [{ shown, reading }] : [];
+  });
   return {
-    title: only ? `${step.start} · ${only.name}` : step.start,
-    rows: reading?.details ?? [],
-    notes: reading ? leftOutNotes(t, reading) : [t.usageOverview.stepNothing],
+    title: only ? `${title} · ${only.name}` : title,
+    rows: readings.flatMap(({ shown, reading: { details } }) => (
+      shown === measure ? details : [{ label: shown.name, value: details[0].value }])),
+    notes: readings.length === 0 ? [t.usageOverview.stepNothing] : readings.flatMap(({ reading }) => leftOutNotes(t, reading)),
   };
 }
 
-/** A step as a stacked column; the groups keep the legend's order from the bottom up. */
-export function stepColumn(step: SeriesStep, shown: ShownGroup[], measure: Measure, options: {
+/** Steps as one stacked column; the groups keep the legend's order from the bottom up. */
+export function stepsColumn(steps: SeriesStep[], shown: ShownGroup[], measure: Measure, options: {
   label: string; title: string; only: string | null; soFar: boolean; t: Translations;
 }): ChartColumn {
-  const whole = measure.read([step], null);
+  const whole = measure.read(steps, null);
   const parts = shown.flatMap((group) => {
-    const reading = measure.read([step], group.key);
+    const reading = measure.read(steps, group.key);
     return reading ? [{ group, reading }] : [];
   });
   const text = options.t.usageOverview;
   const remarks = [...(whole ? [] : [text.stepNothing]), ...(options.soFar ? [text.stepSoFar] : [])];
   return {
-    key: step.start,
+    key: steps[0].start,
     label: options.label,
     remarks,
     parts: parts.map(({ group, reading }) => ({

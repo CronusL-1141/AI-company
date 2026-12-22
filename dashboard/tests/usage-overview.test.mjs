@@ -7,13 +7,13 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { ALPHA, amountsOf, BETA, CC, MODELS, openUsage, OWNERS, value } from './usage-page.mjs';
 
 const require = createRequire(import.meta.url);
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const ts = require('typescript');
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
-const CC = 'claude-code';
 const LIVE_SINCE = '2026-11-27';
 // Answers of the two routes as the service gave them, by project: "unmetered" was last used through
 // Codex 40 days ago and had a session today of a host never metered, "silent" one of Codex that left
@@ -54,18 +54,8 @@ function loader(mocks) {
   };
 }
 
-const runtime = require('react/jsx-runtime');
-/** The JSX runtime, keeping what each plain button named by a label does on a press, as the kit's buttons are kept. */
-function pressable(controls) {
-  const kept = (make) => (type, props, key) => {
-    if (type === 'button' && props?.['aria-label'] && props.onClick) controls.set(props['aria-label'], props.onClick);
-    return make(type, props, key);
-  };
-  return { ...runtime, jsx: kept(runtime.jsx), jsxs: kept(runtime.jsxs) };
-}
-
-/** The figures of the thirty days, as shown: a dash where there is nothing to count. */
-const figuresOf = (html) => [...html.matchAll(/<dd class="num">(?:<span[^>]*>)*([^<]*)</g)].map(([, figure]) => figure);
+/** The figures of a range, as shown: a dash where there is nothing to count. */
+const figuresOf = (html) => [...html.matchAll(/<dd class="num">(?:<[^>]+>)*([^<]*)</g)].map(([, figure]) => figure);
 
 const languages = {};
 {
@@ -73,15 +63,6 @@ const languages = {};
   languages.zh = load('i18n/zh.ts').zh;
   languages.en = load('i18n/en.ts').en;
 }
-
-const value = (output, extra = {}) => ({ output_tokens: output, input_tokens: output * 100,
-  cache_creation_tokens: 0, cache_read_tokens: output * 1000, requests: 3, ...extra });
-const ALPHA = 'codex:alpha';
-const BETA = `${CC}:beta`;
-const MODELS = [
-  { key: ALPHA, label: 'alpha', harness: 'codex', color: 1, members: [] },
-  { key: BETA, label: 'beta', harness: CC, color: 2, members: [] },
-];
 
 const DAY = 86_400_000;
 const dayAt = (index) => new Date(Date.UTC(2026, 11, 16) - (364 - index) * DAY).toISOString().slice(0, 10);
@@ -118,33 +99,6 @@ function day(hours = {}, changes = {}) {
 const used = (values, changes = {}) => ({ active: true, values, ...changes });
 const WEEK = [1, 2, 3, 4, 5, 6, 7].map((output) => used({ 'codex:alpha': value(output * 10) }));
 
-/**
- * The amounts beside a series: the steps and groups are its own. `costs(start, key)` is what a
- * group's requests in a step come to, and how many of them have no amount.
- */
-function amountsOf(series, costs = () => ['1.000000000000'], changes = {}) {
-  const left = new Map();
-  const buckets = series.buckets.map(({ start, values }) => {
-    const unpriced = {};
-    const amounts = Object.fromEntries(Object.entries(values).map(([key, { requests }]) => {
-      const [amount, missing = amount === null ? requests : 0] = costs(start, key);
-      if (missing > 0) {
-        unpriced[key] = missing;
-        left.set(key, (left.get(key) ?? 0) + missing);
-      }
-      return [key, { amount_usd: amount, priced_requests: requests - missing, unpriced_requests: missing, assumed_tier_requests: 0 }];
-    }));
-    return { start, values: amounts, unpriced };
-  });
-  return {
-    basis: 'api_equivalent', currency: 'USD', buckets,
-    unpriced: [...left].sort(([, a], [, b]) => b - a).map(([key, requests]) => (
-      { key, harness: key.split(':')[0], model: key.split(':')[1] || null, requests })),
-    unpriced_hosts: [], pending_requests: 0, catalog_version: 'list-2', first_catalogs: [],
-    ...changes,
-  };
-}
-
 /** The address as React Router keeps it: an update is a new entry of `history` unless it says `replace`. */
 const routerOn = (history) => ({
   // The faces of usage: links by address, this page the current one.
@@ -161,15 +115,16 @@ const routerOn = (history) => ({
 function page({
   lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), costs, amounts = {},
   imports = [], error = null, measure = 'amount', split = 'model', recorded = null,
-  byProject = null, period = 'year', address = '', hosts = ['claude-code', 'codex'],
+  byProject = null, address = '', hosts = ['claude-code', 'codex'],
 } = {}) {
   const t = languages[lang];
   const asked = [];
   const tips = [];
   const answers = { day: yearly, hour: hourly };
+  const given = new Map();
   const history = [new URLSearchParams(address)];
   const load = loader({
-    react: { ...React, useState: (initial) => React.useState(({ amount: measure, model: split, year: period })[initial] ?? initial) },
+    react: { ...React, useState: (initial) => React.useState(({ amount: measure, model: split })[initial] ?? initial) },
     'react-router-dom': routerOn(history),
     '@/i18n': { useT: () => t, useLang: () => lang },
     '@/api/client': {},
@@ -178,13 +133,17 @@ function page({
     '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }), useRefreshUsage: () => undefined },
     '@/api/usageSeries': {
       ...loader({ '@tanstack/react-query': {}, '@/api/client': {} })('api/usageSeries.ts'),
-      useUsageSeries: (grain, span, split, scope, { fold = true, enabled = true } = {}) => {
+      useUsageSeries: ({ grain, span }, split, scope, { fold = true, enabled = true } = {}) => {
         if (!enabled) return { data: undefined, error: null };
         asked.push({ grain, span, split, scope });
         if (!fold) return (typeof byProject === 'function' ? byProject(scope) : byProject) ?? { data: undefined, error: null };
-        const usage = typeof answers[grain] === 'function' ? answers[grain](scope) : answers[grain];
-        const data = recorded ? recorded[grain] : usage && { usage, amounts: amountsOf(usage, costs, amounts) };
-        return { data: usage || recorded ? data : undefined, error, isPlaceholderData: false };
+        // As the query client's, an answer is the same object from render to render.
+        const question = [grain, scope.project, scope.harness].join();
+        if (!given.has(question)) {
+          const usage = typeof answers[grain] === 'function' ? answers[grain](scope) : answers[grain];
+          given.set(question, recorded ? recorded[grain] : usage && { usage, amounts: amountsOf(usage, costs, amounts) });
+        }
+        return { data: given.get(question), error };
       },
       useUsageHarnesses: () => ({ data: hosts ?? undefined }),
     },
@@ -209,15 +168,15 @@ test('opens on the amount; Tokens opens on its output layer', () => {
     const { text } = opened;
     assert.deepEqual(pressed(opened.html, text.measureLabel), [text.measureAmount]);
     assert.ok(opened.html.includes(text.heatmapMeta(text.amountName)));
-    assert.ok(opened.html.includes(text.last7Meta('≈ $1.00', '≈ $7.00')), 'a dollar a day');
-    assert.deepEqual(opened.asked.map(({ grain, span, split }) => [grain, span, split]), [['day', 365, 'model'], ['hour', 24, 'model']]);
+    assert.ok(opened.html.includes(text.trendMeta('≈ $1.00', '≈ $7.00')), 'a dollar a day');
+    assert.ok(opened.asked.every(({ grain, span, split }) => grain === 'day' && span === 365 && split === 'model'), 'the year has the thirty days');
 
     const { html } = page({ lang, measure: 'tokens' });
     assert.deepEqual(pressed(html, text.measureLabel), ['Tokens']);
     assert.deepEqual(pressed(html, text.layerLabel), [text.layerOutput]);
     assert.ok(html.includes(text.heatmapMeta(`${text.layerOutput} Tokens`)));
     // 10 + 20 + ... + 70 output tokens; the input layer, a hundred times that, is not in it.
-    assert.ok(html.includes(text.last7Meta('40', '280')), 'the week counts output tokens');
+    assert.ok(html.includes(text.trendMeta('40', '280')), 'the trend counts output tokens');
   }
 });
 
@@ -237,15 +196,7 @@ test('each measure reads its own number, and the four layers are never added up'
 
 // ---------------------------------------------------------------- by project
 
-// Four projects, two of them without a colour as beyond the seven, and usage without a project.
-const OWNERS = [
-  { key: 'p-ink', label: 'Ink', harness: null, color: 1, members: [] },
-  { key: 'p-elm', label: 'Elm', harness: null, color: 2, members: [] },
-  { key: 'p-gone-1234', label: null, harness: null, color: null, members: [] },
-  { key: 'p-oak', label: 'Oak', harness: null, color: null, members: [] },
-  { key: 'unassigned', label: null, harness: null, color: null, members: [] },
-];
-/** Elm was last used forty days ago; today Ink had the most messages, Oak the most output. */
+/** Elm was last used forty days ago: longer than the page counts unless told to; today Ink had the most messages, Oak the most output. */
 const OWNED = {
   ...Object.fromEntries(Array.from({ length: 41 }, (_, index) => [index, {}])),
   0: used({ 'p-elm': value(5, { requests: 4_000 }) }),
@@ -262,7 +213,7 @@ function projectsPage({ owners = OWNERS, owned = OWNED, prices = PRICES, ...opti
   const amounts = amountsOf(usage, (_, key) => prices[key], {
     unpriced: [{ key: 'codex:alpha', harness: 'codex', model: 'alpha', requests: 42 }],
   });
-  const opened = page({ ...options, byProject: { data: { usage, amounts }, error: null } });
+  const opened = page({ address: 'range=1y', ...options, byProject: { data: { usage, amounts }, error: null } });
   return { ...opened, html: opened.render('', { onProject: () => {} }) };
 }
 
@@ -289,22 +240,22 @@ test('every project with usage has its own row: the most first, usage without a 
   }
 });
 
-test('the rows follow the measure on the switch and the period on the card', () => {
+test('the rows follow the measure on the switch and the range of the page', () => {
   // When the page counts messages or output instead of dollars
   const messages = projectsPage({ measure: 'messages' });
   assert.deepEqual(projectRows(messages.html).map(([key, , figure]) => [key, figure]), [
     ['p-elm', '4,000'], ['p-ink', '900'], ['p-oak', '30'], ['p-gone-1234', '2'], ['unassigned', '700'],
   ]);
-  assert.ok(messages.html.includes(messages.text.projectsSum(messages.text.measureMessages, '5,632')));
+  assert.ok(messages.html.includes(messages.text.projectsSum(messages.text.rangeNames['1y'], messages.text.measureMessages, '5,632')));
   const tokens = projectsPage({ measure: 'tokens' });
   assert.deepEqual(projectRows(tokens.html).map(([key, , figure]) => [key, figure]), [
     ['p-oak', '3K'], ['p-ink', '20'], ['p-elm', '5'], ['p-gone-1234', '1'], ['unassigned', '9K'],
   ]);
 
-  // When the card shows thirty days, then Elm, last used forty days ago, has no row and is not in the sum
-  const month = projectsPage({ period: 'month' });
+  // When the page counts thirty days, then Elm, last used forty days ago, has no row and is not in the sum
+  const month = projectsPage({ address: '' });
   assert.deepEqual(projectRows(month.html).map(([key]) => key), ['p-ink', 'p-gone-1234', 'p-oak', 'unassigned']);
-  assert.ok(month.html.includes(month.text.projectsSum(month.text.amountName, '≈ $101,234')));
+  assert.ok(month.html.includes(month.text.projectsSum(month.text.rangeNames['30d'], month.text.amountName, '≈ $101,234')));
 });
 
 test('bars are drawn against the largest, and one without an amount has none', () => {
@@ -348,125 +299,9 @@ test('usage by project says when it did not come, and leaves the rest of the pag
 const pressedIn = (html, label) => [...html.match(new RegExp(`role="group" aria-label="${label}"[^>]*>(.*?)</div>`))?.[1]
   .matchAll(/aria-pressed="(\w+)"[^>]*>([^<]+)</g) ?? []].map(([, on, name]) => (on === 'true' ? `[${name}]` : name));
 
-/** Messages of today by host and project; a page opened on it reads what the routes give for each request. */
-const bothHosts = () => ({ [CC]: { 'p-ink': 40, 'p-elm': 2 }, codex: { 'p-ink': 300 } });
-const PRICE = { [CC]: 2, codex: 5, 'new-host': 1 };
-
-function answerOf(today, path) {
-  const url = new URL(path, 'http://os');
-  if (url.pathname === '/api/usage/imports') return { data: [], total: 0 };
-  const ask = Object.fromEntries(url.searchParams);
-  const groupOf = { model: (host) => (host === CC ? BETA : ALPHA), project: (_, project) => project, none: () => 'all' }[ask.group_by];
-  const [messages, dollars] = [{}, {}];
-  for (const [host, projects] of Object.entries(today)) {
-    if (ask.harness && ask.harness !== host) continue;
-    for (const [project, count] of Object.entries(projects)) {
-      if (ask.project_id && ask.project_id !== project) continue;
-      const key = groupOf(host, project);
-      messages[key] = (messages[key] ?? 0) + count;
-      dollars[key] = (dollars[key] ?? 0) + count * PRICE[host];
-    }
-  }
-  const step = used(Object.fromEntries(Object.entries(messages).map(([key, count]) => [key, value(count, { requests: count })])));
-  const changes = {
-    group_by: ask.group_by, groups: [...MODELS, ...OWNERS].filter(({ key }) => key in messages),
-    coverage: Object.fromEntries(Object.keys(today).map((host) => [host, {}])),
-  };
-  const usage = ask.grain === 'day' ? year([step], changes) : day({ 20: step }, changes);
-  return { data: url.pathname === '/api/usage/series' ? usage : amountsOf(usage, (_, key) => [String(dollars[key])]) };
-}
-
-/**
- * The overview page over the real query client, short of a DOM. A component left out of a render loses its state
- * and its queries, as React drops them; what a render asks for and its effects run after it, until nothing moves.
- */
-async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
-  const { QueryClient, QueryObserver, focusManager, onlineManager } = require('@tanstack/react-query');
-  const t = languages[lang];
-  const history = [new URLSearchParams(address)];
-  const [requests, tips, controls, state] = [[], [], new Map(), new Map()];
-  /** How many of the next usage reads the service fails (they are not tried again). */
-  const service = { failing: 0 };
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
-  client.mount();
-  let [html, pass, observers, asked, seen, effects] = ['', 0, [], 0, new Set(), []];
-  const { SegmentedControl } = loader({})('components/shared/SegmentedControl.tsx');
-  const load = loader({
-    react: { ...React,
-      // By what each starts as, which no two on this page share.
-      useState: (initial) => {
-        seen.add(initial);
-        return [state.has(initial) ? state.get(initial) : initial, (next) => { state.set(initial, next); }];
-      },
-      useEffect: (run) => { effects.push(run); },
-    },
-    'react/jsx-runtime': pressable(controls),
-    'react-router-dom': routerOn(history),
-    '@tanstack/react-query': {
-      useQueryClient: () => client,
-      useQuery: (options) => {
-        const place = asked++;
-        if (observers[place]) observers[place].observer.setOptions(options);
-        else observers[place] = { observer: new QueryObserver(client, options), stop: null };
-        return observers[place].observer.getOptimisticResult(client.defaultQueryOptions(options));
-      },
-    },
-    '@/i18n': { useT: () => t, useLang: () => lang },
-    '@/api/client': { ApiHttpError: class ApiHttpError extends Error {}, apiFetch: async (path) => {
-      requests.push({ pass, path });
-      if (service.failing > 0 && path.startsWith('/api/usage/series')) { service.failing -= 1; throw new Error('service down'); }
-      return answerOf(today, path);
-    } },
-    '@/api/sync': { useSyncNodes: () => ({ data: undefined }) },
-    '@/api/projects': { useProjects: () => ({ data: { data: [] } }) },
-    '@/components/shared/SegmentedControl': { SegmentedControl: (props) => {
-      controls.set(props.label, props.onChange);
-      return React.createElement(SegmentedControl, props);
-    } },
-    '@/components/ui/button': { Button: (props) => { controls.set(props['aria-label'], props.onClick); return null; } },
-    '@/components/usage-overview/ChartTip': {
-      useChartTip: () => ({ tip: null, bind: (content) => { tips.push(content); return {}; } }),
-    },
-    '@/components/usage-overview/UsageTransferControls': { UsageTransferControls: () => null },
-    '@/components/usage-overview/ImportedComputers': { ImportedComputers: () => null },
-  });
-  const { UsageOverviewPage } = load('pages/UsageOverviewPage.tsx');
-  const drop = (from) => { for (const { stop } of observers.splice(from)) stop?.(); };
-  const quiet = async () => { do await new Promise((resolve) => { setTimeout(resolve); }); while (client.isFetching() > 0); };
-  const settle = async () => {
-    await quiet();
-    for (let last = null; last !== html + history.at(-1) + requests.length;) {
-      last = html + history.at(-1) + requests.length;
-      [asked, seen, effects] = [0, new Set(), []];
-      pass += 1;
-      tips.length = 0;
-      html = renderToStaticMarkup(React.createElement(UsageOverviewPage));
-      drop(asked);
-      for (const initial of [...state.keys()]) if (!seen.has(initial)) state.delete(initial);
-      for (const each of observers) each.stop ??= each.observer.subscribe(() => {});
-      for (const run of effects) run();
-      await quiet();
-    }
-  };
-  await settle();
-  return {
-    t, text: t.usageOverview, today, history, requests, tips, service,
-    get html() { return html; },
-    async press(label, choice) { controls.get(label)(choice); await settle(); },
-    async go(change) { change(history); await settle(); },
-    async leave() { drop(0); state.clear(); await quiet(); },
-    open: settle,
-    /** The window loses and regains the focus, the machine its network. */
-    async comeBack() {
-      for (const on of [false, true]) { focusManager.setFocused(on); onlineManager.setOnline(on); }
-      await settle();
-    },
-  };
-}
-
 test('opening the page reads every part once and together; staying on it reads nothing more', async (context) => {
   context.mock.timers.enable({ apis: ['Date'] });
-  const page = await opened();
+  const page = await openUsage();
   const paths = () => page.requests.map(({ path }) => path).sort();
   // Given a page just opened: each part was asked for once, at the same moment
   const once = paths();
@@ -475,39 +310,39 @@ test('opening the page reads every part once and together; staying on it reads n
   assert.equal(new Set(page.requests.map(({ pass }) => pass)).size, 1);
 
   // When minutes pass, and the user comes back to the window, then nothing is read
-  page.today.codex['p-ink'] = 400;
+  page.service.today.codex['p-ink'] = 400;
   context.mock.timers.tick(600_000);
   await page.comeBack();
   assert.deepEqual(paths(), once);
 
   // When the page is left and opened again, even at once, then all of it is read again
-  await page.leave();
   page.requests.length = 0;
-  await page.open();
+  await page.reopen();
   assert.deepEqual(paths(), once);
-  assert.ok(page.html.includes(page.text.projectsSum(page.text.amountName, '≈ $2,084')));
+  assert.ok(page.html.includes(page.text.projectsSum(page.text.rangeNames['30d'], page.text.amountName, '≈ $2,084')));
 });
 
 test('the refresh button brings every part up to date', async () => {
-  const page = await opened();
+  const page = await openUsage({ address: 'range=24h' });
   const { text } = page;
-  const says = (sum, week) => {
-    assert.ok(figuresOf(page.html).includes(sum), 'thirty days');
-    assert.ok(page.html.includes(text.projectsSum(text.amountName, sum)), 'the projects');
-    assert.ok(page.html.includes(text.last7Meta(week, sum)), 'the week');
+  const says = (sum) => {
+    assert.ok(figuresOf(page.html).includes(sum), 'the day');
+    assert.ok(page.html.includes(text.projectsSum(text.rangeNames['24h'], text.amountName, sum)), 'the projects');
+    assert.ok(page.html.includes(text.trendSum(sum)), 'the trend');
     assert.ok(page.tips.some(({ title, rows }) => title.startsWith('12-16 02') && rows[0].value === `${sum}.00`), 'the hour');
+    assert.ok(page.tips.some(({ title, rows }) => title.startsWith(dayAt(364)) && rows[0].value === `${sum}.00`), 'the heatmap');
   };
-  says('≈ $1,584', '≈ $226');
+  says('≈ $1,584');
   const once = page.requests.map(({ path }) => path).sort();
   page.requests.length = 0;
-  page.today.codex['p-ink'] = 400;
+  page.service.today.codex['p-ink'] = 400;
   await page.press(text.refresh);
-  says('≈ $2,084', '≈ $298');
+  says('≈ $2,084');
   assert.deepEqual(page.requests.map(({ path }) => path).sort(), once, 'the imported computers too');
 });
 
 test('a refresh by hand says when it read, and says so when it could not', async () => {
-  const page = await opened();
+  const page = await openUsage();
   const { text } = page;
   const told = (html) => html.match(/<span role="(status|alert)"[^>]*>([^<]*)<\/span>/)?.slice(1);
   assert.equal(told(page.html), undefined, 'nothing is told before a refresh');
@@ -518,69 +353,52 @@ test('a refresh by hand says when it read, and says so when it could not', async
   page.service.failing = 1;
   await page.press(text.refresh);
   assert.deepEqual(told(page.html), ['alert', text.refreshFailed]);
-  await page.leave();
 });
 
 test('the provider switch counts one host alone in every part of the page', async () => {
   for (const lang of ['zh', 'en']) {
     // Given a page opened on everything
-    const page = await opened({ lang });
+    const page = await openUsage({ lang, address: 'range=24h' });
     const { text } = page;
     assert.deepEqual(pressedIn(page.html, text.providerLabel), [`[${text.allProviders}]`, 'Claude', 'Codex']);
     assert.deepEqual(projectRows(page.html).map(([key, , figure]) => [key, figure]), [['p-ink', '≈ $1,580'], ['p-elm', '≈ $4.00']]);
-    await page.press(text.measureLabel, 'messages');
+    await page.press(text.measureLabel, text.measureMessages);
 
     // When it is on Claude, or on Codex
     for (const [harness, name, other, sum, rows] of [
       [CC, 'Claude', 'alpha', '42', [['p-ink', '40'], ['p-elm', '2']]], ['codex', 'Codex', 'beta', '300', [['p-ink', '300']]],
     ]) {
       page.requests.length = 0;
-      await page.press(text.providerLabel, harness);
-      // Then each request is for that host, and the tiles, the projects, the week and the table hold its numbers alone
+      await page.press(text.providerLabel, name);
+      // Then each request is for that host, and the tiles, the projects, the trend and the table hold its numbers alone
       assert.ok(page.requests.length === 6 && page.requests.every(({ path }) => path.includes(`harness=${harness}`)));
       assert.deepEqual(pressedIn(page.html, text.providerLabel), [text.allProviders, 'Claude', 'Codex'].map((each) => (each === name ? `[${each}]` : each)));
-      assert.ok(figuresOf(page.html).includes(sum), `${name}: thirty days`);
+      assert.ok(figuresOf(page.html).includes(sum), `${name}: the day`);
       assert.deepEqual(projectRows(page.html).map(([key, , figure]) => [key, figure]), rows);
-      assert.ok(page.html.includes(text.last7Meta(String(Math.round(sum / 7)), sum)));
+      assert.ok(page.html.includes(text.trendSum(sum)));
       assert.ok(!prose(page.html).includes(other), `${name}: nothing of the other host in the legend or the table`);
       const ofToday = page.tips.filter(({ title }) => title.startsWith(dayAt(364)) || title.startsWith('12-16 02'));
-      assert.ok(ofToday.length >= 2 && ofToday.every(({ rows: [first] }) => first.value === sum));
+      assert.ok(ofToday.length >= 2 && ofToday.every(({ rows }) => rows.some(({ value: shown }) => shown === sum)));
     }
   }
 });
 
 test('the provider goes into the address without a step of history, and narrows along with a project', async () => {
-  const page = await opened({ address: 'project=p-ink&keep=1' });
+  const page = await openUsage({ address: 'project=p-ink&keep=1' });
   const address = () => [page.history.length, page.history[0].toString()];
   page.requests.length = 0;
-  await page.press(page.text.providerLabel, CC);
+  await page.press(page.text.providerLabel, 'Claude');
   assert.deepEqual(address(), [1, `project=p-ink&keep=1&harness=${CC}`]);
-  assert.ok(page.requests.length === 4 && page.requests.every(({ path }) => path.includes(`project_id=p-ink&harness=${CC}`)));
-  await page.press(page.text.providerLabel, '');
+  assert.ok(page.requests.length === 2 && page.requests.every(({ path }) => path.includes(`project_id=p-ink&harness=${CC}`)));
+  await page.press(page.text.providerLabel, page.text.allProviders);
   assert.deepEqual(address(), [1, 'project=p-ink&keep=1']);
 });
 
-test('the period of the projects stays through other providers and projects', async () => {
-  const page = await opened();
-  const { text } = page;
-  const period = () => pressedIn(page.html, text.periodLabel);
-  const month = [`[${text.periodMonth}]`, text.periodYear];
-  assert.deepEqual(period(), [text.periodMonth, `[${text.periodYear}]`]);
-  await page.press(text.periodLabel, 'month');
-  assert.deepEqual(period(), month);
-  await page.press(text.providerLabel, CC);
-  assert.deepEqual(period(), month, 'another provider');
-  await page.go((history) => history.push(new URLSearchParams('project=p-ink')));
-  assert.ok(!page.html.includes(text.periodLabel));
-  await page.go((history) => history.pop());
-  assert.deepEqual(period(), month, 'Back from a project');
-});
-
 test('a single host on record leaves nothing to switch; the choice stays offered where it finds nothing', async () => {
-  const single = await opened({ today: { codex: { 'p-ink': 3 } } });
+  const single = await openUsage({ today: { codex: { 'p-ink': 3 } } });
   assert.ok(!single.html.includes(single.text.providerLabel));
   // A host with no name of its own here still gets its place, and one without usage in this project stays chosen.
-  const page = await opened({ today: { ...bothHosts(), 'new-host': {} }, address: 'harness=codex&project=p-elm' });
+  const page = await openUsage({ today: { [CC]: { 'p-ink': 40, 'p-elm': 2 }, codex: { 'p-ink': 300 }, 'new-host': {} }, address: 'harness=codex&project=p-elm' });
   assert.deepEqual(pressedIn(page.html, page.text.providerLabel), [page.text.allProviders, 'Claude', '[Codex]', 'new-host']);
 
   // Nor does it go while the hosts are unknown, or where the rest of the page did not come.
@@ -599,9 +417,9 @@ function pageOn(options) {
 test('a provider whose usage is gone gives way to all of them', async () => {
   // Given Codex chosen, and its usage only from an imported computer
   for (const [left, switches] of [[{ [CC]: { 'p-ink': 40 } }, false], [{ [CC]: { 'p-ink': 40 }, 'new-host': { 'p-elm': 2 } }, true]]) {
-    const page = await opened({ address: 'keep=1&harness=codex', today: { ...left, codex: { 'p-ink': 300 } } });
-    const { text, today } = page;
-    await page.press(text.measureLabel, 'messages');
+    const page = await openUsage({ address: 'keep=1&harness=codex', today: { ...left, codex: { 'p-ink': 300 } } });
+    const { text, service: { today } } = page;
+    await page.press(text.measureLabel, text.measureMessages);
     assert.ok(figuresOf(page.html).includes('300'));
 
     // When that computer is removed, which reads everything again
@@ -621,7 +439,7 @@ test('a provider whose usage is gone gives way to all of them', async () => {
 const prose = (html) => html.replace(/<[^>]+>/g, ' ');
 const column = (html, date) => html.match(new RegExp(`<g data-step="${date}"[^>]*>.*?</g>`))[0];
 
-test('a day is the exact sum of its amounts, the same in the heatmap, the week and the table', () => {
+test('a day is the exact sum of its amounts, the same in the heatmap, the trend and the table', () => {
   // Added up as floats these three round to $7,596.30.
   const usd = { [ALPHA]: '0.040000000000', [BETA]: '0.030000000000', 'codex:gamma': '7596.235000000000' };
   const today = used({ [ALPHA]: value(1), [BETA]: value(1), 'codex:gamma': value(1) });
@@ -634,7 +452,7 @@ test('a day is the exact sum of its amounts, the same in the heatmap, the week a
     ], 'the day in the heatmap and its column');
     assert.deepEqual(ofToday[1].rows.slice(1).map(({ label, value: shown }) => [label, shown]),
       [['gamma', '≈ $7,596.24'], ['beta', '≈ $0.03'], ['alpha', '≈ $0.04']]);
-    assert.ok(html.includes(text.last7Meta('≈ $1,085', '≈ $7,596')));
+    assert.ok(html.includes(text.trendMeta('≈ $7,596', '≈ $7,596')));
     assert.match(html, /data-ui="TableCell"[^>]*>\$7,596\.24</, 'a table gives the figure alone');
     assert.match(html, />\$8,000<\/text>/, 'and so does an axis');
   }
@@ -651,9 +469,9 @@ test('requests without an amount are left out, which a tip says in one sentence'
       ['≈ $5.00', [text.leftOut('4')]], ['≈ $5.00', [text.leftOut('4'), text.stepSoFar]],
     ]);
     assert.deepEqual(today[1].rows.slice(1).map(({ label, value: shown }) => [label, shown]), [['beta', '—'], ['alpha', '≈ $5.00']]);
-    assert.ok(html.includes(text.last7Meta('≈ $1.43', '≈ $10')));
+    assert.ok(html.includes(text.trendMeta('≈ $5.00', '≈ $10')));
     // Said where a number is pointed at and nowhere else: the tip of the thirty days is in the markup, the table has none.
-    assert.equal(html.split(text.leftOut('4')).length - 1, 1);
+    assert.equal(prose(html).split(text.leftOut('4')).length - 1, 1);
     assert.match(html, new RegExp(`data-ui="TableCell"[^>]*>${text.stepSoFar}<`), 'the table still says that today is not over');
   }
 });
@@ -663,7 +481,8 @@ test('a day whose usage has no amount shows a dash, and neither $0 nor a lack of
   const { html, tips, text } = page({ yearly: year(week), costs: (_, key) => (key === BETA ? [null] : ['5.000000000000']) });
   const alone = tips.filter(({ title }) => title.startsWith(dayAt(363)));
   assert.deepEqual(alone.map(({ rows, notes }) => [rows.map((row) => row.value), notes]), [
-    [['—'], [text.leftOut('3')]], [['—'], [text.leftOut('3')]],
+    // On the heatmap what it was made of is there still: three messages, one output token.
+    [['—', '3', '1'], [text.leftOut('3')]], [['—'], [text.leftOut('3')]],
   ]);
   assert.equal(attribute(cell(html, dayAt(363)), 'data-shade'), '0');
   assert.match(html, /data-ui="TableCell"[^>]*>—</);
@@ -671,12 +490,11 @@ test('a day whose usage has no amount shows a dash, and neither $0 nor a lack of
 
 test('usage without any amount yet points to the other measures instead of drawing nothing', () => {
   for (const lang of ['zh', 'en']) {
-    const all = { lang, yearly: year([used({ [BETA]: value(1) })]), hourly: day({ 20: used({ [BETA]: value(1) }) }),
-      costs: () => [null] };
+    const all = { lang, yearly: year([used({ [BETA]: value(1) })]), costs: () => [null] };
     const { html, text } = page(all);
-    assert.equal(prose(html).split(text.noAmounts).length - 1, 2, 'in place of both column charts');
+    assert.equal(prose(html).split(text.noAmounts).length - 1, 1, 'in place of the trend');
     assert.ok(prose(html).includes(text.noAmountsHint));
-    assert.ok(html.includes(text.last7Meta('—', '—')));
+    assert.equal(figuresOf(html)[0], '—');
     assert.doesNotMatch(prose(html), /\$\d/);
     const tokens = page({ ...all, measure: 'tokens' });
     assert.ok(!prose(tokens.html).includes(text.noAmounts) && tokens.html.includes('<g data-step'));
@@ -684,28 +502,25 @@ test('usage without any amount yet points to the other measures instead of drawi
 });
 
 test('days without usage cost nothing, which is not the same as no amount', () => {
-  const { html, tips, text } = page({ yearly: year([used({ [ALPHA]: value(1) }), ...Array.from({ length: 7 }, () => ({}))]) });
-  assert.ok(html.includes(text.last7Meta('$0', '$0')));
+  const { html, tips, text } = page({ address: 'range=7d', yearly: year([used({ [ALPHA]: value(1) }), ...Array.from({ length: 7 }, () => ({}))]) });
+  assert.equal(figuresOf(html)[0], '$0');
   assert.equal(attribute(cell(html, dayAt(364)), 'data-shade'), '0');
-  assert.deepEqual(tips.find(({ title }) => title === dayAt(364)), { title: dayAt(364), rows: [], notes: [text.stepNothing] });
+  assert.deepEqual(tips.find(({ title }) => title.startsWith(dayAt(364))), { title: `${dayAt(364)} 周三`, rows: [], notes: [text.stepNothing] });
 });
 
 test('usage nobody metered is no zero, in any measure, and the day is not said to be without use', () => {
   for (const lang of ['zh', 'en']) {
     for (const measure of ['amount', 'tokens', 'messages']) {
-      const zero = { amount: '$0', tokens: '0', messages: '0' }[measure];
       for (const project of ['unmetered', 'silent']) {
-        const { html, text } = page({ lang, measure, recorded: RECORDED[project] });
+        const { html, text } = page({ lang, measure, address: 'range=24h', recorded: RECORDED[project] });
         const said = `${lang} ${measure} ${project}`;
-        assert.deepEqual(figuresOf(html).slice(0, 3), ['—', '—', '—'], `${said}: amount, messages and output of thirty days`);
-        assert.ok(html.includes(text.last7Meta('—', '—')), said);
-        assert.ok(prose(html).includes(text.unmeteredDay) && !prose(html).includes(text.emptyDay), said);
-        assert.ok(prose(html).includes(text.unmeteredDayHint('11-06 09:00')), said);
+        assert.deepEqual(figuresOf(html).slice(0, 3), ['—', '—', '—'], `${said}: amount, messages and output`);
+        assert.ok(prose(html).includes(text.unmeteredRange) && !prose(html).includes(text.emptyRange), said);
+        assert.ok(prose(html).includes(text.unmeteredHint) && prose(html).includes(text.lastUsed('11-06 09:00')), said);
       }
-      const { html, text } = page({ lang, measure, recorded: RECORDED.idle });
+      const { html, text } = page({ lang, measure, address: 'range=24h', recorded: RECORDED.idle });
       assert.deepEqual(figuresOf(html).slice(0, 3), ['$0', '0', '0']);
-      assert.ok(html.includes(text.last7Meta(zero, zero)));
-      assert.ok(prose(html).includes(text.emptyDay) && !prose(html).includes(text.unmeteredDay));
+      assert.ok(prose(html).includes(text.emptyRange) && !prose(html).includes(text.unmeteredRange));
     }
   }
 });
@@ -726,7 +541,7 @@ test('a group pressed in the legend has its own amount and its own gap', () => {
   const { YearCard } = load('components/usage-overview/YearCard.tsx');
   const measure = amountMeasure(t, [amountsOf(yearly, (_, key) => (key === BETA ? ['2.500000000000', 1] : ['5.000000000000', 2]))]);
   tips.length = 0;
-  renderToStaticMarkup(React.createElement(YearCard, { series: yearly, measure, only: shownGroups(yearly, t)[1] }));
+  renderToStaticMarkup(React.createElement(YearCard, { series: yearly, measure, amounts: measure, only: shownGroups(yearly, t)[1] }));
   const { rows, notes } = tips.at(-1);
   assert.equal(rows[0].value, '≈ $2.50');
   assert.deepEqual(notes, [t.usageOverview.leftOut('1')]);
@@ -769,17 +584,21 @@ test('a day without usage is an empty cell that says so, whatever the reason the
       {},
       used(alpha),
     ]) });
-    const says = (date) => tips.find(({ title }) => title === date);
+    const says = (date) => tips.find(({ title }) => title.startsWith(date));
     const [empty, ...others] = [360, 361, 363].map((index) => attribute(cell(html, dayAt(index)), 'style'));
     assert.ok(others.every((look) => look === empty));
     for (const index of [360, 361, 363]) {
-      assert.deepEqual(says(dayAt(index)), { title: dayAt(index), rows: [], notes: [text.stepNothing] });
+      assert.deepEqual([says(dayAt(index)).rows, says(dayAt(index)).notes], [[], [text.stepNothing]]);
     }
     // A day with usage has its shade and its numbers, however complete they are.
     const [partly, wholly] = [362, 364].map((index) => attribute(cell(html, dayAt(index)), 'style'));
     assert.ok(partly === wholly && partly !== empty);
-    assert.deepEqual([says(dayAt(362)).rows[0].value, says(dayAt(362)).notes], ['10', []]);
-    assert.equal(says(dayAt(364)).rows.length, 4);
+    assert.deepEqual(says(dayAt(362)).notes, []);
+    // What it cost and its messages, and of the page's own measure every layer.
+    assert.deepEqual(says(dayAt(364)).rows.map(({ label, value: shown }) => [label, shown]), [
+      [text.amountName, '≈ $1.00'], [text.measureMessages, '3'],
+      [text.layerOutput, '10'], [text.layerInput, '1K'], [text.layerCacheWrite, '0'], [text.layerCacheRead, '10K'],
+    ]);
   }
 });
 
@@ -802,7 +621,7 @@ test('three empty states say three things', () => {
     const empty = { lang, yearly: year([], none), hourly: day({}, none) };
     const fresh = page(empty);
     const { text } = fresh;
-    assert.equal(fresh.html.split(text.emptyFresh).length - 1, 2, 'in place of both column charts');
+    assert.equal(fresh.html.split(text.emptyFresh).length - 1, 1, 'in place of the trend');
     assert.ok(fresh.html.includes(text.emptyFreshHint));
     assert.equal(fresh.html.split('>—<').length - 1, 5, 'no number is made up');
     assert.ok(cellsOf(fresh.html).every((tag) => attribute(tag, 'data-shade') === '0'));
@@ -813,9 +632,9 @@ test('three empty states say three things', () => {
     const provider = page({ ...empty, address: 'harness=codex' }).html;
     assert.ok(says(provider, text.emptyScope) && !says(provider, text.emptyFresh));
 
-    const quiet = page({ lang, hourly: day() });
-    assert.ok(says(quiet.html, text.emptyDay) && says(quiet.html, text.emptyDayHint('12-15 21:45')));
-    assert.ok(!says(quiet.html, text.emptyFresh) && quiet.html.includes(text.last7Meta('≈ $1.00', '≈ $7.00')));
+    const quiet = page({ lang, address: 'range=24h', hourly: day() });
+    assert.ok(says(quiet.html, text.emptyRange) && says(quiet.html, text.lastUsed('12-15 21:45')));
+    assert.ok(!says(quiet.html, text.emptyFresh));
   }
 });
 
@@ -830,13 +649,13 @@ test('no state of the page marks a number as a bound or tells where this data ca
     { error: new Error('boom') }, { yearly: () => undefined }, ...Object.values(RECORDED).map((recorded) => ({ recorded })),
   ];
   for (const lang of ['zh', 'en']) for (const measure of ['amount', 'tokens', 'messages']) for (const state of states) {
-    for (const { html, tips } of [page({ lang, measure, ...state }), projectsPage({ lang, measure, ...state })]) {
+    for (const { html, tips } of [page({ lang, measure, ...state }), page({ lang, measure, address: 'range=24h', ...state }), projectsPage({ lang, measure, ...state })]) {
       const said = (html + JSON.stringify(tips)).replaceAll('&lt;', '<').replaceAll('&gt;', '>');
       assert.doesNotMatch(said, /[≥△]|>=/);
       assert.doesNotMatch(said, /list-[12]|openai-|UTC[-+]|aiteam usage/);
       // Wherever an amount is read on its own it is an estimate; a table and an axis give the figure alone.
       const read = said.replace(/data-ui="TableCell"[^>]*>[^<]*(?=<)|<text.*?<\/text>/gs, '');
-      for (const [figure] of read.matchAll(/(?:≈ |< )?\$[\d.,]+/g)) assert.match(figure, /^≈ |^< \$0\.01$|^\$0$/);
+      for (const [figure] of read.matchAll(/(?:≈ |< )?\$[\d.,]*\d/g)) assert.match(figure, /^≈ |^< \$0\.01$|^\$0$/);
     }
   }
 });
@@ -881,15 +700,15 @@ test('a pressed legend entry narrows the heatmap and fades the other bars', () =
   const measure = tokensMeasure(t, 'output_tokens');
   tips.length = 0;
   const { YearCard } = load('components/usage-overview/YearCard.tsx');
-  const map = renderToStaticMarkup(React.createElement(YearCard, { series: yearly, measure, only: beta }));
+  const map = renderToStaticMarkup(React.createElement(YearCard, { series: yearly, measure, amounts: measure, only: beta }));
   assert.equal(attribute(cell(map, dayAt(363)), 'data-shade'), '0');
   assert.notEqual(attribute(cell(map, dayAt(364)), 'data-shade'), '0');
   assert.ok(map.includes(t.usageOverview.onlyGroup('beta')));
-  assert.deepEqual(tips.at(-2), { title: `${dayAt(363)} · beta`, rows: [], notes: [t.usageOverview.stepNothing] });
+  assert.deepEqual(tips.at(-2), { title: `${dayAt(363)} 周二 · beta`, rows: [], notes: [t.usageOverview.stepNothing] });
   assert.equal(tips.at(-1).rows[0].value, '500');
 
-  const { stepColumn } = load('components/usage-overview/seriesView.ts');
-  const drawn = stepColumn(yearly.buckets[364], groups, measure, { label: '', title: '', only: beta.key, soFar: true, t });
+  const { stepsColumn } = load('components/usage-overview/seriesView.ts');
+  const drawn = stepsColumn(yearly.buckets.slice(-1), groups, measure, { label: '', title: '', only: beta.key, soFar: true, t });
   assert.deepEqual(drawn.parts.map(({ key, faded }) => [key, faded]), [['codex:alpha', true], [beta.key, false]]);
   assert.deepEqual(drawn.tip.notes, [t.usageOverview.stepSoFar]);
 });
@@ -936,30 +755,20 @@ test('a streak survives a morning without use', () => {
   assert.deepEqual(streaks([]), { current: 0, longest: 0 });
 });
 
-test('a request names its scope, and only its own scope stands in while it runs', async () => {
-  const queries = [];
+test('a request names its steps and its scope, and brings the amounts along', async () => {
   const urls = [];
-  const { useUsageSeries } = loader({
-    '@tanstack/react-query': { useQuery: (options) => { queries.push(options); return options; } },
+  const { useUsageSeries, YEAR_BY_DAY } = loader({
+    '@tanstack/react-query': { useQuery: (options) => options },
     '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: url.split('?')[0] }; } },
   })('api/usageSeries.ts');
-  const whole = useUsageSeries('day', 365, 'model', { project: '', harness: '' });
-  const before = useUsageSeries('hour', 24, 'project', { project: 'p 1', harness: 'codex' });
+  const whole = useUsageSeries(YEAR_BY_DAY, 'model', { project: '', harness: '' });
   // The usage and its amounts are one answer, so a new split never shows one without the other.
   assert.deepEqual(await whole.queryFn(), { usage: '/api/usage/series', amounts: '/api/pricing/usage-series' });
-  await before.queryFn();
-  assert.deepEqual(urls, [
-    '/api/usage/series?grain=day&span=365&group_by=model&project_id=',
-    '/api/pricing/usage-series?grain=day&span=365&group_by=model&project_id=',
-    '/api/usage/series?grain=hour&span=24&group_by=project&project_id=p+1&harness=codex',
-    '/api/pricing/usage-series?grain=hour&span=24&group_by=project&project_id=p+1&harness=codex',
-  ]);
-  const resplit = useUsageSeries('day', 365, 'project', { project: '', harness: '' });
-  assert.equal(resplit.placeholderData('earlier', { queryKey: whole.queryKey }), 'earlier');
-  const codex = useUsageSeries('day', 365, 'model', { project: '', harness: 'codex' });
-  assert.equal(codex.placeholderData('earlier', { queryKey: whole.queryKey }), undefined, "one host's is not everyone's");
-  assert.equal(before.placeholderData('earlier', { queryKey: whole.queryKey }), undefined);
-  assert.equal(whole.placeholderData(undefined, undefined), undefined);
+  const day = { first: '2026-12-01', last: '2026-12-01' };
+  await useUsageSeries({ grain: 'hour', span: day }, 'project', { project: 'p 1', harness: 'codex' }).queryFn();
+  assert.deepEqual(urls, ['/api/usage/series', '/api/pricing/usage-series'].map((path) => (
+    `${path}?grain=day&span=365&project_id=&group_by=model`)).concat(['/api/usage/series', '/api/pricing/usage-series'].map((path) => (
+    `${path}?grain=hour&first_day=2026-12-01&last_day=2026-12-01&project_id=p+1&harness=codex&group_by=project`))));
 });
 
 test('the navigation has one entry for usage over time, and the address of the page it replaced leads there', () => {
@@ -974,12 +783,12 @@ test('the navigation has one entry for usage over time, and the address of the p
 
 test('a request for every group apart says so, and is not the folded one', async () => {
   const urls = [];
-  const { useUsageSeries } = loader({
+  const { useUsageSeries, YEAR_BY_DAY } = loader({
     '@tanstack/react-query': { useQuery: (options) => options },
     '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: null }; } },
   })('api/usageSeries.ts');
-  const folded = useUsageSeries('day', 365, 'project', { project: '', harness: '' });
-  const apart = useUsageSeries('day', 365, 'project', { project: '', harness: '' }, { fold: false });
+  const folded = useUsageSeries(YEAR_BY_DAY, 'project', { project: '', harness: '' });
+  const apart = useUsageSeries(YEAR_BY_DAY, 'project', { project: '', harness: '' }, { fold: false });
   await apart.queryFn();
   assert.deepEqual(urls.map((url) => new URL(url, 'http://os').searchParams.get('fold')), ['false', 'false']);
   assert.notDeepEqual(apart.queryKey, folded.queryKey);
@@ -1256,13 +1065,13 @@ test('on an edge, every view keeps the way to the center; a usage view still off
 
 test('a usage view reads every machine and every imported computer: no request names an origin', async () => {
   const urls = [];
-  const { useUsageSeries } = loader({
+  const { DAY_BY_HOUR, useUsageSeries, YEAR_BY_DAY } = loader({
     '@tanstack/react-query': { useQuery: (options) => options },
     '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: null }; } },
   })('api/usageSeries.ts');
   for (const scope of [{ project: '', harness: '' }, { project: 'p-ink', harness: 'codex' }]) {
-    await useUsageSeries('day', 365, 'model', scope).queryFn();
-    await useUsageSeries('hour', 24, 'project', scope).queryFn();
+    await useUsageSeries(YEAR_BY_DAY, 'model', scope).queryFn();
+    await useUsageSeries(DAY_BY_HOUR, 'project', scope).queryFn();
   }
   assert.equal(urls.length, 8);
   assert.ok(urls.every((url) => !new URL(url, 'http://os').searchParams.has('origin')), urls.join('\n'));

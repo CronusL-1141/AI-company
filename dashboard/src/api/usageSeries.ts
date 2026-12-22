@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import { readAmounts } from './pricingUsageSeries';
+import type { DayRange } from '@/lib/usageRange';
 import type { APIResponse } from '@/types';
 
 // Usage over time: GET /api/usage/series (aiteam.types.UsageSeries), the fields the page
@@ -51,8 +52,20 @@ export interface UsageSeries {
   buckets: SeriesStep[];
   /** Every host with usage on record, whatever the project or host asked for. */
   coverage: Record<string, unknown>;
+  /** The day of the first record there is, whatever was asked for. */
+  recorded_from: string | null;
   last_used_at: string | null;
 }
+
+/** Which steps: the last so many up to now, or every one of some days. */
+export interface SeriesSteps {
+  grain: 'day' | 'hour';
+  span: number | DayRange;
+}
+
+/** The days of the last year, today the last of them. */
+export const YEAR_BY_DAY: SeriesSteps = { grain: 'day', span: 365 };
+export const DAY_BY_HOUR: SeriesSteps = { grain: 'hour', span: 24 };
 
 /** The groups without a palette place, and the project filter for usage without a project. */
 export const OTHER_GROUP = 'other';
@@ -72,33 +85,50 @@ const SERIES_KEY = ['usage', 'series'];
 /** Every series the page has read, for a refresh. */
 export const seriesQueries = { queryKey: SERIES_KEY };
 
-/** Read anew whenever a page opens and on its refresh button. Staying there, or coming back to the window or online, reads nothing. */
-export const readOnOpen = { refetchOnMount: 'always', refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+/**
+ * Read anew whenever a page opens and on its refresh button. Staying there reads nothing, however long:
+ * not on coming back to the window or online, nor on going back to something already read.
+ */
+export const readOnOpen = {
+  staleTime: Infinity, refetchOnMount: 'always', refetchOnWindowFocus: false, refetchOnReconnect: false,
+} as const;
+
+/** The steps and the scope as both routes take them. */
+function stepsQuery({ grain, span }: SeriesSteps, { project, harness }: SeriesScope): string {
+  const query = new URLSearchParams({ grain });
+  if (typeof span === 'number') {
+    query.set('span', String(span));
+  } else {
+    query.set('first_day', span.first);
+    query.set('last_day', span.last);
+  }
+  query.set('project_id', project);
+  if (harness) query.set('harness', harness);
+  return query.toString();
+}
 
 /**
  * Usage over time, with what it costs: read together, so that the two always have the same steps and
  * groups. Unless `fold` is off, the groups without a colour are one (`other`), without a number each.
  */
 export function useUsageSeries(
-  grain: 'day' | 'hour', span: number, split: SeriesSplit, scope: SeriesScope,
+  steps: SeriesSteps, split: SeriesSplit, scope: SeriesScope,
   { fold = true, enabled = true }: { fold?: boolean; enabled?: boolean } = {},
 ) {
+  const asked = stepsQuery(steps, scope);
   return useQuery({
     ...readOnOpen,
     enabled,
-    queryKey: [...SERIES_KEY, scope.project, scope.harness, grain, span, split, fold],
+    queryKey: [...SERIES_KEY, asked, split, fold],
     queryFn: async () => {
-      const query = new URLSearchParams({ grain, span: String(span), group_by: split, project_id: scope.project });
-      if (scope.harness) query.set('harness', scope.harness);
+      const query = new URLSearchParams(asked);
+      query.set('group_by', split);
       if (!fold) query.set('fold', 'false');
       const [usage, amounts] = await Promise.all([
         apiFetch<APIResponse<UsageSeries>>(`/api/usage/series?${query}`), readAmounts(query),
       ]);
       return { usage: usage.data, amounts };
     },
-    // Another split of the same usage replaces the charts in place; another scope's never stand in.
-    placeholderData: (previous, query) => (
-      query?.queryKey[2] === scope.project && query.queryKey[3] === scope.harness ? previous : undefined),
   });
 }
 

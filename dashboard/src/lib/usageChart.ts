@@ -54,6 +54,18 @@ export function calendarLayout(days: string[]): { places: CalendarPlace[]; month
   return { places, months };
 }
 
+/**
+ * The day at a point of such a calendar, given in columns and rows from its corner: the one that
+ * stands there (`on`), or the nearest one where none does.
+ */
+export function calendarDayAt(places: CalendarPlace[], point: CalendarPlace): { index: number; on: boolean } {
+  const within = (wanted: number, most: number) => Math.max(0, Math.min(Math.floor(wanted), most));
+  const last = places.length - 1;
+  const column = within(point.column, places[last].column);
+  const index = within(column * 7 + within(point.row, 6) - places[0].row, last);
+  return { index, on: places[index].column === Math.floor(point.column) && places[index].row === Math.floor(point.row) };
+}
+
 /** A rectangle in the window, as `getBoundingClientRect` gives it. */
 export interface Box {
   left: number;

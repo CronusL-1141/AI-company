@@ -4,7 +4,7 @@ import { useChartTip, type TipContent } from './ChartTip';
 
 export interface ChartColumn {
   key: string;
-  /** Under the column; empty where the axis skips one. */
+  /** Under the column, where there is room for it. */
   label: string;
   /** From the bottom up; `text` is the amount in full, for the table. */
   parts: { key: string; color: string; amount: number; text: string; faded: boolean }[];
@@ -20,6 +20,9 @@ const LEFT = 52;
 const RIGHT = 4;
 const PLOT = HEIGHT - TOP - BOTTOM;
 const GAP = 2;
+/** What a character of a label takes, and the room between two labels. */
+const LETTER = 6.4;
+const LABEL_GAP = 10;
 
 /** Columns stacked from zero on one axis. Drawn at the size it is shown, so text keeps its size on any screen. */
 export function StackedColumns({ columns, format, label }: {
@@ -42,7 +45,10 @@ export function StackedColumns({ columns, format, label }: {
   const height = (amount: number) => (amount / axis[axis.length - 1]) * PLOT;
   const floor = TOP + PLOT;
   const band = (width - LEFT - RIGHT) / columns.length;
-  const bar = Math.min(24, band * 0.62);
+  const bar = Math.min(40, band * 0.62);
+  // Labels stand at even distances, as many as there is room for, the last one within the drawing.
+  const labelWidth = Math.max(...columns.map((column) => column.label.length)) * LETTER;
+  const labelEvery = Math.ceil((labelWidth + LABEL_GAP) / band);
 
   return (
     <div ref={box}>
@@ -61,8 +67,10 @@ export function StackedColumns({ columns, format, label }: {
             <g key={column.key} data-step={column.key} {...bind(column.tip)}>
               <rect x={LEFT + band * index} y={TOP} width={band} height={PLOT} fill="transparent" />
               <Stack column={column} x={x} width={bar} floor={floor} height={height} />
-              <text x={x + bar / 2} y={HEIGHT - 6} textAnchor="middle"
-                className="fill-muted-foreground text-[10.5px] tabular-nums">{column.label}</text>
+              {index % labelEvery === 0 && (
+                <text x={Math.min(x + bar / 2, width - labelWidth / 2)} y={HEIGHT - 6} textAnchor="middle"
+                  className="fill-muted-foreground text-[10.5px] tabular-nums">{column.label}</text>
+              )}
             </g>
           );
         })}
