@@ -284,7 +284,7 @@ What AI Team OS costs: a local install (Python 3.11 or later, SQLite), a local A
 
 ## Architecture
 
-At a glance: **127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **47** machine-checked invariants.
+At a glance: **127** MCP tools · **291** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **47** machine-checked invariants.
 
 ```text
 Claude Code native agents -> CC MCP / hook adapter    \
@@ -1012,7 +1012,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (289 routes)
+│   ├── api/           - FastAPI REST endpoints (291 routes)
 │   ├── mcp/
 │   │   ├── server.py  - MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

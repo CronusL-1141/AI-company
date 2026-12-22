@@ -7,32 +7,41 @@ without one are the difference. Nothing is priced here.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.local_steps import StepAxis
 from aiteam.storage.models import PricingCatalogPeriodModel, PricingUsageBucketModel, UsageTimeBucketModel
 from aiteam.storage.pricing_usage_buckets import SAME_CELL
-from aiteam.storage.usage_series import GROUP_COLUMNS, PROJECT, in_scope, step_key
+from aiteam.storage.usage_series import GROUP_COLUMNS, PROJECT, in_scope, read_rows, step_key
 from aiteam.types import UsageScope, UsageSeriesGrouping
 
 _Usage, _Cost, _Period = UsageTimeBucketModel, PricingUsageBucketModel, PricingCatalogPeriodModel
 
 
 class StepAmount(NamedTuple):
-    """One model's amount within one group and step of one host; ``amount_pico_usd`` is null without any."""
+    """What a host's model came to on one machine, in one step and one group of each grouping.
+
+    ``sums`` are the amount in 10^-12 dollars (null without any), then the requests with one,
+    without one and priced at an assumed tier. ``settled_from`` is the first quarter hour with
+    a priced request.
+    """
 
     step: int
     harness: str
-    group: str | None
+    groups: tuple[str | None, ...]
     model: str
-    amount_pico_usd: int | None
-    priced: int
-    unpriced: int
-    assumed_tier: int
+    origin: str
+    sums: tuple[int | None, ...]
+    settled_from: int | None
+
+    @property
+    def unpriced(self) -> int:
+        return self.sums[2]
 
 
 class CatalogInUse(NamedTuple):
@@ -41,44 +50,32 @@ class CatalogInUse(NamedTuple):
 
 
 async def step_amounts(
-    session: AsyncSession, axis: StepAxis, grouping: UsageSeriesGrouping, scope: UsageScope,
+    session: AsyncSession, axis: StepAxis, groupings: Sequence[UsageSeriesGrouping], scope: UsageScope,
 ) -> list[StepAmount]:
-    """What each step of the axis costs, by host, group and model."""
-    key = (step_key(axis, _Usage.bucket_epoch), _Usage.harness, GROUP_COLUMNS[grouping], _Usage.model)
+    """What each step of the axis costs, by host, the groups of all ``groupings``, model and machine."""
+    groups = [GROUP_COLUMNS[grouping] for grouping in groupings]
+    key = (step_key(axis, _Usage.bucket_epoch), _Usage.harness, *groups, _Usage.model, _Usage.origin_node)
     priced = func.coalesce(_Cost.priced_requests, 0)
-    rows = await session.execute(
-        select(
+    rows = await read_rows(
+        session, select(
             *key, func.sum(_Cost.amount_pico_usd), func.sum(priced),
             # The recorder prices a response a moment before it counts it: never less than none.
             func.sum(func.max(_Usage.requests - priced, 0)),
             func.sum(func.coalesce(_Cost.assumed_tier_requests, 0)),
+            func.min(case((priced > 0, _Usage.bucket_epoch))),
         ).select_from(_Usage).outerjoin(_Cost, SAME_CELL)
         .where(_Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
                in_scope(scope, PROJECT, _Usage.origin_node, _Usage.harness))
         .group_by(*key)
     )
-    return [StepAmount(*row) for row in rows]
+    end = 2 + len(groups)
+    return [StepAmount(row[0], row[1], row[2:end], row[end], row[end + 1], row[end + 2:-1], row[-1]) for row in rows]
 
 
 async def hosts_with_amounts(session: AsyncSession) -> set[str]:
     """The hosts any of whose usage, whenever and wherever, has an amount."""
     return set(await session.scalars(
         select(_Usage.harness).join(_Cost, SAME_CELL).where(_Cost.priced_requests > 0).distinct()))
-
-
-async def first_settled(
-    session: AsyncSession, axis: StepAxis, scope: UsageScope,
-) -> dict[tuple[str, str], int]:
-    """The earliest priced quarter per computer and host in the current selection."""
-    rows = await session.execute(
-        select(_Usage.origin_node, _Usage.harness, func.min(_Usage.bucket_epoch)).join_from(
-            _Usage, _Cost, SAME_CELL,
-        ).where(
-            _Cost.priced_requests > 0,
-            _Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
-            in_scope(scope, PROJECT, _Usage.origin_node, _Usage.harness),
-        ).group_by(_Usage.origin_node, _Usage.harness))
-    return {(origin, host): epoch for origin, host, epoch in rows}
 
 
 async def catalogs_in_use(session: AsyncSession) -> tuple[CatalogInUse, CatalogInUse] | None:

@@ -4,15 +4,26 @@ Apart from /api/usage, which speaks in tokens only, and from aiteam.api.routes.p
 which never reads a usage table.
 """
 
+from collections.abc import Iterable
+from datetime import datetime
+
 from fastapi import APIRouter, Depends
 
 from aiteam.api.deps import get_repository
 from aiteam.api.schemas import APIResponse
-from aiteam.api.series_query import series_query
+from aiteam.api.series_query import overview_query, series_query
 from aiteam.clock import utc_now
 from aiteam.services import pricing_refresh, pricing_usage_series
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import HarnessId, PricingUsageSeries, RouteSurface, SeriesQuery
+from aiteam.types import (
+    HarnessId,
+    OverviewQuery,
+    PricingUnpricedUsage,
+    PricingUsageSeries,
+    RouteSurface,
+    SeriesQuery,
+    UsageOverview,
+)
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"])
 # Sync face of these routes (aiteam.sync.surface): the sums travel with the sessions they belong to.
@@ -32,9 +43,30 @@ async def get_pricing_usage_series(
     """
     now = utc_now()
     series = await pricing_usage_series.pricing_usage_series(repo.db_url, query, now=now)
+    _look_for_prices(series.unpriced, now)
+    return APIResponse(data=series)
+
+
+@router.get("/usage-overview", response_model=APIResponse[UsageOverview[PricingUsageSeries]])
+async def get_pricing_usage_overview(
+    query: OverviewQuery = Depends(overview_query),
+    repo: StorageRepository = Depends(get_repository),
+) -> APIResponse[UsageOverview[PricingUsageSeries]]:
+    """用量概览一屏的全部金额，出自同一次读库，参数、分段、每一步与分组键同 /api/usage/overview。
+
+    每一份与 /api/pricing/usage-series 的返回同形，金额的含义、没有金额的请求与后台价目检查也同它。
+    """
+    now = utc_now()
+    overview = await pricing_usage_series.pricing_usage_overview(repo.db_url, query, now=now)
+    _look_for_prices([*overview.year.model.unpriced, *overview.range.model.unpriced], now)
+    return APIResponse(data=overview)
+
+
+def _look_for_prices(unpriced: Iterable[PricingUnpricedUsage], now: datetime) -> None:
+    """Have the price tables checked in the background, these models first in mind; the answer does not wait."""
+    named = [(row.harness, row.model) for row in unpriced if row.model]
     pricing_refresh.request_refresh(
-        None, (row.model for row in series.unpriced if row.harness == HarnessId.CODEX and row.model),
-        claude_models=(row.model for row in series.unpriced if row.harness == HarnessId.CLAUDE_CODE and row.model),
+        None, (model for harness, model in named if harness == HarnessId.CODEX),
+        claude_models=(model for harness, model in named if harness == HarnessId.CLAUDE_CODE),
         now=now,
     )
-    return APIResponse(data=series)

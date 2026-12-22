@@ -65,30 +65,25 @@ def test_the_hour_the_clock_skips_is_no_step():
     pytest.param("America/Santiago", date(2026, 9, 6), 23, "T01:00:00-03:00", "T23:00:00-03:00", id="skips midnight"),
     pytest.param("Australia/Lord_Howe", date(2026, 4, 5), 25, "T00:00:00+11:00", "T23:00:00+10:30", id="half an hour"),
 ])
-def test_the_hours_of_a_day_long_past_are_all_there(zone, day, count, first, last):
-    axis = clock_of(zone).axis(Grain.HOUR, DayRange(day, day), at(zone, 2027, 2, 1, 12, 20))
+def test_the_hours_of_a_day_are_all_there(zone, day, count, first, last):
+    axis = clock_of(zone).axis_of(DayRange(day, day), Grain.HOUR)
     labels = [step.label for step in axis.steps]
     assert (len(labels), labels[0], labels[-1]) == (count, day.isoformat() + first, day.isoformat() + last)
     assert len(set(labels)) == count
     # From one midnight to the next without a gap
     following = day + timedelta(days=1)
     assert all(step.end == after.start for step, after in zip(axis.steps, axis.steps[1:], strict=False))
-    assert (axis.start, axis.end) == (clock_of(zone).axis(Grain.DAY, DayRange(day, day), at(zone, 2027, 2, 1)).start,
+    assert (axis.start, axis.end) == (clock_of(zone).axis_of(DayRange(day, day), Grain.DAY).start,
                                       at(zone, following.year, following.month, following.day))
-
-
-def test_the_hours_of_today_end_with_the_current_one():
-    zone, today = "America/Los_Angeles", date(2026, 12, 16)
-    axis = clock_of(zone).axis(Grain.HOUR, DayRange(today - timedelta(days=1), today), at(zone, 2026, 12, 16, 5, 55))
-    assert (len(axis.steps), axis.steps[-1].label) == (24 + 6, "2026-12-16T05:00:00-08:00")
 
 
 def test_days_are_the_same_steps_counted_back_or_named():
     zone = "America/Los_Angeles"
     clock, now = clock_of(zone), at(zone, 2026, 12, 16, 5, 55)
     year = clock.axis(Grain.DAY, 365, now)
-    assert clock.axis(Grain.DAY, DayRange(date(2025, 12, 17), date(2026, 12, 16)), now) == year
-    around_a_change = clock.axis(Grain.DAY, DayRange(date(2026, 10, 30), date(2026, 11, 3)), now).steps
+    assert clock.last_days(365, now) == DayRange(date(2025, 12, 17), date(2026, 12, 16))
+    assert clock.axis_of(clock.last_days(365, now), Grain.DAY) == year
+    around_a_change = clock.axis_of(DayRange(date(2026, 10, 30), date(2026, 11, 3)), Grain.DAY).steps
     assert around_a_change == tuple(step for step in year.steps if "2026-10-30" <= step.label <= "2026-11-03")
 
 

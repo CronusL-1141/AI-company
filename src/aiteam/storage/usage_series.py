@@ -3,7 +3,8 @@
 Everything is grouped in SQL, in one scan per question: what the whole ledger holds
 (:func:`ledger_parts`), what each step of an axis used (:func:`step_usage`) and which
 sessions were open when (:func:`open_rows`). What comes back is hundreds of rows however
-many the tables hold, so the event loop never folds a ledger.
+many the tables hold, so the event loop never folds a ledger. An answer asks more than one
+question, and asks them all in one :func:`snapshot`.
 
 A step is a local day or hour. Its key is computed here from the axis's clock offsets and
 matches ``Step.key`` (aiteam.local_steps).
@@ -11,15 +12,17 @@ matches ``Step.key`` (aiteam.local_steps).
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import AsyncGenerator, Collection, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, Integer, case, cast, func, literal, select, true
+from sqlalchemy import ColumnElement, Integer, Row, Select, case, cast, func, literal, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import from_timestamp
 from aiteam.local_steps import DAY, HOUR, StepAxis
+from aiteam.storage.connection import get_session
 from aiteam.storage.models import AgentModel, ProjectModel, UsageImportModel, UsageTimeBucketModel
 from aiteam.storage.partition import IMPORT_PREFIX, import_origin, imported
 from aiteam.types import TOKEN_LAYERS, USAGE_UNASSIGNED, UsageScope, UsageSeriesGrain, UsageSeriesGrouping
@@ -49,6 +52,9 @@ GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
 }
 
 
+USAGE_SUMS = (*TOKEN_LAYERS, "requests")  # the columns a series of usage adds up
+
+
 class LedgerPart(NamedTuple):
     """The ledger's rows of one host, model, project and machine, summed up.
 
@@ -68,13 +74,12 @@ class LedgerPart(NamedTuple):
 
 
 class StepUsage(NamedTuple):
-    """One group's usage in one step, of one host; ``layers`` in TOKEN_LAYERS order."""
+    """What one host used in one step, in one group of each grouping; ``sums`` are of USAGE_SUMS."""
 
     step: int
     harness: str
-    group: str | None
-    layers: tuple[int | None, ...]
-    requests: int
+    groups: tuple[str | None, ...]
+    sums: tuple[int | None, ...]
 
 
 class OpenRows(NamedTuple):
@@ -84,6 +89,24 @@ class OpenRows(NamedTuple):
     first_step: int
     last_step: int
     count: int
+
+
+@asynccontextmanager
+async def snapshot(db_url: str) -> AsyncGenerator[AsyncSession, None]:
+    """A session whose statements all read the database as of the first of them, while others go on writing.
+
+    A SELECT begins no transaction in the driver: without this one each would read what is
+    committed by then, and two sums over the same hours would differ.
+    """
+    async with get_session(db_url) as session:
+        await session.execute(text("BEGIN"))
+        yield session
+
+
+async def read_rows(session: AsyncSession, statement: Select) -> Sequence[Row]:
+    """The rows of a statement for columns alone. The ORM's loading does nothing for them and takes as long again."""
+    connection = await session.connection()
+    return (await connection.execute(statement)).all()
 
 
 def step_key(axis: StepAxis, at: ColumnElement[int]) -> ColumnElement[int]:
@@ -120,8 +143,8 @@ def in_scope(scope: UsageScope, project: Any, origin: Any, harness: Any) -> Colu
 async def ledger_parts(session: AsyncSession, recent_from: int) -> list[LedgerPart]:
     """The whole ledger by host, model, project and machine, whatever the scope."""
     recent = _Bucket.bucket_epoch >= recent_from
-    rows = await session.execute(
-        select(
+    rows = await read_rows(
+        session, select(
             _Bucket.harness, _Bucket.model, PROJECT, _Bucket.origin_node,
             func.sum(case((recent, _Bucket.requests), else_=0)),
             func.min(case((recent, _Bucket.bucket_epoch))),
@@ -132,18 +155,19 @@ async def ledger_parts(session: AsyncSession, recent_from: int) -> list[LedgerPa
 
 
 async def step_usage(
-    session: AsyncSession, axis: StepAxis, grouping: UsageSeriesGrouping, scope: UsageScope,
+    session: AsyncSession, axis: StepAxis, groupings: Sequence[UsageSeriesGrouping], scope: UsageScope,
 ) -> list[StepUsage]:
-    """What each step used, by host and group."""
-    step, group = step_key(axis, _Bucket.bucket_epoch), GROUP_COLUMNS[grouping]
-    rows = await session.execute(
-        select(step, _Bucket.harness, group, func.sum(_Bucket.requests),
-               *(func.sum(getattr(_Bucket, layer)) for layer in TOKEN_LAYERS))
+    """What each step used, by host and by the groups of all ``groupings`` at once."""
+    groups = [GROUP_COLUMNS[grouping] for grouping in groupings]
+    key = (step_key(axis, _Bucket.bucket_epoch), _Bucket.harness, *groups)
+    rows = await read_rows(
+        session, select(*key, *(func.sum(getattr(_Bucket, column)) for column in USAGE_SUMS))
         .where(_Bucket.bucket_epoch >= axis.start, _Bucket.bucket_epoch < axis.end,
                in_scope(scope, PROJECT, _Bucket.origin_node, _Bucket.harness))
-        .group_by(step, _Bucket.harness, group)
+        .group_by(*key)
     )
-    return [StepUsage(key, harness, value, tuple(layers), requests) for key, harness, value, requests, *layers in rows]
+    end = 2 + len(groups)
+    return [StepUsage(row[0], row[1], row[2:end], row[end:]) for row in rows]
 
 
 async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) -> list[OpenRows]:
@@ -157,8 +181,8 @@ async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) ->
         step_key(axis, cast(func.strftime("%s", moment), Integer)) for moment in (AgentModel.created_at, last_active)
     )
     harness = func.coalesce(AgentModel.harness, "")
-    rows = await session.execute(
-        select(harness, first, last, func.count())
+    rows = await read_rows(
+        session, select(harness, first, last, func.count())
         .where(AgentModel.attribution_exclusion.is_(None),
                AgentModel.created_at < from_timestamp(axis.end),
                func.coalesce(AgentModel.last_active_at, AgentModel.created_at) >= from_timestamp(axis.start),

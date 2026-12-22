@@ -84,28 +84,27 @@ class LocalClock:
         """An instant as local ISO 8601 with its offset."""
         return from_timestamp(at).astimezone(timezone(timedelta(seconds=self.offset_at(at)))).isoformat()
 
-    def axis(self, grain: UsageSeriesGrain, span: int | DayRange, now: int) -> StepAxis:
-        """The last ``span`` local days or hours, or all those of the days it names.
-
-        The step ``now`` is in is the last there can be: an hour still to come is no step.
-        """
-        if isinstance(span, DayRange):
-            return self._within(grain, span, now)
+    def axis(self, grain: UsageSeriesGrain, span: int, now: int) -> StepAxis:
+        """The last ``span`` local days or hours, the one ``now`` is in included."""
         if grain is UsageSeriesGrain.DAY:
-            today = self.date_at(now)
-            return self._within(grain, DayRange(today - timedelta(days=span - 1), today), now)
+            return self.axis_of(self.last_days(span, now), grain)
         # A repeated or cut hour takes a step of its own, so fewer than span hours may pass.
         # The walk goes back an hour more, to a step that starts inside its hour and is left out.
         spans = self._spans(now - (span + 1) * HOUR, now + HOUR)
         return StepAxis(grain, spans, self._hours(spans, spans[0].start, now)[-span:])
 
-    def _within(self, grain: UsageSeriesGrain, days: DayRange, now: int) -> StepAxis:
+    def last_days(self, count: int, now: int) -> DayRange:
+        """The last ``count`` local days, the one ``now`` is in included."""
+        today = self.date_at(now)
+        return DayRange(today - timedelta(days=count - 1), today)
+
+    def axis_of(self, days: DayRange, grain: UsageSeriesGrain) -> StepAxis:
+        """These days, or every hour there is in them, whether it has come or not."""
         first, last = (day.toordinal() - _EPOCH_DAY for day in (days.first, days.last))
         # A day either side, so that the first and last midnight are inside.
         spans = self._spans((first - 1) * DAY, (last + 2) * DAY)
         if grain is UsageSeriesGrain.HOUR:
-            end = _midnight(last + 1, spans)
-            return StepAxis(grain, spans, self._hours(spans, _midnight(first, spans), min(end - 1, now)))
+            return StepAxis(grain, spans, self._hours(spans, _midnight(first, spans), _midnight(last + 1, spans) - 1))
         midnights = [_midnight(number, spans) for number in range(first, last + 2)]
         return StepAxis(grain, spans, tuple(
             Step(number, start, end, _date(number).isoformat())
