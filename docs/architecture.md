@@ -87,6 +87,21 @@ I17（授信锁与清单一致）、I18（AGENTS.md ≡ CLAUDE.md + 标准头）
 
 所有跨模块共享类型只定义/引用 `src/aiteam/types.py`（CLAUDE.md 核心约束）。
 
+## 可能压缩存放的列
+
+`codex_usage_observations.payload` 与 `agent_activities` 的 `input_summary`、`output_summary`：同一列里，
+文本（TEXT）与压缩后的内容（BLOB）可以并存，读的时候按存储类型分流。**目前只有读侧，写入的仍全是文本。**
+开始写压缩值的版本把库抬到结构第 2 代；本版写第 1 代、能打开第 2 代，所以那之后可以退回本版，更早的版本会拒绝打开
+（`src/aiteam/storage/schema_generation.py`）。
+
+- 格式与编解码在 `src/aiteam/compressed_text.py`（只用标准库）。压缩后的值记着自己用的预置字典编号，要靠同一份
+  字典才读得回来，所以字典只增不改（I47）。
+- 查询经 `src/aiteam/storage/compressed_columns.py` 的列类型：ORM 与 `Model.payload["字段"]` 直接可用；手写 SQL
+  取整列并用 `.columns(列名=CompressedText)` 标明类型，不对这几列用 `substr`、`LIKE`、`json_extract`。
+- 损坏的值不让查询失败：文本显示为「内容已损坏」的说明，JSON 按空值读、计入各处的「不可读」；`os_health_check` 的
+  `json_integrity.unreadable` 列出它们。
+- 行离开本机时（多机同步）一律还原成文本，对端不需要读得懂压缩格式。
+
 ## 运行时文件位置
 
 三类目录各归其主，位置只在 `hook_core.py` 的路径段里拼写（I30），包内代码经 `aiteam.paths` 取用；

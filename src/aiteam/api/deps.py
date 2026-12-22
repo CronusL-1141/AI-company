@@ -32,6 +32,7 @@ from aiteam.loop.task_wall_engine import TaskWallEngine
 from aiteam.loop.watchdog import WatchdogChecker, WatchdogRunner
 from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.storage import schema_generation
 from aiteam.storage.assets import AssetRepository
 from aiteam.storage.connection import close_db, get_engine
 from aiteam.storage.feedback import FeedbackRepository
@@ -665,6 +666,10 @@ async def init_dependencies(app: object | None = None) -> None:
     from aiteam.storage.connection import default_db_url
     _db_url = _repository._db_url or default_db_url()
     engine = get_engine(_db_url)
+
+    if app is not None:
+        async with engine.connect() as conn:
+            app.state.schema_generation = await conn.run_sync(schema_generation.recorded)
 
     node = await _apply_node_identity(engine)
     _sync_node = node

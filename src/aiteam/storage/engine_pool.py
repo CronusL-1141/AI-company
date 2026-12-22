@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from aiteam.storage import sqlite_connection, table_writes
+from aiteam.storage import compressed_columns, sqlite_connection, table_writes
 from aiteam.surrogates import json_dumps
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ PAGE_CACHE_BUDGET_KIB = 128 * 1024
 
 
 def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any, *, readonly: bool = False) -> None:
-    """Set the pragmas every new SQLite connection runs with."""
+    """Set the pragmas every new SQLite connection runs with, and add the functions its statements call."""
     cursor = dbapi_conn.cursor()
     # A merged database can use a rollback journal. Asking to change that is
     # itself a write, even when the caller just wants to list or export usage.
@@ -46,6 +46,7 @@ def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any, *, read
     cursor.execute(f"PRAGMA soft_heap_limit={PAGE_CACHE_BUDGET_KIB * 1024}")
     cursor.execute(f"PRAGMA cache_size=-{PAGE_CACHE_BUDGET_KIB}")
     cursor.close()
+    compressed_columns.register(dbapi_conn)
 
 
 class EnginePool:

@@ -1239,9 +1239,10 @@ else
 fi
 
 # ── I42: 迁移代码与结构代号同步（任务 b521604d，设计 docs/shared-local-service-design.md 4.7）。库记下打开过它的
-#        最高结构代号，代号更低的代码拒绝在它上面启动；这道闸只在「旧代码处理不了的迁移改动都抬了代号」时才
+#        最高结构代号，读不到这一代的代码拒绝在它上面启动；这道闸只在「旧代码处理不了的迁移改动都抬了代号」时才
 #        护得住人。scripts/schema_generation.json 记着迁移相关代码的摘要与记录时的代号，两者有一个单独变了就判红：
-#        改了迁移要先判断旧代码能不能处理，能就不动代号，不能就加一，两种都带理由重新记录。摘要不含注释、文档串
+#        改了迁移要先判断旧代码能不能处理，能就不动代号，不能就加一，两种都带理由重新记录。能读的最高代号只能
+#        等于本代码的代号或比它大 1（任务 e689f6c2：先发会读的版本，下一版再写）。摘要不含注释、文档串
 #        与空白；覆盖范围与判定在 scripts/check_schema_generation.py。──
 I42_OUT="$(python3 scripts/check_schema_generation.py 2>&1)"
 if [ $? -eq 0 ]; then
@@ -1298,6 +1299,18 @@ if [ $? -eq 0 ]; then
 else
   fail I46 "发版面不一致:
 $I46_OUT"
+fi
+
+# ── I47: 压缩内容的预置字典按编号只增不改（任务 e689f6c2）。压缩后的每个值只记字典编号，要靠同一份字节才读得回来；
+#        改一个字节、换编号或删掉，之前用它写下的内容就再也读不出来，而那些内容只此一份。摘要记在
+#        scripts/compressed_text_dictionaries.json，记录自己也与它在 git 里的各个版本对照。
+#        实现在 scripts/check_compressed_text.py。──
+I47_OUT="$(python3 scripts/check_compressed_text.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I47 "$I47_OUT"
+else
+  fail I47 "压缩内容的预置字典变了:
+$I47_OUT"
 fi
 
 echo

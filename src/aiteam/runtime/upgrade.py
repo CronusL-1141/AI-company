@@ -34,10 +34,20 @@ def package_version(code_root: Path) -> str:
     return version if isinstance(version, str) else ""
 
 
+def _generation(code_root: Path, symbol: str) -> int | None:
+    generation = _declared(code_root / "aiteam" / "storage" / "schema_generation.py", symbol)
+    return generation if type(generation) is int else None
+
+
 def schema_generation(code_root: Path) -> int | None:
     """The database structure an installation writes (storage.schema_generation)."""
-    generation = _declared(code_root / "aiteam" / "storage" / "schema_generation.py", "SCHEMA_GENERATION")
-    return generation if type(generation) is int else None
+    return _generation(code_root, "SCHEMA_GENERATION")
+
+
+def readable_generation(code_root: Path) -> int | None:
+    """The highest database structure an installation opens. One that does not say (v1.19.0) opens what it writes."""
+    readable = _generation(code_root, "READABLE_GENERATION")
+    return schema_generation(code_root) if readable is None else readable
 
 
 def contract_differs(live: RuntimeStatus) -> bool:

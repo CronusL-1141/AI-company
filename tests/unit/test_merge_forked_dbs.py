@@ -22,11 +22,13 @@ from pathlib import Path
 
 import httpx
 import pytest
+from compressed_rows import compress_rows
 from fastapi import FastAPI
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from aiteam.api.deps import get_repository
+from aiteam.compressed_text import decode
 from aiteam.database_path import sqlite_url
 from aiteam.storage.connection import close_db
 from aiteam.storage.engine_pool import engine_pool
@@ -581,6 +583,28 @@ def test_derived_and_process_state_is_emptied_and_local_rows_are_joined(merged) 
     assert _read(db, "SELECT count(*) FROM sync_changes") == [(0,)]
     assert _read(db, "SELECT capture, registered_node FROM sync_state") == [(0, "")]
     assert _read(db, "PRAGMA quick_check") == [("ok",)]
+
+
+def test_a_text_compressed_on_one_side_only_is_the_same_text(snapshot_db: Path, tmp_path: Path) -> None:
+    edge, center = _fork(snapshot_db, tmp_path)
+    command, output = "git log --oneline " * 20, "nothing to commit " * 20
+    for db in (edge, center):
+        _put(db, *[AgentActivityModel(id=name, agent_id="agent-air", session_id="s-a", tool_name="Bash",
+                                      timestamp=at(8, 30), status="running", input_summary=command)
+                   for name in ("act-same", "act-ended")])
+    _sql(edge, "UPDATE agent_activities SET status = 'completed', output_summary = ? WHERE id = 'act-ended'",
+         (output,))
+    assert compress_rows(edge) == 3
+    out = tmp_path / "out"
+    assert _run(edge, center, out, "--center-node", CENTER_NODE) == 0
+
+    report = json.loads((out / "preview" / "merged.report.json").read_text(encoding="utf-8"))
+    differing = {(c["pk"], c["field"]): c for c in report["conflicts"] if c["table"] == "agent_activities"}
+    assert set(differing) == {("act-ended", "status"), ("act-ended", "output_summary")}
+    values = differing["act-ended", "output_summary"]
+    assert {values["winner_value"], values["loser_value"]} == {output, ""}
+    rows = _read(out / "preview" / "merged.db", "SELECT input_summary FROM agent_activities WHERE id LIKE 'act-%'")
+    assert [decode(stored) for stored, in rows] == [command] * 2
 
 
 def test_a_different_clock_convention_or_schema_stops_the_merge(snapshot_db: Path, tmp_path: Path) -> None:

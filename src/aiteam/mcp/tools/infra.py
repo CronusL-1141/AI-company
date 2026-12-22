@@ -53,9 +53,9 @@ def _agent_templates_section() -> dict[str, Any]:
 
 
 def _json_integrity_section(rows: int | None = None) -> dict[str, Any]:
-    """Lone surrogates stored in JSON columns, read-only from the local database.
+    """Lone surrogates stored in JSON columns and damaged compressed values, read-only from the local database.
 
-    Such a row makes every read that lists it answer 400, and the hooks swallow
+    A row with a surrogate makes every read that lists it answer 400, and the hooks swallow
     that error, so the loss shows up nowhere else (a poisoned memories row empties
     the direction layer of every session start). Checked here, on demand, because
     it is a state of the live database that only this machine can see.
@@ -70,6 +70,11 @@ def _json_integrity_section(rows: int | None = None) -> dict[str, Any]:
         section["hint"] = (
             "这些行里的孤立代理项让列出它们的读接口返回 400：先备份数据库，再把对应单元格"
             "里的 \\uD800-\\uDFFF 转义换成 \\uFFFD（写库请交用户执行）"
+        )
+    elif section.get("status") == "unreadable":
+        section["hint"] = (
+            "unreadable 里的压缩内容已损坏，读接口以占位文字或空值代替，其他行不受影响：先查磁盘与库文件"
+            "（PRAGMA integrity_check），再从损坏之前的备份核对这些行"
         )
     return section
 
@@ -466,8 +471,9 @@ def register(mcp, *, tool_surface=None):
             body_lost (events lost before the body was read), slow, and replay
             counts, with complete=false when a process exited without its final
             rollup; and json_integrity: rows whose stored JSON holds a lone
-            surrogate (every read that lists such a row fails), read-only from
-            the local database, present whether or not the API is up; and
+            surrogate (every read that lists such a row fails), and under
+            unreadable the compressed values that no longer decode, read-only
+            from the local database, present whether or not the API is up; and
             mcp_tool_surface: this server's catalog against declarations under
             its registration-time toolsets/readonly settings, including missing
             and unexpected names. This cannot verify host-side tool exposure.

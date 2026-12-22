@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NamedTuple
 
-from sqlalchemy import Row, Text, and_, func, insert, or_, select, type_coerce, update
+from sqlalchemy import Row, and_, func, insert, or_, select, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -483,7 +483,7 @@ async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict
     journal by session makes the answer the thread's own, the same in every pass
     whichever windows it recomputes together. Should records disagree, the least wins.
     """
-    parent = func.json_extract(type_coerce(_Obs.payload, Text), "$.parent_thread_id")
+    parent = _Obs.payload["parent_thread_id"].as_string()
     found: dict[str, str | None] = dict.fromkeys(owners)
     for chunk in id_chunks(owners):
         found.update((await session.execute(
