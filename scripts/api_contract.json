@@ -1,6 +1,6 @@
 {
 "contract": {"current": 9, "oldest_client": 1},
-"reason": "用量概览的取齐接口（任务 55f672d7）：新增 /api/usage/overview 与 /api/pricing/usage-overview，一次给出近一年与所选范围；走势各步的状态加 upcoming，只在新接口的答案里出现。都是新增，只有随服务一起发布的看板会用，不加 API_CONTRACT",
+"reason": "新增 POST /api/hooks/cc：Claude Code 直接投递 hook 原始载荷的入口；调用方是宿主本身，不带契约头，所以接口代号不升",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -3438,6 +3438,13 @@
 "POST /api/feedback/github/device/{flow_id}/poll out 200": {"media": ["application/json"], "required": true},
 "POST /api/feedback/github/device/{flow_id}/poll out 200(application/json)": {"required": true, "type": "object"},
 "POST /api/feedback/github/device/{flow_id}/poll out 200(application/json).*": {"required": false},
+"POST /api/hooks/cc": {},
+"POST /api/hooks/cc out 200": {"media": ["application/json"], "required": true},
+"POST /api/hooks/cc out 200(application/json)": {"required": true, "type": "object"},
+"POST /api/hooks/cc out 200(application/json).hookSpecificOutput": {"nullable": true, "required": false, "type": "object"},
+"POST /api/hooks/cc out 200(application/json).hookSpecificOutput.additionalContext": {"nullable": true, "required": false, "type": "string"},
+"POST /api/hooks/cc out 200(application/json).hookSpecificOutput.hookEventName": {"required": true, "type": "string"},
+"POST /api/hooks/cc out 200(application/json).systemMessage": {"nullable": true, "required": false, "type": "string"},
 "POST /api/hooks/diagnose_denial": {},
 "POST /api/hooks/diagnose_denial in body": {"media": ["application/json"], "required": true},
 "POST /api/hooks/diagnose_denial in body(application/json)": {"required": true, "type": "object"},

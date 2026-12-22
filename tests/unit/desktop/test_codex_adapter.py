@@ -29,6 +29,7 @@ MATERIALS = [
     "src/aiteam/hooks/entry_stub.py",
     "src/aiteam/hooks/hook_core.py",
     "src/aiteam/hooks/hook_versions.py",
+    "src/aiteam/hooks/http_hooks.py",
     "src/aiteam/hooks/managed_paths.py",
     "src/aiteam/services/codex_receipt.py",
     "src/aiteam/services/codex_release.py",

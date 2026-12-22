@@ -6,10 +6,12 @@ Usage:
                                      session as a prompt (a hand-back, a task
                                      notification) is marked: how full the agent's
                                      context is and whether to reuse it.
-    agent_watermark.py post-tool     PostToolUse "*": a foreground Agent result is
-                                     marked the same way; inside a sub-agent, the call that
+    agent_watermark.py post-tool     PostToolUse: a foreground Agent result is marked
+                                     the same way; inside a sub-agent, the call that
                                      crosses the hand-off line tells it to write a
-                                     handoff memo and stop.
+                                     handoff memo and stop. Runs in the service, on the
+                                     payload Claude Code posts (aiteam.api.cc_tool_followups);
+                                     as a process only for sessions opened before that.
 
 Which delivery is marked, and by which entry, is decided once: ``decide`` reads
 ``DELIVERY_RULES``, and both entries only parse their input into ``Delivery``
@@ -29,6 +31,7 @@ hook_core and user_notice load only when there is something to read or say.
 stdlib only - no third-party packages.
 """
 
+import importlib
 import importlib.util
 import json
 import os
@@ -37,8 +40,9 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-# This hook writes no file, bytecode of the siblings it loads (hook_core, user_notice) included.
-sys.dont_write_bytecode = True
+if not __package__:
+    # This hook writes no file, bytecode of the siblings it loads (hook_core, user_notice) included.
+    sys.dont_write_bytecode = True
 
 # ---------------------------------------------------------------------------
 # Deliveries and the one decision on them
@@ -228,11 +232,11 @@ def marks_for(deliveries: list[Delivery], entry: str, core, transcript_path: str
     return marks
 
 
-def said_for(deliveries: list[Delivery], entry: str, core, payload: dict) -> Said:
+def said_for(deliveries: list[Delivery], entry: str, core, payload: dict, language_of=user_language) -> Said:
     """The lines of the marked deliveries this entry owns.
 
-    The user sees the deliveries the main session receives; inside a sub-agent
-    the receiver is that sub-agent's model alone.
+    The user sees the deliveries the main session receives, in ``language_of(payload)``;
+    inside a sub-agent the receiver is that sub-agent's model alone.
     """
     marks = marks_for(deliveries, entry, core, str(payload.get("transcript_path") or ""))
     if not marks:
@@ -240,7 +244,7 @@ def said_for(deliveries: list[Delivery], entry: str, core, payload: dict) -> Sai
     model = tuple(model_line(core, agent_id, tokens) for agent_id, tokens in marks)
     if in_sub_agent(payload):
         return Said((), model)
-    language = user_language(payload)
+    language = language_of(payload)
     return Said(tuple(user_line(core, agent_id, tokens, language) for agent_id, tokens in marks), model)
 
 
@@ -279,8 +283,14 @@ def self_check_min_bytes(core) -> int:
 
 
 def _sibling(filename: str):
-    """Load a shared module next to this file ("hook_core.py"); None if it cannot load."""
+    """Load a shared module next to this file ("hook_core.py"); None if it cannot load.
+
+    In the service this file is a module of the aiteam.hooks package and so are its
+    siblings: one hook_core, which knows the config folder bound for the request.
+    """
     name = filename.removesuffix(".py")
+    if __package__:
+        return importlib.import_module(f"{__package__}.{name}")
     module = sys.modules.get(name)
     if module is not None:
         return module
@@ -307,14 +317,15 @@ def on_user_prompt(payload: dict) -> Said:
     return said_for(deliveries, ENTRY_USER_PROMPT, core, payload)
 
 
-def on_post_tool(payload: dict) -> Said:
+def on_post_tool(payload: dict, language_of=user_language) -> Said:
+    """``language_of``: the service resolves the user's language itself, for the session the payload is from."""
     if payload.get("tool_name") not in _AGENT_TOOLS and not in_sub_agent(payload):
         return SILENT
     core = _sibling("hook_core.py")
     if core is None:
         return SILENT
     delivery = delivery_of_agent_result(payload, core)
-    said = said_for([delivery], ENTRY_POST_TOOL, core, payload) if delivery else SILENT
+    said = said_for([delivery], ENTRY_POST_TOOL, core, payload, language_of) if delivery else SILENT
     if in_sub_agent(payload):
         said = said._replace(model=said.model + tuple(self_check_lines(payload, core)))
     return said

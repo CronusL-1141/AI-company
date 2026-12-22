@@ -45,7 +45,7 @@ def test_api_rendered_line_is_accepted_by_emit(un, catalog_id, variant):
             for entrypoint in ("cli", ""):
                 rendered = render_entry(entry, variant=variant, language=language, host=host,
                                         params=_params(entry), entrypoint=entrypoint)
-                assert un._valid_line(rendered.line) == "", (language, host, entrypoint, rendered.plain)
+                assert un.valid_line(rendered.line) == "", (language, host, entrypoint, rendered.plain)
 
 
 @pytest.mark.parametrize("catalog_id", sorted(un_id for un_id in CATALOG if CATALOG[un_id].local))
@@ -58,7 +58,7 @@ def test_local_line_with_markup_params_matches_the_api_and_is_accepted(un, catal
             api = render_entry(entry, variant=variant, language=language, host="cc",
                                params=_params(entry), entrypoint="cli")
             assert (line, model) == (api.line, api.model)
-            assert un._valid_line(line) == ""
+            assert un.valid_line(line) == ""
 
 
 def test_model_note_keeps_the_original_text(un):

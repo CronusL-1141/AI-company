@@ -203,7 +203,7 @@ def test_every_scheduled_job_kind_has_a_recovery_note():
     source = inspect.getsource(hook_translator.HookTranslator)
     kinds = set(re.findall(r'_schedule\(\s*\(\s*"([a-z-]+)"', source))
     assert kinds == {
-        "leader-usage", "subagent-usage", "codex-usage", "workflow-reconcile", "codex-launch-reconcile",
+        "leader-usage", "subagent-usage", "codex-usage", "workflow-reconcile", "codex-launch-reconcile", "tool-calls",
     }
     assert kinds <= set(hook_translator._CANCELLED_JOB_RECOVERY)  # noqa: SLF001
 

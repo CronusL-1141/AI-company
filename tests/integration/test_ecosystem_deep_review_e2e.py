@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest_asyncio
 
 from aiteam.clock import utc_now
-from aiteam.hooks.deep_review_link import _extract_anchors
+from aiteam.hooks.deep_review_link import extract_anchors
 from aiteam.services.ecosystem_deep_reviewer import EcosystemDeepReviewer
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
@@ -109,7 +109,7 @@ Pythonic MCP server framework. README claim 与实际相符。25K stars。
 
     # K5: hook signature now returns (deep_review_id, repo_id, report_id, content).
     deep_review_id, anchored_repo_id, extracted_report_id, _content = (
-        _extract_anchors(hook_payload)
+        extract_anchors(hook_payload)
     )
     assert deep_review_id == review.id
     assert anchored_repo_id == repo_id

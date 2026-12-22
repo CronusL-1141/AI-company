@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 
 from aiteam.api.hook_translator import HookTranslator
+from aiteam.hooks import http_hooks
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import EventType
@@ -113,7 +114,7 @@ class TestAbortObservation:
                 "hook_event_name": "PreToolUse",
                 "session_id": SESSION,
                 "tool_name": "TaskStop",
-                "tool_input": {"taskId": "cc-task-79", "reason": "维护者打断"},
+                "tool_input": {"task_id": "cc-task-79", "reason": "维护者打断"},
             }
         )
         (event,) = bus.of("cc.task_stopped")
@@ -129,7 +130,7 @@ class TestAbortObservation:
                 "hook_event_name": "PostToolUse",
                 "session_id": SESSION,
                 "tool_name": "TaskStop",
-                "tool_input": {"taskId": "cc-task-79", "reason": "维护者打断"},
+                "tool_input": {"task_id": "cc-task-79", "reason": "维护者打断"},
             }
         )
         assert bus.of("cc.task_stopped") == []
@@ -142,7 +143,7 @@ class TestAbortObservation:
                 "hook_event_name": "PreToolUse",
                 "session_id": SESSION,
                 "tool_name": "TaskGet",
-                "tool_input": {"taskId": "cc-task-80"},
+                "tool_input": {"task_id": "cc-task-80"},
             }
         )
         assert bus.of("cc.task_stopped") == []
@@ -157,22 +158,14 @@ class TestRegistrationSurface:
 
         root = Path(__file__).resolve().parents[3]
         manifest = json.loads((root / "plugin" / "hooks" / "hooks.json").read_text())
-        hooks = manifest["hooks"]
+        # 两个事件都只剩观测,由 Claude Code 直接投给服务;桥已退役
+        assert not {"TaskCompleted", "TaskCreated"} & set(manifest["hooks"])
+        assert "cc_task_bridge.py" not in json.dumps(manifest), "已退役的桥仍在注册面上"
+        posted = {event for event, _matcher, _timeout in http_hooks.HTTP_HOOKS}
+        assert {"TaskCompleted", "TaskCreated"} <= posted, "任务事件失去遥测"
 
-        # TaskCompleted 只剩遥测腿,桥已退役
-        completed = [
-            h["command"] for grp in hooks["TaskCompleted"] for h in grp["hooks"]
-        ]
-        assert not any("cc_task_bridge.py" in c for c in completed), "已退役的桥仍在注册面上"
-        assert any("send_event.py" in c for c in completed), "TaskCompleted 失去遥测"
-
-        # TaskCreated 必须存在且只挂观测
-        created = [h["command"] for grp in hooks["TaskCreated"] for h in grp["hooks"]]
-        assert any("send_event.py" in c for c in created)
-        assert not any("cc_task_bridge.py" in c for c in created), "TaskCreated 不该上墙"
-
-    def test_source_install_surface_matches(self):
-        """install.py 的 HOOK_SURFACE 是源码安装链的唯一真源(I8 机检两链 1:1)。"""
+    def test_source_install_surface_matches(self, monkeypatch):
+        """源码安装实际写进 settings.json 的注册面(I8 机检两链 1:1)。"""
         import importlib.util
         from pathlib import Path
 
@@ -181,9 +174,9 @@ class TestRegistrationSurface:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
-        surface = {evt: scripts for evt, _m, scripts in mod.HOOK_SURFACE}
-        assert any(s[0] == "send_event.py" for s in surface["TaskCompleted"])
-        assert not any(s[0] == "cc_task_bridge.py" for s in surface["TaskCompleted"])
-        assert any(s[0] == "send_event.py" for s in surface["TaskCreated"])
+        monkeypatch.setattr(mod, "_cc_version", lambda: "2.1.63")
+        surface = {event: handlers for event, _matcher, handlers in mod._surface_commands()}
+        for event in ("TaskCompleted", "TaskCreated"):
+            assert [handler["type"] for handler in surface[event]] == ["http"]
         # 已装机器上的旧副本与旧注册要靠退役名单才会被 install --update 清掉
         assert "cc_task_bridge.py" in mod.RETIRED_HOOK_SCRIPTS

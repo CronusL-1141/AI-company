@@ -197,20 +197,20 @@ def _installer_literals(baseline: Baseline) -> dict[str, object] | None:
         tree = ast.parse((baseline.root / "install.py").read_text(encoding="utf-8"))
     except (OSError, UnicodeError, SyntaxError, ValueError):
         return None
-    values: dict[str, object] = {}
+    assigned: dict[str, ast.expr] = {}
     for node in tree.body:
-        target = None
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            target = node.targets[0].id
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            target = node.target.id
-        if target in ("HOOK_SURFACE", "HOOK_SUPPORT_MODULES", "RETIRED_HOOK_SCRIPTS", "PLUGIN_CHAIN_FILES") \
-                and node.value is not None:
-            try:
-                values[target] = ast.literal_eval(node.value)
-            except ValueError:
-                return None
-    return values
+            assigned[node.targets[0].id] = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            assigned[node.target.id] = node.value
+    if "HOOK_SURFACE" in assigned:  # the name of the table up to v1.19.0, when every hook ran a process
+        assigned.setdefault("PROCESS_HOOKS", assigned["HOOK_SURFACE"])
+    try:
+        return {name: ast.literal_eval(assigned[name])
+                for name in ("PROCESS_HOOKS", "HOOK_SUPPORT_MODULES", "RETIRED_HOOK_SCRIPTS", "PLUGIN_CHAIN_FILES")
+                if name in assigned}
+    except ValueError:
+        return None
 
 
 def _names(value: object) -> tuple[str, ...]:
@@ -219,8 +219,8 @@ def _names(value: object) -> tuple[str, ...]:
 
 def distributed_entries(baseline: Baseline) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """(the entries the baseline installer registers, the modules they load); None when unreadable."""
-    values = _installer_literals(baseline)
-    surface = (values or {}).get("HOOK_SURFACE")
+    values = _installer_literals(baseline) or {}
+    surface = values.get("PROCESS_HOOKS")
     if not isinstance(surface, list):
         return None
     entries: dict[str, None] = {}

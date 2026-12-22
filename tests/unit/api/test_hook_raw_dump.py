@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from aiteam.api import deps
 from aiteam.api.app import create_app
 from aiteam.api.event_bus import EventBus
+from aiteam.api.hook_copies import HookCopies
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.api.routes import hooks as hooks_route
 from aiteam.memory.store import MemoryStore
@@ -45,11 +46,13 @@ PAYLOAD = {
 class _RecordingTranslator:
     """只记账的 translator 替身：收到什么原样存下，返回恒定值。
 
-    ``repo`` 与生产 translator 同形：接收端用它做重投去重，替身不带就比生产宽松。
+    ``repo`` 与 ``copies`` 与生产 translator 同形：接收端用它们做重投与双入口去重，
+    替身不带就比生产宽松。
     """
 
     def __init__(self, repo: StorageRepository) -> None:
         self.repo = repo
+        self.copies = HookCopies()
         self.seen: list[dict] = []
 
     async def handle_event(self, payload: dict) -> dict:

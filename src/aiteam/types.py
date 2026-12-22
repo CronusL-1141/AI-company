@@ -37,6 +37,11 @@ from aiteam.hooks.hook_core import watermark_tier
 from aiteam.ids import new_id
 from aiteam.surrogates import has_lone_surrogate, replace_lone_surrogates
 from aiteam.text_safety import clean_text, scan_invisible, strip_invisible
+from aiteam.transcript_calls import TranscriptBatch as TranscriptBatch
+from aiteam.transcript_calls import TranscriptCallEnd as TranscriptCallEnd
+from aiteam.transcript_calls import TranscriptCallEvent as TranscriptCallEvent
+from aiteam.transcript_calls import TranscriptCallStart as TranscriptCallStart
+from aiteam.transcript_calls import TranscriptPosition as TranscriptPosition
 from aiteam.usage_tally import USAGE_BUCKET_SECONDS
 
 # Request field types for text other people will read (write-side rules, see
@@ -5616,7 +5621,9 @@ class DispatchKind(enum.StrEnum):
 
 
 class DispatchSource(enum.StrEnum):
-    """Who wrote a dispatch record: the tool-completion hook, or the history backfill script."""
+    """Who wrote a dispatch record: the tool-completion hook, or what read it back afterwards,
+    from the session's transcript (aiteam.api.tool_call_reconcile) or from the activity log
+    (the history backfill script)."""
 
     HOOK = "hook"
     BACKFILL = "backfill"
@@ -6010,3 +6017,17 @@ class HookEventAnswer(BaseModel):
     tool_call_id: str | None = None
     activity_id: str | None = None
     codex_unread_hint: CodexUnreadHint | None = None
+
+
+class ClaudeHookSpecificOutput(BaseModel):
+    """The part of a Claude Code hook output that names its event."""
+
+    hookEventName: str  # noqa: N815 - Claude Code's spelling
+    additionalContext: str | None = None  # noqa: N815
+
+
+class ClaudeHookOutput(BaseModel):
+    """/api/hooks/cc: what Claude Code reads as the hook's output. An empty object says nothing."""
+
+    systemMessage: str | None = None  # noqa: N815 - Claude Code's spelling
+    hookSpecificOutput: ClaudeHookSpecificOutput | None = None  # noqa: N815

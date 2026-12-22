@@ -23,7 +23,7 @@ class TranscriptFiles:
     recovered: bool = False
 
 
-def _project_roots(reported: Iterable[str], stored: Iterable[str | None]) -> list[Path]:
+def project_roots(reported: Iterable[str], stored: Iterable[str | None]) -> list[Path]:
     """The active, default, installed, session-reported and observed local config folders."""
     roots = [session_probe._claude_projects_dir(), Path(paths.CC_DEFAULT_CONFIG_DIR).expanduser() / "projects"]
     installed = (entry.get("config_dir") for entry in paths.install_records() if entry.get("host") == "cc")
@@ -51,7 +51,7 @@ class TranscriptIndex:
         self._current: dict[str, Path] = {}
         self._claimed: set[Path] = set()
         current = session_probe._claude_projects_dir()
-        for root in _project_roots(reported, stored):
+        for root in project_roots(reported, stored):
             for path in sorted(root.rglob("*.jsonl")):
                 if not path.is_file():
                     continue

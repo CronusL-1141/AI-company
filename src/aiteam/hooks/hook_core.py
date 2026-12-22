@@ -2,7 +2,8 @@
 """AI Team OS - harness-neutral hook core shared by every harness entry script.
 
 Most blocks below are **verbatim** extractions from ``plugin/hooks/send_event.py``
-(the frozen Claude Code entry): the size-guard constants, ``_trim_payload`` and
+(the frozen Claude Code entry): the size-guard constants, ``trim_payload`` and
+``fit_body`` (private names there; the service calls them here) and
 ``_get_api_url`` (``AITEAM_API_URL``, then the port file found through the path
 section, then the default port, at the address the path section spells).
 ``post_event`` is the POST-and-record tail of ``main()`` (its fallback branch,
@@ -886,7 +887,7 @@ ESSENTIAL_FIELDS = {
     # PostCompact 的两个字段：压缩摘要动辄几万字，整体载荷必然超 32KB 闸，
     # 于是 trigger 与摘要长度双双被剥掉，落库成 {trigger:"", summary_chars:0}
     # ——生产实测就是这条形状。摘要正文本来就刻意不存，改为在 hook 侧算好长度
-    # 再把正文扔掉（见 _trim_payload），长度与 trigger 一起进必留字段。
+    # 再把正文扔掉（见 trim_payload），长度与 trigger 一起进必留字段。
     "trigger",
     "compact_summary_chars",
     # Redelivery identity and subagent attribution; see send_event.py for why.
@@ -900,7 +901,7 @@ ESSENTIAL_FIELDS = {
 }
 
 
-def _trim_payload(payload: dict) -> dict:
+def trim_payload(payload: dict) -> dict:
     """Truncate oversized fields to prevent HTTP timeouts.
 
     Two-level protection:
@@ -977,11 +978,11 @@ def _replace_by_stub(holder: dict, key: object, text: str, size: int, now: int |
     return size - saved
 
 
-def _fit_body(body: dict, event_name: str) -> bytes | None:
+def fit_body(body: dict, event_name: str) -> bytes | None:
     """``body`` serialized, fitted under MAX_BODY_BYTES; None when not even the skeleton fits.
 
     A body within the limit comes back byte for byte. ``body`` has been through
-    _trim_payload, whose 50KB step already cut every top-level string to 200
+    trim_payload, whose 50KB step already cut every top-level string to 200
     characters, so the bulk can only sit in a container. Fields outside UNCUT_FIELDS
     are taken largest first: inside a dict (tool_input, tool_response) the largest
     sub-fields are replaced by a placeholder ({"_truncated", "bytes", "head"}) and the
@@ -1110,7 +1111,7 @@ def post_event_detailed(
                 f"[aiteam-hook] {event_name}: payload too large "
                 f"({len(data)} bytes > {MAX_PAYLOAD_BYTES}), stripped to essentials\n"
             )
-            data = _fit_body(stripped, event_name)
+            data = fit_body(stripped, event_name)
             if data is None:
                 return HookPostState.ERROR, "too_large"
         req = urllib.request.Request(

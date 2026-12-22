@@ -25,7 +25,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-from aiteam.paths import CODEX_DEFAULT_HOME
+from aiteam.hooks import http_hooks
+from aiteam.paths import API_HOST, CODEX_DEFAULT_HOME
 from aiteam.services.notices import render
 from aiteam.types import NoticeColor, NoticeKind, NoticeSeverity
 
@@ -262,6 +263,59 @@ _RELEASE_TAIL = (
     "Notify only and never run it yourself; act after the user asks, "
     "then verify the version of the running service.",
 )
+
+
+def _tool_events_blocked(reason: str, zh_steps: str, en_steps: str) -> Texts:
+    """E41: tool calls are not recorded, in the words http_hooks gives the user."""
+    lines = {language: line.replace("{host}", API_HOST) for language, line in http_hooks.USER_LINES[reason].items()}
+    return _t(
+        lines["zh"], lines["en"],
+        f"影响：这个会话的工具调用、子 agent 与会话状态没有记录进 OS，其余功能照常。{zh_steps}",
+        f"Effect: this session's tool calls, sub-agents and session state are not recorded in OS; the rest works. "
+        f"{en_steps}",
+    )
+
+
+_SETTINGS_ARE_THE_USERS = (
+    "设置由用户改：用户同意后可代为修改用户级或项目级 settings.json，不要关闭沙箱。",
+    "The setting is the user's: edit the user or project settings.json only once they agree, and do not turn "
+    "the sandbox off.",
+)
+_TOOL_EVENTS_BLOCKED = {
+    "": _tool_events_blocked(http_hooks.REASON_SANDBOX, *_SETTINGS_ARE_THE_USERS),
+    http_hooks.REASON_SANDBOX: _tool_events_blocked(http_hooks.REASON_SANDBOX, *_SETTINGS_ARE_THE_USERS),
+    http_hooks.REASON_ALLOWLIST: _tool_events_blocked(
+        http_hooks.REASON_ALLOWLIST,
+        f"在已有的 allowedHttpHookUrls 里加一项 *//{API_HOST}:*{http_hooks.PATH}，不要新建空名单。"
+        f"{_SETTINGS_ARE_THE_USERS[0]}",
+        f"Add *//{API_HOST}:*{http_hooks.PATH} to the existing allowedHttpHookUrls. {_SETTINGS_ARE_THE_USERS[1]}",
+    ),
+    http_hooks.REASON_OLD_CC: _tool_events_blocked(
+        http_hooks.REASON_OLD_CC,
+        "用户升级 Claude Code 后，在 OS 安装目录运行 python3 install.py --update，再重开会话。",
+        "Once the user has updated Claude Code, run python3 install.py --update in the OS install folder, then "
+        "reopen the session.",
+    ),
+    http_hooks.REASON_OLD_CC_PLUGIN: _tool_events_blocked(
+        http_hooks.REASON_OLD_CC_PLUGIN,
+        "升级后插件会在会话启动时自己补上登记，不用重装。",
+        "After the update the plugin registers the rest by itself at session start; no reinstall is needed.",
+    ),
+    http_hooks.REASON_OLD_CC_DESKTOP: _tool_events_blocked(
+        http_hooks.REASON_OLD_CC_DESKTOP,
+        "升级后由用户运行这条命令，或在桌面应用里断开再接入 Claude Code，然后重开会话。",
+        "After the update the user runs that command, or disconnects and reconnects Claude Code in the desktop app, "
+        "then reopens the session.",
+    ),
+    http_hooks.REASON_ADDRESS: _tool_events_blocked(
+        http_hooks.REASON_ADDRESS,
+        "OS 服务换了端口，登记没有跟上。源码安装在安装目录运行 python3 install.py --update；桌面版在 AI Team OS "
+        "桌面应用里修复；插件安装重开会话即可。",
+        "The OS service moved to another port and the registration did not follow. Source install: run python3 "
+        "install.py --update in the install folder; desktop: repair it in the AI Team OS desktop app; plugin: "
+        "reopening the session is enough.",
+    ),
+}
 
 
 def _release(variant: str, zh_cmd: str, en_cmd: str) -> Texts:
@@ -1345,6 +1399,15 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
             "Launcher at {location} loads {root}. Check the paths and explain how to update or remove it. "
             "This suggested command comes from local configuration. Review it before any action. {command}",
         )},
+    ),
+    # E41: the lines are http_hooks', which the installer prints too.
+    CatalogEntry(
+        id="tool_events_blocked",
+        kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
+        hosts=frozenset({"cc"}), render_at=frozenset({"session_start"}),
+        dedup="per_session", clear="auto", params={"version": VERSION_CHARS},
+        per_host=True, installation_scope=True,
+        variants=_TOOL_EVENTS_BLOCKED,
     ),
 )
 

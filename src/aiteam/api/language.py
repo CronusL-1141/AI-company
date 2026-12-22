@@ -97,6 +97,11 @@ def _resolve_language(cwd: str | None, host: str, fallback_language: str | None)
     }
 
 
+def session_language(cwd: str | None) -> str:
+    """'zh' or 'en' for what a Claude Code session's user reads (blocking; call from a thread)."""
+    return _resolve_language(cwd, "cc", None)["effective"]
+
+
 async def resolve_language(
     *,
     cwd: str | None = None,

@@ -294,10 +294,11 @@ class EcosystemDeepReviewer:
     ) -> EcosystemDeepReview | None:
         """Wire a freshly-saved report onto its deep review row.
 
-        Called by the PostToolUse hook (``deep_review_link.py``) after a
-        ``report_save`` with ``report_type=deep-review``. The hook also
-        parses the 5-section markdown body and passes the structured
-        fields here so the row reflects the actual report content.
+        Asked for after a ``report_save`` with ``report_type=deep-review``: for
+        Claude Code by the service itself, on the event it posts
+        (``aiteam.api.cc_tool_followups``). The caller also parses the 5-section
+        markdown body and passes the structured fields here so the row reflects
+        the actual report content.
 
         Idempotent: if the row already has a ``report_id`` we leave it alone.
         """

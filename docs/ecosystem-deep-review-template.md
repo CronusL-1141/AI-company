@@ -1,8 +1,8 @@
 # 生态深扫报告模板（五段式）
 
-`ecosystem_deep_reviewer.py` 的派遣 prompt 引用本文档；`deep_review_link.py`
-hook 按本模板解析 `report_save` 的报告并自动回填 deep_review 行。
-**段位编号→数据库字段的映射由 hook 固定**，写报告必须遵守本顺序，
+`ecosystem_deep_reviewer.py` 的派遣 prompt 引用本文档；本机服务收到 `report_save`
+的工具事件后按本模板解析报告（`deep_review_link.py` 的解析函数）并自动回填 deep_review 行。
+**段位编号→数据库字段的映射由解析函数固定**，写报告必须遵守本顺序，
 否则风险/可借鉴内容会错位入库（2026-07-10 实测踩坑：本文档曾缺失，
 调研 agent 自定 3=风险/4=可借鉴，与 hook 的 3=learnings/4=risks 相反）。
 
@@ -13,7 +13,7 @@ repo_id=<uuid>
 deep_review_id=<uuid>
 ```
 
-hook 靠这两行把报告绑定到 deep_review 行（`link_report`，幂等）。
+服务靠这两行把报告绑定到 deep_review 行（`link_report`，幂等）。
 
 ## 五个二级标题（编号必须是 `## 1.` 到 `## 5.`）
 
@@ -25,9 +25,9 @@ hook 靠这两行把报告绑定到 deep_review 行（`link_report`，幂等）�
 | `## 4.` | 风险与短板 | `risks_md` | 工程短板、维护状态、依赖负担 |
 | `## 5.` | 集成建议 | `integration_md` | 必须含一行 `推荐动作: integrate|reference|learn|skip` |
 
-`## 5.` 中的推荐动作行由 hook 正则提取到 `integration_recommendation`。
+`## 5.` 中的推荐动作行由服务用正则提取到 `integration_recommendation`。
 
-## 结尾元数据块（非数字标题，hook 不计入五段）
+## 结尾元数据块（非数字标题，解析时不计入五段）
 
 ```
 ## 元数据
@@ -47,7 +47,6 @@ report_save(
 )
 ```
 
-`deep_review_link.py`（PostToolUse hook，源码安装模式由 install.py 注册、
-插件模式由 hooks.json 注册）会在 report_save 后自动解析五段并推进
-stage_status；若 hook 未生效，可用
+Claude Code 把 report_save 的 PostToolUse 投给本机服务后，服务自动解析五段并推进
+stage_status；没有自动关联时，可用
 `POST /api/ecosystem/deep_reviews/{id}/link_report` 手动补链（幂等）。

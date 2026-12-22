@@ -780,6 +780,23 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 
 提示给出旧版本并说明可能重启共享服务。模型同时收到相关配置、代码位置和供核对的更新命令。安装器会列出它能查到的具体入口，不会自行删除任何其他安装。升级或移除入口后自动清除。全局键为 `legacy_startup_entry:install:<宿主>:<配置摘要>:<入口摘要>`，项目键区分实际目录，按配置冷却 24 小时。
 
+### E41 `tool_events_blocked` 工具事件送不到 OS
+
+Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hooks`），送不到时宿主照常放行，会话看上去一切正常，所以由会话启动时的检测说明原因。只读这个会话会用到的设置文件（受管、项目本地、项目、用户）、登记和安装记录，不发请求。
+
+| 变体 | 判据 | zh | en |
+|---|---|---|---|
+| `sandbox` | 沙箱开着，合并后的 `sandbox.network.allowedDomains` 与 `WebFetch(domain:…)` 放行规则都不含服务地址 | `Claude Code 的沙箱拦住了 OS。在 settings.json 的 sandbox.network.allowedDomains 里加上 "127.0.0.1"，重开会话后恢复` | `Claude Code's sandbox is blocking OS. Add "127.0.0.1" to sandbox.network.allowedDomains in settings.json, then reopen the session` |
+| `allowlist` | 设了 `allowedHttpHookUrls`，没有一项匹配登记的地址 | `Claude Code 的 allowedHttpHookUrls 名单拦住了 OS。把 OS 的本机地址（127.0.0.1，任意端口）加进名单，重开会话后恢复` | `Claude Code's allowedHttpHookUrls list is blocking OS. Add the OS address (127.0.0.1, any port) to it, then reopen the session` |
+| `old_cc`、`old_cc_plugin` | 没有登记，安装记录里的 Claude Code 版本低于 2.1.63 | `安装时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后重新运行 OS 安装`；插件安装末句为「重开会话」 | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, at install. Update it, then rerun the OS installer`；插件安装末句为 `reopen the session` |
+| `old_cc_desktop` | 同上，由桌面版接入 | `接入时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后运行 aiteam-app desktop repair` | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, when connected. Update it, then run aiteam-app desktop repair` |
+| `address` | 登记的端口与现在的服务不同 | `工具调用还发往 OS 服务以前的地址，没有被记录。重新运行 OS 安装，重开会话后恢复` | `Tool calls are not recorded: they still go to the OS service's old address. Rerun the OS installer, then reopen the session` |
+
+- 只提示，不替用户改设置，也不为这些用户保留进程 hook（用户 2026-12-22 裁定，任务 0e9d1ec7）。
+- 用户句只写在 `http_hooks.USER_LINES`，安装器在写完登记后用同一句打印 `[WARN]`，桌面版写进接入与程序更新的结果。安装时没有「当前项目」，只看用户级与受管设置。
+- 工具事件仍由进程转发时（v1.19.0 及以前的登记）不算没有登记：进程在任何版本上都送得到。
+- 键为 `tool_events_blocked:<目录范围>:<变体>`：设置可以按项目不同，每个目录各有自己的一条，互不清除。
+
 ### 6.1 条目属性汇总
 
 | 条目 | 类别与颜色 | 宿主 | 时机 | 去重 | 消除 | 本地副本 |
@@ -813,6 +830,7 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 | E38 wake_push_degraded | status 灰 | cc codex | session_start | once（每次降级） | auto | 否 |
 | E39 session_launch_intro | status 灰 | cc codex（各自一次） | session_start:startup | once | auto | 否 |
 | E40 legacy_startup_entry | action 黄 | cc codex（本配置） | session_start | 冷却 24 小时 | auto | 否 |
+| E41 tool_events_blocked | action 黄 | cc（本配置、本目录） | session_start | 每会话 | auto | 否 |
 
 原编号对照：N1 对应 E11；N1b 对应 E12；N1c 对应 E13；N2 对应 E14；N3 对应 E15；N4 对应 E08；N5 作废；N6 对应 E16；N7 并入 E02；N8 对应 E06；N9 对应 E09；N10 至 N10c 移到 P2；N11 对应 E01；N12 对应 E03、E04、E05；N13 对应 E07；N14 对应 E10；N15 对应 E17；N16 移到后续批次。
 
@@ -965,7 +983,7 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 | # | 位置 | 偏离 | 理由 |
 |---|---|---|---|
 | 1 | E11 检测 | 是否按源码安装比对，看 `install_path.txt` 是否存在，不看 `install_kind`（插件优先） | 与 auto_install 的 `_source_owned` 同一归属规则：同时装了插件和源码的机器上，全局副本归源码安装管，插件自愈不会碰它；按 `install_kind` 判会让这类机器永远不比对 |
-| 2 | E11 检测 | hook 副本缺失只对基线 `install.py` 实际分发的文件（`HOOK_SURFACE` 加 `HOOK_SUPPORT_MODULES`，用 AST 读字面量，不执行）报；技能、agent、命令只比已存在的同名文件；缓存键从目录 mtime 改为两侧每个文件的（大小、mtime）签名 | `hook_core.py` 等不分发的文件缺失是正常状态；用户删掉的命令是用户的选择；就地改一个字节不改目录 mtime（B-1 的场景），按目录 mtime 缓存会漏掉 |
+| 2 | E11 检测 | hook 副本缺失只对基线 `install.py` 实际分发的文件（`PROCESS_HOOKS` 加 `HOOK_SUPPORT_MODULES`，v1.19.0 及以前前者叫 `HOOK_SURFACE`；用 AST 读字面量，不执行）报；技能、agent、命令只比已存在的同名文件；缓存键从目录 mtime 改为两侧每个文件的（大小、mtime）签名 | `hook_core.py` 等不分发的文件缺失是正常状态；用户删掉的命令是用户的选择；就地改一个字节不改目录 mtime（B-1 的场景），按目录 mtime 缓存会漏掉 |
 | 3 | E11 键 | 插件变体的键为 `installed_copy_stale:cc:plugin:<sha8(数量与文件名)>` | 与源码变体同前缀、同一检测器作用域，两种变体互相清除 |
 | 4 | E15 | Codex 安装回执目前没有版本字段：读取 `CODEX_VERSION_FIELDS = ("aiteam_version",)`，标 `TODO(batch C)` 由 Codex 定名；CC 侧只认插件版本，源码安装不判；任一侧缺失按「拿不到数据」处理（不产出、不清除） | 任务书：字段名未定时只判 CC 侧存在与否，任一侧缺失不判 |
 | 5 | §5.9 执行位置 | `config_change` 在 MCP 服务进程里执行（HMAC 密钥是该进程的随机数，一个会话一个进程）；决策事件经新端点 `POST /api/notices/consent` 写入，请求体就是 `kind=consent` 本地记录，和 hook 本地文件走同一个导入函数、按记录 uuid 幂等；API 不可达时追加到 `notice-local.cc.jsonl`，超过 1KB 时目标清单压成数量加 sha256 | 写的是用户目录，MCP 进程本来就在用户侧；两条路径同一 uuid，重复上报只落一条事件 |
@@ -1168,7 +1186,7 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 - 「提示」页签改调 `GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`（kind 为 action/decision、非即时行、active 或暂缓已到期），summary 的 `notices` 与列表 `total` 同源；E08 只参与横幅排序。暂缓到期的判断在分页之前，ledger 选候选时用同一个判断。
 - E10：读取确认之后当场重跑点名检测器（见 E10 一节），不再等同宿主同项目的下一次用户提示。桥接会话在一轮里读完并 ack 的点名因此当场清掉。
 - 卡片按钮：「暂缓 24 小时」加回答按钮（action「已完成」= clear，decision「不用」= dismiss）。decision 的「不用」已随 2026-12-09 裁定删去：E07 不进待处理，见 §5.10。逐条核对：列表里的条目都没有 `clear=once`；clear 之后再次命中都会经 upsert 复活（只有 dismissed 不复活），复活时机见下。
-  - 会话启动时检测：E07、E11、E13、E15、E28、E40；E14 在会话启动和每次 UPS 都检测。
+  - 会话启动时检测：E07、E11、E13、E15、E28、E40、E41；E14 在会话启动和每次 UPS 都检测。
   - 只在按需检测时（`notice_list`、`/os-doctor`）：E16。其 unverified 变体在没有开着的行、但近 7 天有 Codex 事件时按「没有数据」处理，不会复活，要等确认未授信才回来。
   - 本地行：E05、E06、E25、E26、E27 在 hook 下一个会话再次显示并导入时复活；E01 导入即 cleared，不进列表。
   - E28 为 `dedup=once`：行会复活、回到 Dashboard，但终端对同一宿主不再重复显示（与 clear 无关，首次显示后即如此）。E15 为 `cooldown:24`，终端 24 小时内最多再显示一次。
@@ -1209,7 +1227,7 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 | `dedup` | 单位里的行：同 key、同宿主，再加 | 「已送达」指单位里有一行 | 条目 |
 |---|---|---|---|
 | `per_context` | 同会话、同上下文代次 | 送达过 | E08 |
-| `per_session` | 同会话 | 送达过 | E07、E11、E13、E14、E30、E31 |
+| `per_session` | 同会话 | 送达过 | E07、E11、E13、E14、E30、E31、E41 |
 | `once` | 不限会话（key 自带范围，E10 的会话收件箱键含会话 id） | 送达过 | E10、E28、E32、E33、E37、E38、E39 |
 | `cooldown:N` | 不限会话 | 最近 N 小时内送达过，或本会话送达过（每会话至多一次，与原行为相同） | E09、E15、E40 |
 
@@ -1352,7 +1370,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | C3 按代处理 | `per_context` 的单位、额度、顺延表、只给模型说过的表，都按宿主、会话、代次 | 每个请求带 `context_gen` |
 | C4 兼容 | 请求不带 `context_gen` 时按空串，`per_context` 等同 `per_session`；旧服务忽略这个字段，行为与现状相同 | 无 |
 
-### 17.9 条目映射（E01 至 E40）
+### 17.9 条目映射（E01 至 E41）
 
 | 条目 | 类别 | 现在 | 新单位 | 行为变化 |
 |---|---|---|---|---|
@@ -1377,6 +1395,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | E37 `wake_push_intro`、E38 `wake_push_degraded`（任务 0897e062） | 状况，once | 新增 | 范围 | 按本节实现：E37 的 key 带宿主，同 E32；E38 的 key 带宿主与上一次见效之后最早写入的一行 |
 | E39 `session_launch_intro` | 状况，once，只在 startup | 新增 | 宿主 | 同 E32，使用启动回执确认送达 |
 | E40 `legacy_startup_entry` | 状况，冷却 24 小时 | 只计确认 | 宿主和配置 | 入口更新或移除后消除 |
+| E41 `tool_events_blocked` | 状况，每会话 | 新增 | 宿主、配置和目录 | 设置放行、登记改对或升级后消除 |
 
 ### 17.10 库结构与升级
 

@@ -7,13 +7,13 @@ bridging automatic sync between CC sessions and the OS.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -33,34 +33,40 @@ from aiteam.api import (
     session_presence,
     workflow_ingest,
 )
-from aiteam.api.always_load import normalize_tool_name
-from aiteam.api.channel_identity_observer import TOOL as CHANNEL_IDENTITY_TOOL
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver, bare_tool_name
 from aiteam.api.event_bus import EventBus, broadcast
+from aiteam.api.hook_copies import HookCopies
 from aiteam.api.project_context import registered_directory
+from aiteam.api.tool_call_reconcile import ToolCallReconciler
 from aiteam.api.wake_push.observer import WakePushObserver
-from aiteam.clock import ensure_utc, utc_now
-from aiteam.services import codex_rollout_usage, token_attribution, transcript_path
+from aiteam.clock import ensure_utc, parse_utc, utc_now
+from aiteam.services import codex_rollout_usage, token_attribution, tool_call_records, tool_call_text, transcript_path
 from aiteam.services.agent_identity import pick_reusable_row
 from aiteam.services.agent_liveness import automatic_offline_at, source_activity_time
-from aiteam.services.codex_exec_launch_parser import cc_bash_launches
-from aiteam.services.dispatch_capture import DISPATCH_TOOLS, dispatch_records
+from aiteam.services.dispatch_capture import dispatch_records
+from aiteam.services.tool_call_records import WORKFLOW_TOOL, CallPhase, beside
+from aiteam.services.tool_call_text import FILE_EDIT_TOOLS, TOOL_USE_ID_RE
+from aiteam.services.transcript_path import TranscriptRef
 from aiteam.services.usage_buckets import as_claude_buckets
 from aiteam.single_flight import BackgroundJob, KeyedSingleFlight
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.connection import after_unit_of_work
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.tool_call_events import end_event, start_event
+from aiteam.storage.transcript_tool_calls import FROM_TRANSCRIPT
 from aiteam.storage.usage_buckets import UsageBucketStore
 from aiteam.text_safety import clean_text
 from aiteam.types import (
     Agent,
     AgentActivity,
     AgentStatus,
+    DispatchSource,
     Event,
     EventType,
     HarnessId,
+    Team,
     TokenSource,
+    TranscriptBatch,
     UnattributedReason,
     WorkflowRun,
 )
@@ -242,6 +248,10 @@ _CANCELLED_JOB_RECOVERY: dict[str, str] = {
         "rerun by the next CC Bash completion that launches codex exec, or by the next "
         "local plan capture that loads launch tier evidence"
     ),
+    "tool-calls": (
+        "read on from the stored position by the session's next Stop or SessionEnd, or by "
+        "the next start of the service"
+    ),
 }
 
 # SubagentStop 到达时，CC 常常还没把这一轮最后几行写进子 agent 的 transcript：09-15
@@ -333,19 +343,16 @@ REPLAYABLE_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"
 _DEFERRED_LEADER_SOURCES = frozenset({"startup", "clear"})
 # The events that only open or close a CC session; every other event is its activity.
 _SESSION_BOUNDARY_EVENTS = frozenset({"SessionStart", "SessionEnd"})
-_TOOL_USE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 # Longest tool duration accepted from the host; anything else is ignored.
 _MAX_HOST_DURATION_MS = 24 * 60 * 60 * 1000
 # Handled in one write transaction with their receipt (HookTranslator.handles_whole):
 # the tool events a session at work sends several a second.
 _WHOLE_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"})
-# Tools with handling of their own beyond the call's activity row, left out of
-# whole handling unless shown to wait on nothing but the database: a channel identity
-# declaration settles against concurrent ones, a Workflow receipt takes its run's
-# lock; dispatches, plans and questions are recorded beside the call. A Bash call
-# that launches Codex is left out by its command (cc_bash_launches): its handling
-# reads files.
-_NOT_WHOLE_TOOLS = frozenset({CHANNEL_IDENTITY_TOOL, "Workflow", *DISPATCH_TOOLS, "ExitPlanMode", "AskUserQuestion"})
+# A call that leaves more than its activity row (tool_call_records.leaves_records) is left
+# out of whole handling unless shown to wait on nothing but the database, as these are: a
+# channel identity declaration settles against concurrent ones, a Workflow receipt takes
+# its run's lock, a Bash call that launches Codex reads files.
+_WHOLE_WITH_RECORDS = frozenset({"TaskStop", "meeting_create", "task_run"})
 # How often tool events move an agent's last activity forward. They come several a
 # second; what reads the time (liveness, idle and offline judgments) counts minutes.
 _TOUCH_EVERY = timedelta(seconds=60)
@@ -360,15 +367,20 @@ async def _push(event: Event | None) -> None:
 
 @dataclass(frozen=True)
 class HookReplay:
-    """A validated redelivery marker."""
+    """An event handled after it happened: a validated redelivery marker, or an event read
+    from a transcript (aiteam.api.tool_call_reconcile), which is not news to anybody."""
 
     origin_at: datetime
-    attempt: int | None
-    origin_valid: bool
+    attempt: int | None = None
+    origin_valid: bool = True
+    from_transcript: bool = False
 
-    def stamp(self) -> dict:
-        return {"origin_at": self.origin_at.isoformat(), "attempt": self.attempt,
-                "origin_valid": self.origin_valid}
+    def marks(self) -> dict:
+        """What the data of an event recorded meanwhile says about that."""
+        if self.from_transcript:
+            return FROM_TRANSCRIPT
+        return {"hook_replay": {"origin_at": self.origin_at.isoformat(), "attempt": self.attempt,
+                                "origin_valid": self.origin_valid}}
 
 
 def parse_hook_replay(value: object, now: datetime) -> HookReplay | None:
@@ -406,11 +418,21 @@ _HOOK_HANDLED: ContextVar[tuple[asyncio.Task | None, HookReplay | None, datetime
 )
 
 
-class _ReplayEventBus:
-    """EventBus view for a redelivered hook being handled by this task.
+@contextmanager
+def _handling(replay: HookReplay | None, arrived: datetime) -> Iterator[None]:
+    """What this task records in the block is of a hook event that came at ``arrived``, or of ``replay``."""
+    token = _HOOK_HANDLED.set((asyncio.current_task(), replay, arrived))
+    try:
+        yield
+    finally:
+        _HOOK_HANDLED.reset(token)
 
-    Stamps the replay marker onto each event's data, with the event dated at the
-    hook's origin time.
+
+class _ReplayEventBus:
+    """EventBus view for a replayed hook being handled by this task.
+
+    Puts the replay's marks onto each event's data, with the event dated at the hook's
+    origin time. An event read from a transcript is stored without telling the browsers.
     """
 
     def __init__(self, bus: EventBus, replay: HookReplay) -> None:
@@ -419,8 +441,10 @@ class _ReplayEventBus:
 
     async def emit(self, event_type: str, source: str, data: dict, *args, **kwargs):
         if isinstance(data, dict):
-            data = {**data, "hook_replay": self._replay.stamp()}
+            data = {**data, **self._replay.marks()}
         kwargs.setdefault("timestamp", self._replay.origin_at)
+        if self._replay.from_transcript:
+            kwargs["tell"] = False
         return await self._bus.emit(event_type, source, data, *args, **kwargs)
 
     def __getattr__(self, name: str):
@@ -430,12 +454,10 @@ class _ReplayEventBus:
 class HookTranslator:
     """Translates Claude Code hook events into OS system operations."""
 
-    # File edit tool names, used for conflict detection
-    _FILE_EDIT_TOOLS = frozenset({"Edit", "Write"})
-
     def __init__(self, repo: StorageRepository, event_bus: EventBus) -> None:
         self.repo = repo
         self.event_bus = event_bus
+        self.copies = HookCopies()  # read by aiteam.api.hook_ingest, before an event gets here
         self._file_tracker = _FileEditTracker()
         self._prompt_template: str | None = None
         # pending_spans: key = "{agent_id}:{session_id}:{tool_name}"
@@ -447,9 +469,6 @@ class HookTranslator:
         self._agent_touch: dict[str, datetime] = {}
         # Last known cwd from hook payload (for project matching)
         self._last_cwd: str = ""
-        # I3a: PreToolUse(Workflow) 解析出的静态计划暂存（session_id -> plan），
-        # 供 PostToolUse(Workflow) 回执补齐 name/phases/planned_agent_count。
-        self._workflow_plans: dict[str, dict] = {}
         # Leader 主会话用量采集的节流器（token 归因 v1 阶段 4）。进程内状态，
         # 丢了不影响正确性——落库是覆写，重测幂等。
         self._usage_meter = leader_usage.SessionUsageMeter()
@@ -524,6 +543,18 @@ class HookTranslator:
             return active[1]
         return None
 
+    def _from_transcript(self) -> bool:
+        """Whether the event this task is handling was read from a transcript, and so may be long over."""
+        replay = self._replay()
+        return replay is not None and replay.from_transcript
+
+    def _at_work(self, **fields: object) -> dict:
+        """``fields`` of an agent this event is of, and that it is at work now. An event of the past,
+        redelivered or read from a transcript, does not say that: ``fields`` alone."""
+        if self._replay() is not None:
+            return fields
+        return {"status": "busy", **fields, "last_active_at": utc_now()}
+
     def _event_time(self) -> datetime:
         """When the hook being handled happened: its origin time if redelivered, else when it arrived."""
         active = _HOOK_HANDLED.get()
@@ -539,14 +570,14 @@ class HookTranslator:
         across another wait: a CC tool event of a session whose Leader and channel
         identity this process already knows (their first sighting resolves the
         project directory and serializes the Leader's birth), for a tool whose
-        handling is the activity row alone (_NOT_WHOLE_TOOLS). A Codex event first
-        takes its root thread's identity lock.
+        handling writes the activity row alone, or no more than _WHOLE_WITH_RECORDS do.
+        A Codex event first takes its root thread's identity lock.
         """
         session_id = payload.get("session_id")
         return (payload.get("harness") != HarnessId.CODEX
                 and payload.get("hook_event_name") in _WHOLE_EVENTS
-                and bare_tool_name(payload.get("tool_name")) not in _NOT_WHOLE_TOOLS
-                and not cc_bash_launches(payload)
+                and (not tool_call_records.leaves_records(payload)
+                     or bare_tool_name(payload.get("tool_name")) in _WHOLE_WITH_RECORDS)
                 and session_id in self._sessions_with_leader
                 and self._channel_identity.knows(session_id))
 
@@ -574,11 +605,8 @@ class HookTranslator:
             )
         if replay is not None and payload.get("hook_event_name") not in REPLAYABLE_EVENTS:
             return {"status": "skipped", "reason": "replay_unsupported_event"}
-        handled = _HOOK_HANDLED.set((asyncio.current_task(), replay, arrived))
-        try:
+        with _handling(replay, arrived):
             return await self._handle_event(payload)
-        finally:
-            _HOOK_HANDLED.reset(handled)
 
     async def _handle_event(self, payload: dict) -> dict:
         """Dispatch one hook payload to its handler."""
@@ -986,12 +1014,7 @@ class HookTranslator:
         if cc_agent_id:
             existing = await self.repo.find_agent_by_cc_id(cc_agent_id)
             if existing:
-                updates: dict = {
-                    "status": "busy",
-                    "session_id": session_id,
-                    "last_active_at": utc_now(),
-                }
-                await self.repo.update_agent(existing.id, **updates)
+                await self.repo.update_agent(existing.id, **self._at_work(session_id=session_id))
                 return {"status": "updated", "agent_id": existing.id, "kind": "workflow"}
 
         # 2. Resolve the workflow run -> team key (strict 1:1; fall back to session).
@@ -1044,7 +1067,7 @@ class HookTranslator:
                     {"team_id": team.id, "name": team_key, "kind": "workflow"},
                 )
         else:
-            await self._reactivate_workflow_team(team)
+            await self._revive_if_completed(team, "new workflow member or run")
 
         # 5. Register this internal agent as a distinct member (unique name per cc id).
         member_name = f"wf-{(cc_agent_id or session_id or 'anon')[:10]}"
@@ -1069,20 +1092,11 @@ class HookTranslator:
             existing = await self.repo.find_agent_by_cc_id(cc_agent_id)
             if existing is None:
                 raise
-            claim_updates: dict = {
-                "status": "busy",
-                "session_id": session_id,
-                "project_id": project_id,
-                "last_active_at": utc_now(),
-            }
-            await self.repo.update_agent(existing.id, **claim_updates)
+            await self.repo.update_agent(
+                existing.id, **self._at_work(session_id=session_id, project_id=project_id))
             return {"status": "updated", "agent_id": existing.id, "kind": "workflow"}
         await self.repo.update_agent(
-            new_agent.id,
-            status="busy",
-            project_id=project_id,
-            last_active_at=utc_now(),
-        )
+            new_agent.id, **self._at_work(project_id=project_id, last_active_at=self._event_time()))
         await self.event_bus.emit(
             "decision.agent_created",
             f"agent:{new_agent.id}",
@@ -1094,23 +1108,6 @@ class HookTranslator:
             "team_id": team.id,
             "kind": "workflow",
         }
-
-    async def _reactivate_workflow_team(self, team: object) -> None:
-        """Re-open a closed workflow team that a new subagent just joined.
-
-        A ``workflow-session-<sid8>`` shell is reachable by name forever, so a long
-        lived session can register into one the reaper already closed (its previous
-        runs having settled). Members landing in a ``completed`` team are invisible to
-        every active-only view; the reaper's contradiction self-heal catches it within
-        a tick, but joining is the exact moment we know the team is in use again.
-        Best-effort: a failure here just falls back to that self-heal.
-        """
-        if team is None or not str(getattr(team, "status", "")).endswith("completed"):
-            return
-        try:
-            await self.repo.update_team(team.id, status="active")
-        except Exception:  # noqa: BLE001 — 复活失败由 reaper 的矛盾态自愈兜底
-            logger.debug("workflow team reactivation failed team=%s", getattr(team, "id", "?"))
 
     async def _promote_workflow_team(self, agent: object, payload: dict) -> None:
         """Re-key a workflow subagent from the session-fallback team to its per-run team.
@@ -1262,9 +1259,7 @@ class HookTranslator:
                         "liveness_reason": "offline_requires_fresh_activity"}
             # Already registered -> update status, bind session and CC agent ID
             update_fields: dict = {
-                "status": "busy",
-                "session_id": session_id,
-                "last_active_at": utc_now(),
+                **self._at_work(session_id=session_id),
                 **self._codex_harness_fields(payload, existing),
             }
             # Never blank out an existing binding: cc_tool_use_id is this row's
@@ -1343,9 +1338,7 @@ class HookTranslator:
                 return {"status": "updated", "agent_id": existing.id,
                         "liveness_reason": "offline_requires_fresh_activity"}
             late_fields: dict = {
-                "status": "busy",
-                "session_id": session_id,
-                "last_active_at": utc_now(),
+                **self._at_work(session_id=session_id),
                 **self._codex_harness_fields(payload, existing),
             }
             if cc_agent_id:
@@ -1392,11 +1385,9 @@ class HookTranslator:
             system_prompt=auto_system_prompt,
             harness=_payload_harness(payload),
         )
-        # create_agent defaults to status=waiting, immediately set to busy
+        # create_agent defaults to status=waiting; an agent at work is set to busy
         update_kwargs: dict = {
-            "status": "busy",
-            "project_id": agent_project_id,
-            "last_active_at": utc_now(),
+            **self._at_work(project_id=agent_project_id, last_active_at=self._event_time()),
             **self._codex_harness_fields(payload, new_agent),
         }
         if auto_task:
@@ -1444,6 +1435,7 @@ class HookTranslator:
         cc_agent_id = payload.get("agent_id", "")
         agent_name = payload.get("agent_type", "")
         session_id = payload.get("session_id", "")
+        self._reconcile_tool_calls(payload.get("agent_transcript_path"))
 
         updated: list[str] = []
         if cc_agent_id:
@@ -1667,11 +1659,6 @@ class HookTranslator:
                 existing_team.id,
                 existing_team.status,
             )
-            # Auto-revive completed team if a new agent is joining — keeps
-            # team.status consistent with reality (busy member exists).
-            # Without this, agents end up "in a historical team" on the
-            # dashboard, which confused the user when ecosystem-indexer
-            # registered into a closed phase1-impl.
             # 项目补绑（2026-07-25 实锤：wenge 队 project_id 为空，前端项目视图筛不到，
             # 4 个在跑 agent 全盲）。旧逻辑只在建队时绑项目——建队那一刻若 Leader 尚未
             # 注册（或 owner 会话 id 与 CC 内部团队名不同源）就绑不上，且此后永无补绑
@@ -1690,21 +1677,7 @@ class HookTranslator:
                         "CC team mapping: back-filled project %s onto team '%s'",
                         pid, cc_team_name,
                     )
-            if existing_team.status == "completed":
-                await self.repo.update_team(existing_team.id, status="active")
-                logger.warning(
-                    "Team '%s' was completed; auto-revived to active because "
-                    "a new agent (cc_team_name=%s) is registering.",
-                    cc_team_name, cc_team_name,
-                )
-                await self.event_bus.emit(
-                    "team.auto_revived",
-                    f"team:{existing_team.id}",
-                    {"team_id": existing_team.id, "team_name": cc_team_name,
-                     "reason": "new agent registration on completed team"},
-                )
-                existing_team.status = "active"
-            return existing_team
+            return await self._revive_if_completed(existing_team, "new agent registration on completed team")
 
         # 2. Auto-create same-name OS team. Stamp owner_session_id so SessionEnd
         # only closes teams owned by the ending session (fleet-layer design §5,
@@ -1928,58 +1901,6 @@ class HookTranslator:
             return tool_input.get("file_path", "") or tool_input.get("path", "")
         return ""
 
-    # Tools whose interesting field is neither description nor command, so the
-    # generic fallback stringifies the whole input and truncates at 200 chars —
-    # which for these is a wall of JSON that says nothing. Each entry names the
-    # field that actually identifies the call.
-    _SUMMARY_FIELDS: dict[str, tuple[str, ...]] = {
-        "Skill": ("skill", "args"),
-        "SendMessage": ("summary", "to"),
-        "TaskCreate": ("subject", "description"),
-        "TaskUpdate": ("subject", "status", "owner"),
-        "TaskGet": ("taskId",),
-        "TaskStop": ("taskId", "reason"),
-        "AskUserQuestion": ("question",),
-        "ExitPlanMode": ("plan",),
-        "EnterWorktree": ("name", "path"),
-        "ExitWorktree": ("name", "path"),
-        "WebFetch": ("url", "prompt"),
-        "WebSearch": ("query",),
-        "ToolSearch": ("query",),
-    }
-
-    def _extract_input_summary(self, tool_name: str, tool_input: dict | str) -> str:
-        """Extract summary from tool input - file edit tools prioritize storing file_path.
-
-        The summary is one line in the activity feed, written from the host's payload
-        with no author to refuse it, so it gets the single-line rule (clean_text).
-        """
-        return clean_text(self._raw_input_summary(tool_name, tool_input))
-
-    def _raw_input_summary(self, tool_name: str, tool_input: dict | str) -> str:
-        if isinstance(tool_input, dict):
-            if tool_name in self._FILE_EDIT_TOOLS:
-                return (
-                    tool_input.get("file_path", "")
-                    or tool_input.get("path", "")
-                    or tool_input.get("description", "")
-                    or str(tool_input)[:200]
-                )
-            for key in self._SUMMARY_FIELDS.get(tool_name, ()):
-                value = tool_input.get(key)
-                if value:
-                    return str(value)[:200]
-            return (
-                tool_input.get("description", "")
-                or tool_input.get("command", "")
-                or tool_input.get("file_path", "")
-                or tool_input.get("pattern", "")
-                or str(tool_input)[:200]
-            )
-        if isinstance(tool_input, str):
-            return tool_input[:200]
-        return ""
-
     async def _check_file_edit_conflict(
         self,
         tool_name: str,
@@ -1996,7 +1917,7 @@ class HookTranslator:
         3. Conflict severity grading: 2 agents editing same file vs 3+ agents
         4. Records to tracker for hotspot statistics
         """
-        if tool_name not in self._FILE_EDIT_TOOLS:
+        if tool_name not in FILE_EDIT_TOOLS:
             return
 
         file_path = self._extract_file_path(tool_input)
@@ -2085,7 +2006,7 @@ class HookTranslator:
             for act in activities:
                 if act.timestamp and act.timestamp < cutoff:
                     break
-                if act.tool_name not in self._FILE_EDIT_TOOLS:
+                if act.tool_name not in FILE_EDIT_TOOLS:
                     continue
                 # Improved: exact file_path matching (normalized path separators)
                 act_summary = (act.input_summary or "").replace("\\", "/")
@@ -2195,23 +2116,61 @@ class HookTranslator:
             return None
         for key in ("tool_call_id", "tool_use_id"):
             value = payload.get(key)
-            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", value):
+            if isinstance(value, str) and TOOL_USE_ID_RE.fullmatch(value):
                 return value
         return None
 
-    async def _observe_exec_launch(self, payload: dict, agent) -> None:
-        if payload.get("tool_name") != "Bash" or payload.get("harness") == "codex":
-            return
-        try:
-            from aiteam.services import codex_exec_launch
+    async def _record_beside(self, phase: CallPhase, payload: dict, agent: Agent | None) -> None:
+        """What this moment of a tool call leaves beside its activity row (services.tool_call_records).
 
-            completed = await codex_exec_launch.observe_cc_bash_launch(
-                self.repo._db_url, payload, at=self._event_time(),
-                project_id=agent.project_id if agent else None,
-            )
-        except Exception as error:  # noqa: BLE001 - observation must never block caller execution
-            logger.warning("Codex launch observation unavailable (%s)", type(error).__name__)
+        Written before the row, which thus says that these are there: what it does not say
+        is made up for from the transcript (aiteam.api.tool_call_reconcile). Each is
+        identified by the call, so writing it again, or twice at once, leaves one.
+        """
+        if not tool_call_records.leaves_records(payload):
             return
+        if payload.get("tool_name") == WORKFLOW_TOOL:
+            with beside("workflow run", payload):
+                await self._observe_workflow_call(phase, payload)
+        with beside("Codex launch", payload):
+            await self._observe_exec_launch(payload, agent)
+        if phase == "end":
+            with beside("dispatch", payload):
+                await self._record_dispatches(payload, agent)
+        with beside("event", payload):
+            if (event := tool_call_records.call_event(phase, payload)) is not None:
+                event_type, data = event
+                await self._emit_for_call(payload, event_type, f"session:{data['session_id']}", data)
+
+    async def _emit_for_call(self, payload: dict, event_type: str, source: str, data: dict, **entity: str) -> None:
+        """Emit an event a tool call makes once, however often the call is handled."""
+        call_id = self._cc_tool_use_id(payload)
+        await self.event_bus.emit(
+            event_type, source, data, **entity,
+            event_id=row_ids.cc_tool_event_id(payload.get("session_id", ""), call_id, event_type) if call_id else None,
+        )
+
+    async def _observe_workflow_call(self, phase: CallPhase, payload: dict) -> None:
+        """The planned roster at the call (the run's skeleton is seen before any agent works), and
+        the run itself once the receipt names it."""
+        session_id = payload.get("session_id", "")
+        tool_input = payload.get("tool_input")
+        plan = self._parse_workflow_plan(str(tool_input.get("script", "")) if isinstance(tool_input, dict) else "")
+        if phase == "start":
+            await self._emit_for_call(
+                payload, EventType.WORKFLOW_PLANNED.value, f"session:{session_id}", {"session_id": session_id, **plan})
+        elif phase == "end":
+            await self._ingest_workflow_receipt(payload, session_id, payload.get("tool_response", {}), plan)
+
+    async def _observe_exec_launch(self, payload: dict, agent: Agent | None) -> None:
+        if payload.get("tool_name") != "Bash" or payload.get("harness") == HarnessId.CODEX:
+            return
+        from aiteam.services import codex_exec_launch
+
+        completed = await codex_exec_launch.observe_cc_bash_launch(
+            self.repo._db_url, payload, at=self._event_time(),
+            project_id=agent.project_id if agent else None,
+        )
         if completed:
             # Log headers and the native state database are read after the response.
             db_url = self.repo._db_url
@@ -2240,35 +2199,11 @@ class HookTranslator:
         agent_name = payload.get("agent_type", "")
         tool_input = payload.get("tool_input", {})
 
-        input_summary = self._extract_input_summary(tool_name, tool_input)
-
-        # Step 4 — pre-register the planned roster when a Workflow is launched.
-        # The script is in tool_input.script (confirmed); parse meta.phases (declarative,
-        # 100% knowable) + literal agent() calls so the run's skeleton is visible BEFORE
-        # any agent starts working (esp. serial later phases). Dynamic fan-out size is runtime.
-        if tool_name == "Workflow" and isinstance(tool_input, dict):
-            try:
-                plan = self._parse_workflow_plan(str(tool_input.get("script", "")))
-                # I3a: 暂存计划供 PostToolUse 回执补齐（wf_id 此刻还不可见）。
-                if session_id:
-                    self._workflow_plans[session_id] = plan
-                await self.event_bus.emit(
-                    "workflow.planned",
-                    f"session:{session_id}",
-                    {
-                        "session_id": session_id,
-                        "name": plan["name"],
-                        "phases": plan["phases"],
-                        "literal_agent_count": plan["literal_agent_count"],
-                        "dynamic_nodes": plan["dynamic_nodes"],
-                    },
-                )
-            except Exception:  # noqa: BLE001 — pre-registration must never block the call
-                pass
+        input_summary = tool_call_text.input_summary(tool_name, tool_input)
 
         # Resolve which agent this tool call belongs to (supports cc_id exact match + name fallback)
         target_agent = await self._resolve_agent(cc_agent_id, agent_name, session_id)
-        await self._observe_exec_launch(payload, target_agent)
+        await self._record_beside("start", payload, target_agent)
 
         liveness_reason = None
         replayed = self._replay() is not None
@@ -2356,62 +2291,6 @@ class HookTranslator:
         else:
             await self._show_unrecorded_call(payload, "start", input_summary)
 
-        # Decision events below match on the BARE tool name: CC sends the client-side
-        # full name (mcp__ai-team-os__meeting_create), so the old bare literals could
-        # never match — and the old `meeting_start` literal is not even a real tool
-        # name (the tool is meeting_create), so that branch was doubly dead.
-        # (2026-07-27 batch 3.)
-        bare_tool = normalize_tool_name(tool_name)
-
-        # 中止观测:CC 在中止侧不给任何 hook（不存在 TaskStop/TaskAborted 事件,
-        # Esc 打断也无声）,唯一能看见"任务被停掉"的地方就是 TaskStop **工具调用**。
-        # 实测中止是主路径——TaskStop 40 次且持续在用,TaskCreate 14 次且 7/8 后归零
-        # （新版 CC 里后台 subagent 即 task,停 agent 走的就是它）。把它从五万条
-        # cc.tool_use 里拎成一等事件,中止信号才查得到。
-        if bare_tool == "TaskStop" and isinstance(tool_input, dict):
-            await self.event_bus.emit(
-                EventType.CC_TASK_STOPPED.value,
-                f"session:{session_id}",
-                {
-                    "session_id": session_id,
-                    "cc_task_id": str(tool_input.get("taskId") or ""),
-                    "reason": str(tool_input.get("reason") or ""),
-                    "agent_name": payload.get("agent_type", ""),
-                },
-            )
-
-        # Decision event: meeting created (meeting_create tool call)
-        if bare_tool == "meeting_create" and isinstance(tool_input, dict):
-            await self.event_bus.emit(
-                "decision.meeting_started",
-                f"session:{session_id}",
-                {
-                    "agent_name": payload.get("agent_type", ""),
-                    "topic": tool_input.get("topic", ""),
-                    "participants": tool_input.get("participants", []),
-                    "rationale": tool_input.get("purpose", "")[:200],
-                    "alternatives": [],
-                    "outcome": "pending",
-                    "session_id": session_id,
-                },
-            )
-
-        # Decision event: task assigned (task_run tool call)
-        if bare_tool == "task_run" and isinstance(tool_input, dict):
-            await self.event_bus.emit(
-                "decision.task_assigned",
-                f"session:{session_id}",
-                {
-                    "agent_name": payload.get("agent_type", ""),
-                    "task_title": tool_input.get("title", tool_input.get("task", "")),
-                    "assigned_to": tool_input.get("agent_name", tool_input.get("assigned_to", "")),
-                    "rationale": tool_input.get("description", "")[:200],
-                    "alternatives": [],
-                    "outcome": "pending",
-                    "session_id": session_id,
-                },
-            )
-
         result = {"decision": "allow"}
         if liveness_reason:
             result["liveness_reason"] = liveness_reason
@@ -2432,38 +2311,18 @@ class HookTranslator:
         # Leader 活性：工具事件在流 = 对话进行中（60s 节流，见 _touch_session_leader）
         await self._touch_session_leader(session_id, payload=payload)
 
-        input_summary = self._extract_input_summary(tool_name, tool_input)
+        input_summary = tool_call_text.input_summary(tool_name, tool_input)
 
-        # Extract output summary: the host's payload with no author to refuse, so it
-        # gets the single-line rule, like the input summary.
-        output_summary = ""
-        if isinstance(tool_response, dict):
-            output_summary = (
-                tool_response.get("stdout", "")
-                or tool_response.get("stderr", "")
-                or str(tool_response)[:500]
-            )
-            output_summary = output_summary[:500]
-        elif isinstance(tool_response, str):
-            output_summary = tool_response[:500]
-        output_summary = clean_text(output_summary)
+        output_summary = tool_call_text.output_summary(tool_response)
         if payload.get("harness") == "codex" and payload.get("_codex_completion_replay") is True:
             output_summary = ""
         codex_activity = None
-
-        # I3a: Workflow 启动回执 → run 骨架(running) + workflow.started（关联锚点，非完成态）。
-        if tool_name == "Workflow":
-            try:
-                await self._ingest_workflow_receipt(payload, session_id, tool_response)
-            except Exception:  # noqa: BLE001 — 观测摄取绝不阻塞 hook 返回
-                logger.warning("workflow receipt ingest failed", exc_info=True)
 
         # Resolve which agent this tool call belongs to (supports cc_id exact match + name fallback)
         agent_name = payload.get("agent_type", "")
         target_agent = await self._resolve_agent(cc_agent_id, agent_name, session_id)
 
-        await self._observe_exec_launch(payload, target_agent)
-        await self._record_dispatches(payload, target_agent)
+        await self._record_beside("end", payload, target_agent)
 
         liveness_reason = None
         if target_agent:
@@ -2498,7 +2357,6 @@ class HookTranslator:
 
         if target_agent is None or (payload.get("harness") == "codex" and codex_activity is None):
             await self._show_unrecorded_call(payload, "end", input_summary)
-        await self._record_notable_call(payload, session_id, tool_name, tool_response)
         if payload.get("harness") == "codex":
             return {
                 "status": "recorded", "completion_recorded": codex_activity is not None,
@@ -2511,32 +2369,25 @@ class HookTranslator:
             result["liveness_reason"] = liveness_reason
         return result
 
-    async def _record_dispatches(self, payload: dict, caller) -> None:
+    async def _record_dispatches(self, payload: dict, caller: Agent | None) -> None:
         """Dispatch, wake and handback records of this tool call (services.dispatch_capture).
 
-        Idempotent by id, so a redelivered event adds nothing. A failure is logged
-        and swallowed: recording never holds up the hook's reply.
+        Idempotent by id: keyed by the activity row of the call, which the history
+        backfill reads back as well.
         """
-        if payload.get("tool_name") not in DISPATCH_TOOLS:
-            return
-        # Keyed by the activity row of this call, which the backfill reads back as well.
         session_id = payload.get("session_id", "")
         activity_id = None
         if cc_call := self._cc_tool_use_id(payload):
             activity_id = row_ids.cc_tool_activity_id(session_id, cc_call)
         elif caller and (codex_call := self._codex_tool_call_id(payload)):
             activity_id = row_ids.codex_tool_activity_id(caller.id, session_id, codex_call)
-        try:
-            records = dispatch_records(
-                payload, caller_agent_id=caller.id if caller else None,
-                activity_id=activity_id, at=self._event_time(),
-            )
-            if records:
-                repository = AgentDispatchRepository(self.repo.db_url)
-                for record in records:
-                    await repository.record(record)
-        except Exception:  # noqa: BLE001 - observation never blocks the hook
-            logger.warning("dispatch record failed for %s", payload.get("tool_name"), exc_info=True)
+        records = dispatch_records(
+            payload, caller_agent_id=caller.id if caller else None, activity_id=activity_id, at=self._event_time(),
+            source=DispatchSource.BACKFILL if self._from_transcript() else DispatchSource.HOOK,
+        )
+        repository = AgentDispatchRepository(self.repo.db_url)
+        for record in records:
+            await repository.record(record)
 
     @staticmethod
     def _cc_tool_use_id(payload: dict) -> str | None:
@@ -2544,7 +2395,7 @@ class HookTranslator:
         if payload.get("harness") == "codex":
             return None
         value = payload.get("tool_use_id")
-        if isinstance(value, str) and _TOOL_USE_ID_RE.fullmatch(value):
+        if isinstance(value, str) and TOOL_USE_ID_RE.fullmatch(value):
             return value
         return None
 
@@ -2592,7 +2443,7 @@ class HookTranslator:
             extras |= {"tool_call_id": self._codex_tool_call_id(payload),
                        "completion_observed_at": self._codex_completion_observed_at(payload)}
         if (replay := self._replay()) is not None:
-            extras["hook_replay"] = replay.stamp()
+            extras |= replay.marks()
         return extras
 
     @staticmethod
@@ -2678,18 +2529,17 @@ class HookTranslator:
         cc_agent_id = payload.get("agent_id", "")
         tool_input = payload.get("tool_input", {})
         interrupted = payload.get("is_interrupt") is True
-        error = payload.get("error")
-        error = clean_text(error) if isinstance(error, str) else ""
+        error = tool_call_text.clean_error(payload.get("error"))
         if interrupted:
             error = f"interrupted: {error}" if error else "interrupted"
-        error = error or "failed"
+        error = error or tool_call_text.FAILED
 
         await self._touch_session_leader(session_id, payload=payload)
-        input_summary = self._extract_input_summary(tool_name, tool_input)
+        input_summary = tool_call_text.input_summary(tool_name, tool_input)
         target_agent = await self._resolve_agent(
             cc_agent_id, payload.get("agent_type", ""), session_id,
         )
-        await self._observe_exec_launch(payload, target_agent)
+        await self._record_beside("failure", payload, target_agent)
         liveness_reason = None
         if target_agent:
             liveness_reason = await self._self_heal_agent(
@@ -2707,106 +2557,6 @@ class HookTranslator:
         if liveness_reason:
             result["liveness_reason"] = liveness_reason
         return result
-
-    # SendMessage 的正文上限。队友之间的消息可以很长（派工书动辄数千字），完整
-    # 存有价值但不能无界——超出部分截断，真实长度另记 message_chars。
-    _MESSAGE_BODY_CAP = 4000
-
-    async def _record_notable_call(
-        self, payload: dict, session_id: str, tool_name: str, tool_response: object
-    ) -> None:
-        """三类工具调用值得从 cc.tool_complete 的洪流里单拎出来完整留档。
-
-        - **ExitPlanMode**：``tool_input.plan`` 是 Leader 已经想清楚、正要请示
-          用户的整套方案。它此前只以截断 200 字的 input_summary 存在于活动流里，
-          方案正文当场丢失。
-        - **AskUserQuestion**：人审裁决的原始现场——问了什么、用户选了哪个。
-          30 天 27 次，条条是后来所有工作的依据，此前同样只剩一句截断的摘要。
-        - **SendMessage**：CC 原生队友私信，30 天 279 次。邮箱由 CC 自管，
-          OS 的定位是**只读镜像**——所以镜到事件流，**不写进
-          channel_messages**：那张表是 OS 自有广播频道（已规划未启用），
-          与队友私信语义不同，合流会把两条通道的边界糊掉且不可逆。
-          收件人只在这里有记录，cc.tool_use 只存工具名与一句摘要。
-
-        三者都低频，正文值得完整留下（对比：心跳一天上万条，本批刚停掉）。
-        失败一律静默——记账不能反过来阻塞工具返回。
-        """
-        if tool_name not in ("ExitPlanMode", "AskUserQuestion", "SendMessage"):
-            return
-        tool_input = payload.get("tool_input") or {}
-        if not isinstance(tool_input, dict):
-            return
-        try:
-            if tool_name == "ExitPlanMode":
-                plan = str(tool_input.get("plan") or "")
-                if not plan:
-                    return
-                await self.event_bus.emit(
-                    "decision.plan_presented",
-                    f"session:{session_id}",
-                    {
-                        "session_id": session_id,
-                        "agent_name": payload.get("agent_type", ""),
-                        "plan": plan,
-                        "plan_chars": len(plan),
-                    },
-                )
-                return
-            if tool_name == "SendMessage":
-                body = tool_input.get("message")
-                body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
-                await self.event_bus.emit(
-                    "cc.message_sent",
-                    f"session:{session_id}",
-                    {
-                        "session_id": session_id,
-                        "sender": payload.get("agent_type", ""),
-                        "recipient": str(tool_input.get("to") or ""),
-                        "summary": str(tool_input.get("summary") or "")[:200],
-                        "message": body[: self._MESSAGE_BODY_CAP],
-                        "message_chars": len(body),
-                    },
-                )
-                return
-            # AskUserQuestion 的真实载荷是**复数 questions 数组**（每项 question /
-            # header / options），此前只读单数 tool_input["question"]，于是生产 6 条
-            # 人审裁决记录 question/options 全空、真内容全塞在 answer JSON 里。
-            # 单数形态保留兜底。
-            questions = tool_input.get("questions")
-            headers: list[str] = []
-            if isinstance(questions, list) and questions:
-                texts: list[str] = []
-                options: list = []
-                for item in questions:
-                    if not isinstance(item, dict):
-                        continue
-                    texts.append(str(item.get("question") or ""))
-                    if item.get("header"):
-                        headers.append(str(item["header"]))
-                    item_options = item.get("options")
-                    if isinstance(item_options, list):
-                        options.extend(item_options)
-                question = "\n".join(t for t in texts if t)
-                question_count = len(texts)
-            else:
-                question = str(tool_input.get("question") or "")
-                options = tool_input.get("options") or []
-                question_count = 1 if question else 0
-            await self.event_bus.emit(
-                "decision.user_asked",
-                f"session:{session_id}",
-                {
-                    "session_id": session_id,
-                    "agent_name": payload.get("agent_type", ""),
-                    "question": question,
-                    "question_count": question_count,
-                    "headers": headers,
-                    "options": options,
-                    "answer": tool_response if isinstance(tool_response, (str, dict, list)) else "",
-                },
-            )
-        except Exception:  # noqa: BLE001
-            logger.debug("decision moment capture failed for %s", tool_name, exc_info=True)
 
     async def _on_worktree_event(self, payload: dict) -> dict:
         """WorktreeCreate / WorktreeRemove — 隔离工作区的出生与消失。
@@ -2832,7 +2582,7 @@ class HookTranslator:
         return {"status": "recorded"}
 
     async def _ingest_workflow_receipt(
-        self, payload: dict, session_id: str, tool_response: object
+        self, payload: dict, session_id: str, tool_response: object, plan: dict,
     ) -> None:
         """PostToolUse(Workflow) 回执 → run 骨架(running) + workflow.started + best-effort 文件 ingest.
 
@@ -2852,8 +2602,6 @@ class HookTranslator:
         if not wf_id:
             return
 
-        plan = self._workflow_plans.get(session_id, {})
-
         # 关联既有 workflow-<wf_id> 团队；没有就认养本会话的 session 兜底队——
         # 本 run 早到的 agent 都挂在那里，回执是第一个拿到 wf_id 的时点，就地补链，
         # 否则 live 全程 run.team_id 与 team.config.workflow_run_id 双向皆空
@@ -2868,7 +2616,7 @@ class HookTranslator:
             if fallback is not None and fb_wf in (None, "", wf_id):
                 team = fallback
                 fallback = None  # 已认养整队，无需再迁成员
-                await self._reactivate_workflow_team(team)
+                await self._revive_if_completed(team, "new workflow member or run")
         team_id = team.id if team else None
         project_id = (getattr(team, "project_id", None) or "") if team else ""
         if not project_id:
@@ -2965,9 +2713,8 @@ class HookTranslator:
             except Exception:  # noqa: BLE001
                 pass
 
-        await self.event_bus.emit(
-            "workflow.started",
-            f"workflow:{wf_id}",
+        await self._emit_for_call(
+            payload, EventType.WORKFLOW_STARTED.value, f"workflow:{wf_id}",
             {
                 "wf_id": wf_id,
                 "name": run.name,
@@ -2986,7 +2733,10 @@ class HookTranslator:
             entity_type="workflow",
         )
 
-        # best-effort：回执返回时文件多半未落地 → no-op；万一已落地则直接完成入库。
+        # best-effort：回执返回时文件多半未落地 → no-op；万一已落地则直接完成入库。补账读到的回执不在此入库：
+        # 完成事件会被记成回执那一刻，留给 reaper 按 running 骨架去读。
+        if self._from_transcript():
+            return
         jp = workflow_ingest.run_json_path_from_transcript_dir(
             receipt.get("transcript_dir", ""), wf_id
         )
@@ -3273,11 +3023,7 @@ class HookTranslator:
             # unbound (the "7 orphan rows"). One cwd per session makes this stable.
             # A redelivered hook happened in the past and must not move liveness
             # (see HOOK_REPLAY_FIELD): the row is born waiting, for a live event to heal.
-            if self._replay() is None:
-                liveness: dict = {"status": "busy", "last_active_at": utc_now()}
-            else:
-                liveness = {"status": "waiting"}
-            await self.repo.update_agent(leader.id, project_id=project.id, **liveness)
+            await self.repo.update_agent(leader.id, project_id=project.id, **self._at_work())
             # Link the container team to its leader so find_active_team_by_leader
             # resolves (used by _on_subagent_start's no-cc_team_name fallback and
             # by SessionEnd ownership inference).
@@ -3424,6 +3170,7 @@ class HookTranslator:
         11 of them from a single day and three of those inside one team.
         """
         session_id = payload.get("session_id", "")
+        self._reconcile_tool_calls(payload.get("transcript_path"))
         agents = await self.repo.find_agents_by_session(session_id)
         if (
             payload.get("harness") != HarnessId.CODEX
@@ -3533,6 +3280,7 @@ class HookTranslator:
         and stragglers are already reaped by liveness.
         """
         session_id = payload.get("session_id", "")
+        self._reconcile_tool_calls(payload.get("transcript_path"))
         updated: list[str] = []
 
         # Mode 1: find by session_id -> only update last_active_at, don't change status
@@ -3582,6 +3330,59 @@ class HookTranslator:
             "leader_usage": usage,
             "leader_usage_skip": usage_skip,
         }
+
+    @cached_property
+    def _tool_calls(self) -> ToolCallReconciler:
+        """Fills in tool calls from transcripts, over the repository's database."""
+        return ToolCallReconciler(self.repo.db_url, self._transcript_owner, self._record_lost_event)
+
+    def _reconcile_tool_calls(self, transcript: object) -> None:
+        """Once this event is handled, fill in the tool calls of a Claude Code transcript that
+        no event brought (aiteam.api.tool_call_reconcile). Another host's transcript is left alone."""
+        if transcript_path.parse_transcript_path(transcript) is not None:
+            self._schedule(("tool-calls", transcript), lambda: self._tool_calls.catch_up(transcript))
+
+    async def start_tool_call_reconcile(self) -> None:
+        """At a service start: tool calls count from the first of these on, and the background
+        reads what transcripts hold of the time no service ran."""
+        await self._tool_calls.since()
+        self._schedule(("tool-calls", "every transcript"), self._tool_calls.catch_up_all)
+
+    async def _transcript_owner(self, path: str, ref: TranscriptRef, batch: TranscriptBatch) -> Agent | None:
+        """The agent whose calls a transcript holds, found or registered as its hook events do it;
+        None when nothing is to be made up for from it.
+
+        Only sessions with a Leader in a registered project are taken in. Any agent of the session
+        does not do: live handling registers the sub-agents of the others as well. Whoever is
+        registered here was at work when the transcript was written, not now.
+        """
+        last = parse_utc((batch.ends or batch.starts)[-1].at)
+        with _handling(HookReplay(last, from_transcript=True), last):
+            payload = {"session_id": ref.session_id, "cwd": batch.cwd, "transcript_path": path}
+            await self._ensure_session_leader(payload)
+            leader = await self._session_leader_row(ref.session_id)
+            if leader is None or leader.project_id is None:
+                return None
+            if ref.cc_agent_id is None:
+                return leader
+            agent = await self._resolve_agent(ref.cc_agent_id, batch.agent_type, ref.session_id)
+            if agent is None and batch.agent_type:
+                await self._on_subagent_start(
+                    {**payload, "agent_id": ref.cc_agent_id, "agent_type": batch.agent_type})
+                agent = await self.repo.find_agent_by_cc_id(ref.cc_agent_id)
+            return agent
+
+    async def _record_lost_event(self, payload: dict, at: datetime, agent: Agent) -> None:
+        """Record what a tool event read from a transcript would have left beside its call's row.
+
+        The same as its live handling writes (_record_beside), dated ``at`` and marked. The
+        rest of handling an event speaks of the present and is left out: no sign of life, no
+        wake, no notice, no file conflict, nothing shown live.
+        """
+        with _handling(HookReplay(at, from_transcript=True), at):
+            if bare_tool_name(payload["tool_name"]) == tool_call_records.CHANNEL_IDENTITY_TOOL:
+                await self._channel_identity.observe(payload, main="agent_id" not in payload, at=at)
+            await self._record_beside(tool_call_records.PHASES[payload["hook_event_name"]], payload, agent)
 
     async def _on_teammate_idle(self, payload: dict) -> dict:
         """CC says a teammate went idle — recorded, deliberately not acted on.
@@ -3724,7 +3525,7 @@ class HookTranslator:
                     == session_id
                     or team.name == container_name
                 ):
-                    return await self._revive_if_completed(team)
+                    return await self._revive_if_completed(team, "session container back in use")
 
         # 2. Create this session's own container team (never reuse another session's).
         # race-safe：同会话两并发 hook 事件都建 session-<sid8> 容器队会撞 teams.name
@@ -3760,7 +3561,7 @@ class HookTranslator:
             return team
         # 既有容器队可能已被 SessionEnd/reaper 关闭（同 id 会话恢复的生命周期黑洞，
         # 8705dac2 病灶②）——复活，对齐 _resolve_cc_team 的 auto-revive 先例。
-        return await self._revive_if_completed(team)
+        return await self._revive_if_completed(team, "session container back in use")
 
     async def _infer_project_id(
         self, session_id: str, *, allow_cwd_fallback: bool = True
@@ -3840,19 +3641,18 @@ class HookTranslator:
         # 3) 队自身绑定
         return getattr(team, "project_id", None) or None
 
-    async def _revive_if_completed(self, team):
-        """completed 的会话容器队复活为 active（新成员/会话恢复即事实上在用）。"""
-        if team is not None and team.status == "completed":
+    async def _revive_if_completed(self, team: Team, reason: str) -> Team:
+        """Reopen a completed team that is in use again: an agent joins it, or its session goes on.
+
+        A team is found by name forever, so a long-lived session comes back to one that was
+        closed, and every view of active teams would miss who works in it. Not for an event
+        read from a transcript, which may be long over: the team stays closed.
+        """
+        if team.status == "completed" and not self._from_transcript():
             await self.repo.update_team(team.id, status="active")
-            logger.warning(
-                "Session container team '%s' was completed; auto-revived to active.",
-                team.name,
-            )
+            logger.warning("Team '%s' was completed; auto-revived to active: %s.", team.name, reason)
             await self.event_bus.emit(
-                "team.auto_revived",
-                f"team:{team.id}",
-                {"team_id": team.id, "team_name": team.name,
-                 "reason": "session container back in use"},
-            )
+                "team.auto_revived", f"team:{team.id}",
+                {"team_id": team.id, "team_name": team.name, "reason": reason})
             team.status = "active"
         return team

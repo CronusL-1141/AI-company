@@ -1197,7 +1197,7 @@ def render_local(catalog_id: str, params: dict, *, host: str, language: str,
     return line, note
 
 
-def _valid_line(line: str) -> str:
+def valid_line(line: str) -> str:
     """Why a user line must be dropped, or "" when it is fine."""
     if not line.startswith(PREFIX):
         return "missing prefix"
@@ -1257,7 +1257,7 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
                 continue
             if host == "codex":
                 line = strip_ansi(line)  # Colour is unverified in the Codex TUI.
-            why = _valid_line(line)
+            why = valid_line(line)
             if why:
                 dropped += 1
                 _diag(f"dropped a user line ({why}): {_ANSI_RE.sub('', line)[:80]!r}")
@@ -1318,7 +1318,7 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
                 if key == "permissionDecisionReason":
                     # The host shows it to the user as the block's line, colouring it itself.
                     value = strip_ansi(value) if isinstance(value, str) else ""
-                    why = _valid_line(value)
+                    why = valid_line(value)
                     if why:
                         dropped += 1
                         _diag(f"dropped a block reason ({why}): {value[:80]!r}")

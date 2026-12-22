@@ -10,7 +10,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -214,24 +213,13 @@ def _cc_hook_clients(config: Path, settings: dict) -> list[tuple[int | None, str
     return clients
 
 
-def _service_target(db_url: str) -> tuple[Path | None, str | None]:
-    path = install_scope.database_path(db_url)
-    if path is None:
-        return None, None
-    try:
-        running = registry.load(path)
-    except registry.RuntimeConflict:
-        return path, None
-    return path, running.url if running is not None and running.pid == os.getpid() else None
-
-
 def _cc_clients(db_url: str, project: str) -> tuple[list[tuple[int | None, str]], list[tuple[int | None, str]]]:
     config = paths.cc_config_dir()
     try:
         clients = _cc_hook_clients(config, _document(config / "settings.json"))
     except NoDataError:
         clients = [(None, "unknown")]
-    database, url = _service_target(db_url)
+    database, url = install_scope.service_target(db_url)
     if database is None:
         return clients, []
 
@@ -305,7 +293,7 @@ def _desktop_mcp_clients(selected: tuple[Path, str], install: CodexInstallation,
         except NoDataError:
             return [(None, variant)]
     launcher, endpoint = selected
-    database, listening = _service_target(db_url)
+    database, listening = install_scope.service_target(db_url)
     if database is None or listening is None:
         return [(None, variant)]
     if registry.local_address(listening) != registry.local_address(endpoint):
@@ -343,7 +331,7 @@ def _codex_mcp_clients(install: CodexInstallation, db_url: str, receipt: dict,
         checkout = None
     else:
         _, helper, checkout, url, _ = registration
-    _, listening = _service_target(db_url)
+    _, listening = install_scope.service_target(db_url)
     if listening is None:
         return [(None, "codex")]
     if registry.local_address(listening) != registry.local_address(url):

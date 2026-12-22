@@ -35,7 +35,7 @@ import urllib.request
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_REPO_ROOT, "src"))
 
-from aiteam.hooks.deep_review_link import _build_link_payload  # noqa: E402
+from aiteam.hooks.deep_review_link import build_link_payload  # noqa: E402
 from aiteam.paths import DEFAULT_API_PORT, api_url_for  # noqa: E402
 
 DEFAULT_API = api_url_for(DEFAULT_API_PORT)
@@ -100,7 +100,7 @@ def _via_api(api: str, project_id: str, dry_run: bool) -> int:
             failed += 1
             continue
 
-        payload = _build_link_payload(row["report_id"], content)
+        payload = build_link_payload(row["report_id"], content)
         keys = sorted(payload.keys())
         print(
             f"  - {row['id'][:8]} repo={row['repo_id'][:8]}: keys={keys}"
@@ -170,7 +170,7 @@ def _via_sqlite(db_path: str, project_id: str, dry_run: bool) -> int:
             continue
 
         content = report_row["content"]
-        payload = _build_link_payload(row["report_id"], content)
+        payload = build_link_payload(row["report_id"], content)
 
         # Move stale dispatch prompt out of demo_log_excerpt.
         new_dispatch = row["dispatch_prompt"] or ""

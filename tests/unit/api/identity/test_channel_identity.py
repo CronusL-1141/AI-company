@@ -13,6 +13,7 @@ import logging
 from datetime import timedelta
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from aiteam.api import cc_config_scope, channel_identity, session_presence
 from aiteam.api.event_bus import EventBus
@@ -318,6 +319,25 @@ async def test_a_codex_completion_redelivered_settles_from_the_arguments_kept_at
 
     assert (await api.identity(thread)).declared_name == "late-name"
     assert [(row.call_id, row.state) for row in await api.declarations(thread)] == [("call_x", APPLIED)]
+
+
+async def test_a_codex_declaration_the_database_refused_costs_the_hook_nothing(api, monkeypatch):
+    """Codex sends its completion again; a Claude Code call is made up for from its transcript
+    instead (tests/unit/api/test_tool_call_reconcile_records.py)."""
+    thread = codex_thread("4444aaaabbbb")
+    await api.codex("SessionStart", thread, source="startup")
+    settle = ChannelIdentityStore.settle
+
+    async def refuse(self, plan):
+        raise OperationalError("UPDATE", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(ChannelIdentityStore, "settle", refuse)
+    call = await api.declare(thread, codex=True, name="late-name")
+    assert (await api.identity(thread)).declared_name is None
+    monkeypatch.setattr(ChannelIdentityStore, "settle", settle)
+    await api.post(_replay(api, thread, call))
+    await api.restart()
+    assert (await api.identity(thread)).declared_name == "late-name"
 
 
 async def test_a_call_is_settled_once_whatever_arrives_twice(api):

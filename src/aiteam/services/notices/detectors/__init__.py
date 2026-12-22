@@ -154,6 +154,7 @@ def _registry() -> tuple[Detector, ...]:
     from aiteam.services.notices.detectors.release import ReleaseDetector
     from aiteam.services.notices.detectors.session_launch_intro import SessionLaunchIntroDetector
     from aiteam.services.notices.detectors.sync_identity import SyncIdentityDetector
+    from aiteam.services.notices.detectors.tool_events import ToolEventsDetector
     from aiteam.services.notices.detectors.wake_push import WakePushDetector
 
     return (
@@ -166,6 +167,7 @@ def _registry() -> tuple[Detector, ...]:
         CodexTrustDetector(),
         InstalledCopiesDetector(),
         HostVersionsDetector(),
+        ToolEventsDetector(),
         LegacyEntriesDetector(),
         DataDirDetector(),
         AssetBackupDetector(),

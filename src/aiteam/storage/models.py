@@ -869,12 +869,13 @@ class AgentActivityModel(OriginNodeMixin, Base):
 
 
 class AgentDispatchModel(OriginNodeMixin, Base):
-    """Dispatches, wakes and handbacks, one row per completed tool call (append-only).
+    """Dispatches, wakes and handbacks, one row per completed tool call.
 
     Written by the tool-completion hook (aiteam.services.dispatch_capture) and, for
     history, by scripts/backfill_agent_dispatches.py. Ids derive from the session,
     the kind and the host's call id, so a redelivered hook event or a second backfill
-    run adds nothing. Never deleted, like the agent rows it describes.
+    run adds nothing. A caller not known at the time may be filled in later; nothing
+    else is changed. Never deleted, like the agent rows it describes.
     See docs/subagent-execution-lanes-design.md §6.7.
     """
 
@@ -3345,6 +3346,35 @@ class CcSessionConfigDirModel(Base):
     session_id: Mapped[str] = mapped_column(String(256), primary_key=True)
     config_dir: Mapped[str] = mapped_column(Text, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+class CcTranscriptPositionModel(Base):
+    """How far a Claude Code transcript was read for tool calls no hook event brought
+    (aiteam.storage.transcript_tool_calls).
+
+    Committed with the activity rows of the calls read up to it, so a process killed in
+    between has read nothing. ``anchor`` digests the bytes before ``offset``: a file that
+    is no longer the one read does not match. ``open`` is where in the file the calls start
+    that had no result by then. Local to this machine; rows of files that are gone go when
+    the service starts.
+    """
+
+    __tablename__ = "cc_transcript_positions"
+
+    path: Mapped[str] = mapped_column(Text, primary_key=True)
+    offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    anchor: Mapped[str] = mapped_column(String(32), nullable=False)
+    open: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class CcTranscriptCutoffModel(Base):
+    """When this database started to take tool calls from transcripts: one row, written by
+    the first start that does. Calls that started before it are history, left as recorded."""
+
+    __tablename__ = "cc_transcript_cutoff"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    since: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
 
 
 class ExternalExecInvocationModel(OriginNodeMixin, Base):

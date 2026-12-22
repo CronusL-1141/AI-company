@@ -58,6 +58,7 @@ ROLLUP_EVENT = "api.request_rollup"
 HOOK_INGEST = "hook_ingest"
 HOOK_INGEST_COUNTERS = (
     "client_gone", "body_lost", "slow", "replayed", "replay_duplicate", "replay_skipped",
+    "oversized", "failed",
 )
 # Interface contracts the requests declared, by caller bucket (aiteam.api.contract):
 # how many clients still send none is what decides when to stop serving them.
@@ -262,6 +263,8 @@ INGEST_NOTES = {
         "only the client-side replay queue recovers these"
     ),
     "slow": "hook requests over 1s from arrival to response (queue + handler)",
+    "oversized": "events Claude Code posted whose payload was too large to read; not recorded",
+    "failed": "handling an event Claude Code posted raised; the API's debug log has the traceback",
 }
 
 

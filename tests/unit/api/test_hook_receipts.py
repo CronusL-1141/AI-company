@@ -37,7 +37,7 @@ def _pre(tool_use_id: str | None, marker: str, event: str = "PreToolUse") -> dic
         "hook_event_name": event,
         "session_id": SESSION,
         "tool_name": "TaskStop",
-        "tool_input": {"taskId": marker, "reason": "receipt test"},
+        "tool_input": {"task_id": marker, "reason": "receipt test"},
     }
     if tool_use_id is not None:
         payload["tool_use_id"] = tool_use_id

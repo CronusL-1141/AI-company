@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sqlalchemy.engine import make_url
 
 from aiteam import paths
+from aiteam.runtime import registry
 from aiteam.services.codex_home import resolve_installation
 from aiteam.types import CodexInstallation, PendingRequest
 
@@ -27,6 +29,18 @@ def database_path(db_url: str) -> Path | None:
     """Only a repository backed by an absolute path can have a registered service."""
     database = make_url(db_url).database
     return Path(database) if database and Path(database).is_absolute() else None
+
+
+def service_target(db_url: str) -> tuple[Path | None, str | None]:
+    """This service's database file and the address it listens on; None for what is not known."""
+    path = database_path(db_url)
+    if path is None:
+        return None, None
+    try:
+        running = registry.load(path)
+    except registry.RuntimeConflict:
+        return path, None
+    return path, running.url if running is not None and running.pid == os.getpid() else None
 
 
 def _digest(value: str) -> str:

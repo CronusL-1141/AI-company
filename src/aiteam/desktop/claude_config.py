@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from aiteam.desktop.layout import PackageError
-from aiteam.hooks import hook_versions
+from aiteam.hooks import hook_versions, http_hooks
 from aiteam.hooks.hook_core import PLUGIN_KEY_PREFIX
 from aiteam.services import managed_paths
 
@@ -132,7 +132,11 @@ def with_mcp(document: dict, before: dict | None, after: dict | None, *, keep_ta
 
 
 def command_slots(document: dict):
-    """Yield the event, group and handler for command slots, in settings order."""
+    """Yield the event, group and handler for the slots OS can own, in settings order.
+
+    A process hook, or an http hook of OS's own, which carries the command it replaced
+    (aiteam.hooks.http_hooks): both are known by their ``command``.
+    """
     for event, groups in mapping(document, "hooks").items():
         if groups is None:
             continue
@@ -142,16 +146,25 @@ def command_slots(document: dict):
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
                 raise PackageError("unknown_config", "Claude Code 的 Hook 分组无法核验。")
             for index, handler in enumerate(group["hooks"]):
-                if (isinstance(handler, dict) and handler.get("type") == "command"
-                        and isinstance(handler.get("command"), str)):
+                if (isinstance(handler, dict) and isinstance(handler.get("command"), str)
+                        and (handler.get("type") == "command" or http_hooks.is_ours(handler))):
                     yield event, group, index, handler
 
 
 def fingerprint(handler: dict | None) -> dict | None:
-    """The receipt keeps only the managed command and a digest of the complete handler."""
+    """The receipt keeps only the managed command (an http hook's address too) and a digest of the
+    complete handler."""
     if handler is None:
         return None
-    return {"command": handler["command"], "sha256": _digest(handler)}
+    address = {"url": handler["url"]} if handler.get("type") == "http" else {}
+    return {"command": handler["command"], **address, "sha256": _digest(handler)}
+
+
+def with_face(handler: dict, face: dict) -> dict:
+    """``handler`` made the process or http hook ``face`` (a fingerprint) names; its other fields stay."""
+    changed = {**handler, "type": "http" if "url" in face else "command", "command": face["command"]}
+    changed.pop("url", None)
+    return {**changed, "url": face["url"]} if "url" in face else changed
 
 
 def _digest(value: dict) -> str:
@@ -168,11 +181,8 @@ def _slot_conflict(event: str) -> PackageError:
     return PackageError("hook_conflict", f"Claude Code 的 {event} 中有已改动或重复的 AI Team OS Hook。")
 
 
-def _recorded_handler(patch: dict) -> dict:
-    handler = {"type": "command", "command": patch["after"]["command"]}
-    if "timeout" in patch:
-        handler["timeout"] = patch["timeout"]
-    return handler
+def _recorded_handler(patch: dict, face: dict) -> dict:
+    return with_face({"timeout": patch["timeout"]} if "timeout" in patch else {}, face)
 
 
 def _group_by_digest(groups: list[dict], event: str, digest: str) -> dict:
@@ -186,16 +196,21 @@ def _group_index(groups: list[dict], group: dict) -> int:
     return next(index for index, candidate in enumerate(groups) if candidate is group)
 
 
-def _insert_handler(document: dict, patch: dict) -> None:
+def _insert_handler(document: dict, patch: dict, face: dict) -> None:
     event, matcher = patch["event"], patch["matcher"]
     groups = document.setdefault("hooks", {}).get(event)
-    handler = _recorded_handler(patch)
+    handler = _recorded_handler(patch, face)
     if placement := patch.get("restore_in_group"):
         group = _group_by_digest(groups or [], event, placement["sha256"])
         group["hooks"].insert(placement["index"], handler)
         return
     if groups is None:
         groups = document["hooks"][event] = []
+    if "restore_at" in patch:
+        there = next((group for group in groups if group.get("matcher", "") == matcher), None)
+        if there is not None:
+            there["hooks"].insert(patch["restore_at"], handler)
+            return
     group = {"hooks": [handler]}
     if matcher:
         group["matcher"] = matcher
@@ -236,6 +251,8 @@ def detach_patches(document: dict, registered: list[dict]) -> list[dict]:
     snapshot = copy.deepcopy(document)
     detached = []
     for original in reversed(registered):
+        if original["after"] is None:
+            continue  # taken out when the release stopped registering it
         patch = {**original, "before": None}
         event = patch["event"]
         matches = _matching_slots(snapshot, event, patch["after"]["command"])
@@ -244,7 +261,7 @@ def detach_patches(document: dict, registered: list[dict]) -> list[dict]:
         group, index, handler = matches[0]
         if "timeout" not in handler:
             del patch["timeout"]
-        if fingerprint(_recorded_handler(patch)) != patch["after"]:
+        if fingerprint(_recorded_handler(patch, patch["after"])) != patch["after"]:
             raise PackageError("hook_conflict", f"Claude Code 的 {event} 中有无法安全撤回的自定义 Hook 配置。")
         groups = snapshot["hooks"][event]
         position = _group_index(groups, group)
@@ -275,7 +292,7 @@ def with_hooks(document: dict, patches: list[dict], *, reverse: bool = False,
         matches = _matching_slots(result, event, *commands)
         if not matches:
             if before is None:
-                _insert_handler(result, patch)
+                _insert_handler(result, patch, after)
             elif after is not None or strict:
                 raise _slot_conflict(event)
             continue
@@ -290,7 +307,7 @@ def with_hooks(document: dict, patches: list[dict], *, reverse: bool = False,
         if value != before:
             raise _slot_conflict(event)
         if after is not None:
-            group["hooks"][index] = {**handler, "command": after["command"]}
+            group["hooks"][index] = with_face(handler, after)
         else:
             _remove_handler(result, patch, group, index)
     if not keep_hooks and result.get("hooks") == {}:

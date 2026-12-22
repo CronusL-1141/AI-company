@@ -373,6 +373,10 @@ def _pending(target: AdapterTarget, profile: Profile, state: dict, pending: dict
     write_state(original_target, state)
     result = profile.result(changed=bool(changes), changes=changes)
     result.kept = kept
+    if phase == "commit" and not withdrawing:
+        version = claude_chain.cc_version()
+        claude_chain.record_install(target, delta["after"]["chain"]["owner"], version)
+        result.message = " ".join(filter(None, (result.message, claude_chain.undelivered(target, version))))
     if changes and reverse and delta.get("skip_source_restore"):
         result.message = "已断开接入，已跳过原源码注册的恢复。请重开所选 Claude Code。"
     return result

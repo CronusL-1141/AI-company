@@ -160,7 +160,7 @@ def test_l11_l12_settings_json_in_every_state(installer, capsys, situation: str)
         settings = json.loads(target.read_text(encoding="utf-8"))
         commands = [hook["command"] for groups in settings["hooks"].values() for group in groups
                     for hook in group["hooks"]]
-        assert len(commands) == sum(len(rows) for _e, _m, rows in module.HOOK_SURFACE)
+        assert len(commands) == sum(len(handlers) for _e, _m, handlers in module._surface_commands())
         assert not any("cc_task_bridge" in command for command in commands)
         if situation == "users":
             assert {key: settings[key] for key in mine} == mine

@@ -48,10 +48,10 @@ def _params(entry, char):
     return {name: char * limit for name, limit in entry.params.items()}
 
 
-def test_thirty_nine_active_entries_in_design_order():
+def test_forty_active_entries_in_design_order():
     """New entries are appended, so the E numbers of existing ones never move."""
-    assert len(CATALOG_ENTRIES) == 39
-    assert len(CATALOG) == 39
+    assert len(CATALOG_ENTRIES) == 40
+    assert len(CATALOG) == 40
     assert CATALOG_ENTRIES[0].id == "api_down" and CATALOG_ENTRIES[22].id == "more_pending"
     assert CATALOG_ENTRIES[23].id == "api_starting"
     # docs/config-dir-compat-design.md §5.3 (E25-E29)
@@ -72,7 +72,7 @@ def test_thirty_nine_active_entries_in_design_order():
     assert DESIGN_NUMBER["channel_shared_mention"] == "E36"
     assert [(entry.id, DESIGN_NUMBER[entry.id]) for entry in CATALOG_ENTRIES[35:]] == [
         ("wake_push_intro", "E37"), ("wake_push_degraded", "E38"), ("session_launch_intro", "E39"),
-        ("legacy_startup_entry", "E40"),
+        ("legacy_startup_entry", "E40"), ("tool_events_blocked", "E41"),
     ]
 
 
@@ -208,6 +208,12 @@ def test_action_and_decision_items_tell_the_user_what_to_do(entry, variant):
     ):
         assert "在桌面应用中查看更新" in texts.user["zh"]
         assert "Check the desktop app for updates" in texts.user["en"]
+        return
+    if entry.id == "tool_events_blocked":  # what to change, in the user's own settings or install
+        steps = {"zh": ("重开会话", "重新运行 OS 安装", "运行 aiteam-app desktop repair"),
+                 "en": ("reopen the session", "rerun the OS installer", "run aiteam-app desktop repair")}
+        for language, phrases in steps.items():
+            assert any(phrase in texts.user[language] for phrase in phrases)
         return
     assert "对 {assistant} 说「" in texts.user["zh"] or "运行" in texts.user["zh"]
     assert 'Tell {assistant} "' in texts.user["en"] or "Run " in texts.user["en"] \

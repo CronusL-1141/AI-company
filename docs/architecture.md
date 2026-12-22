@@ -51,19 +51,36 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
 
 - **核心只有一份**。`src/aiteam/` 全域与 hook 侧的载荷加工逻辑 `hook_core.py` 都是
   harness 中立的，任何一侧的需求都不许在核心里长出 `if harness == ...` 的分叉。
-- **适配器各占一个目录**，互不 import：`plugin/hooks/` 是 CC 面（注册面由 install.py
-  的 `HOOK_SURFACE` 与 `plugin/hooks/hooks.json` 双向对钉，I8），`plugin/harness/codex/`
+- **适配器各占一个目录**，互不 import：`plugin/hooks/` 是 CC 面（进程 hook 由 install.py
+  的 `PROCESS_HOOKS` 与 `plugin/hooks/hooks.json` 双向对钉，I8；由 Claude Code 直接投递的那些
+  登记在 `http_hooks.py` 的 `HTTP_HOOKS`，I48 核对服务端有对应路由），`plugin/harness/codex/`
   是 Codex 面（注册面由 `surface.py` 单一真相源渲染出 `hooks.json` 与 `hook-trust.lock`，
   I15/I17）。两个 harness 的事件名、工具名形态与授信模型都不同，合表只会让每一次 Codex
   改动都落到一个 CC 分发文件上。
-- **送事件的入口有两个，核心只有一个**。CC 入口是 `plugin/hooks/send_event.py`，它的
+- **CC 的工具事件不起进程**。工具、子 agent、任务与会话结束这 12 种事件注册成 `type: "http"`，
+  Claude Code 把原始载荷直接 POST 到 `/api/hooks/cc`，响应体就是该事件的 hook 输出。
+  归一、裁剪与渲染在 `api/cc_hook_adapter.py`，两件原先各起一个进程的后续（子 agent 水位、
+  deep review 关联）在 `api/cc_tool_followups.py`；事件之后仍走同一个 `HookTranslator`。
+  这个入口出任何错都回 200 加空对象：Claude Code 会把别的状态码显示成一行报错。请求体上限
+  16 MB，超限只计数不落库，由会话记录对账补齐。
+  - 地址由安装器渲染进 settings.json（Claude Code 不替换 URL 里的环境变量），所以静态的
+    `plugin/hooks/hooks.json` 里没有这些项：插件用户由自愈写入，两处都登记会各跑一次。
+  - 每项都带一个 `command` 字段，写的是它顶替的旧命令：Claude Code 不读它，旧版安装器
+    靠它认出并清掉这些项，回退时不会留下多余的注册。
+  - 守卫与会话启动、用户提问、子 agent 上下文、压缩保存、权限拒绝恢复仍是进程 hook。
+- **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
+  事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。
+  - v1.19.0 桌面版自己更新时，执行更新的是旧程序：它照旧把每个事件登记成一个进程，照常送达。
+    新版下一次改这份接入时（`aiteam-app desktop repair`、断开重接、下次更新）换成 `http`。
+    旧程序要读的名字集中在 `install.py` 的 `HOOK_SURFACE` 一段，不再支持从 v1.19.0 更新时整段删。
+- **进程入口有两个，核心只有一个**。CC 入口是 `plugin/hooks/send_event.py`，它的
   字节被 `scripts/hook_entry_freeze.json` 冻结（I1c）——用户机器上那份脚本已被授信，
   悄悄改它的行为不会有任何提示。Codex 入口用自己的文件名（`surface.py` 的
   `CODEX_HOOK_SCRIPTS` 是唯一登记处），与 CC 侧零重名，I1 反过来断言这些名字不许出现在
   两个 CC hook 目录里。两个入口共享的加工逻辑住在 `hook_core.py`：仓内三处各一份，
-  I1 三方逐字节对钉。刻意的重复只有一处——`send_event.py` 里那几段与 `hook_core.py`
-  同源的代码没有改成 import，因为 import 会把共享文件拖进 CC 运行时目录；**这不是待
-  清理的重复代码**，改任何一处都必须同步全部副本。
+  I1 三方逐字节对钉。刻意的重复只有一处——`send_event.py` 里载荷整形那几段与
+  `hook_core.py` 同源而没有改成 import，因为 CC 入口的字节是冻结的；**这不是待清理的
+  重复代码**，改任何一处都必须同步全部副本（`test_hook_core_equivalence.py` 对钉）。
 - **DB 是唯一共享面**。两个 harness 的观测都汇入同一套表，harness 维度靠 `agents.harness`
   等可空列区分，未知就留空由观测回填。适配器之间不通过任何进程内接口互相看见。
 
@@ -86,6 +103,50 @@ I17（授信锁与清单一致）、I18（AGENTS.md ≡ CLAUDE.md + 标准头）
 ## 共享类型铁律
 
 所有跨模块共享类型只定义/引用 `src/aiteam/types.py`（CLAUDE.md 核心约束）。
+
+## 工具调用的记录与补账
+
+一次 Claude Code 工具调用是活动表（`agent_activities`）里的一行，主键由会话 id 与宿主的工具调用 id 派生
+（`aiteam.ids.cc_tool_activity_id`），开始与结束两个事件写的是同一行。事件只发一次，服务不在或太忙时丢掉的，
+由服务端从会话记录（transcript）补上（`src/aiteam/api/tool_call_reconcile.py`）：
+
+- **什么时候读**：每轮结束与会话结束（Stop、SessionEnd）读该会话及其子 agent 的会话记录，子 agent 结束
+  （SubagentStop）读它自己的那份，服务启动时读停机期间写过的全部会话记录。没有定时器。
+- **从哪接着读**：本机表 `cc_transcript_positions` 记着每份文件读到哪、之前那段内容的摘要，以及那时还没有结果的
+  调用各从哪一行开始。位置与补的行在同一个事务里提交，进程随时被杀都不漏不重。只算写完整的行，事件到达时还没落盘的
+  几行由下一次读到。
+- **补什么**：库里没有的调用补一行；还停在 running、记录里已有结果的，用结果收尾；已结束的行一律不改。没有结果的
+  调用保持 running。补的内容与实时记录同一套取法（`src/aiteam/services/tool_call_text.py`），归属也走同一条路；
+  派工事件整个丢了的子 agent，按会话记录旁边的 `.meta.json` 补登记。
+  宿主没运行就退回的调用（结果以 `<tool_use_error>` 开头）从不发事件，也按失败的调用补一行。OS 有意不记的几个工具
+  （`tool_call_records.IGNORED_TOOLS`，与 hook 脚本不转发的是同一份名单，有用例钉住）不补。
+- **旁路记录**：少数工具的调用除了活动行还留别的记录：派工、唤醒与交回（`agent_dispatches`）、`cc.message_sent`、
+  `cc.task_stopped`、`decision.*`、工作流运行、频道身份声明、Codex 启动。哪些工具留什么只在
+  `src/aiteam/services/tool_call_records.py` 定义，写入走 `HookTranslator._record_beside`（频道身份声明走它自己的
+  观察者），实时与补账共用；加一种事件只改那个模块。补账时只为这几类工具按行位置取回完整的输入与响应，其余调用只读出
+  活动行要的那几个短字段。
+- **哪一相丢了**：丢的是整个调用、只是开始、还是只是结束，从活动行判断（`storage/transcript_tool_calls.py` 的
+  `_came`）。行还在 running，就是开始到过、结束没到；行已结束，结束就到过，因为实时处理先写旁路记录、再写行。已结束的
+  行开始到没到过，看 `tool_events` 里有没有开始这一相；整列是空的，是 v1.19.0 写的，两相都算到过。所以退回 v1.19.0
+  用一阵再升级，那段时间的旁路记录不会重；只有一种漏：那段时间开始事件丢了、结束事件到了的调用，开始那一相的旁路记录
+  （`cc.task_stopped`、开会、`task_run` 派任务、工作流计划）不补。
+- **旁路记录恰好一次**：它们不与位置同一事务，靠的是两条。先写旁路记录，再提交行与位置，所以被杀后会重做，不会漏；
+  每条记录的主键都由调用派生（事件是 `aiteam.ids.cc_tool_event_id`，派工按活动行派生），重做或与迟到的实时事件相撞
+  时，后到的不写也不推送，所以不会重。数据库写不进时（锁得太久、磁盘满），这一相整个不记，留给下一次对账，频道身份声明
+  也一样；这条规则只在 `tool_call_records.beside`。已有的派工记录只有一处可以后补：派工方当时还没登记、留空的
+  `caller_agent_id`。
+- **谁的会话才补**：会话有 Leader、且 Leader 属于某个已注册项目，才从它的会话记录补东西，行、收尾与旁路记录同一个判据
+  （`HookTranslator._transcript_owner`）。其他会话只把读到的位置往后移。实时处理会登记这些会话的子 agent，但那不说明
+  主会话的调用是它们做的。
+- **只补记录，不补当下**：补账不经过实时事件的其余处理，不唤醒、不提醒、不推送、不改会话、团队与 agent 的活跃状态，
+  也不做文件冲突检测。补登记的 agent 从一开始就是 waiting，它所在的团队已经收工的，保持收工。
+- **怎么认出来**：补的那一相在 `tool_events` 里带 `recorded_from: "transcript"`，事件列表里也看得到；补的事件在
+  `data` 里带同一个标记，时间是会话记录里的调用时间；补的派工记录 `source` 是 `backfill`。
+- **不补历史**：只算这份数据库第一次由带本功能的版本启动之后开始的调用，那个时刻存在 `cc_transcript_cutoff`。用时刻
+  而不是「第一次见到时的文件末尾」作界线，是因为文件可能很晚才被见到（某个配置目录还没有会话报过），那时它的末尾
+  已经越过了该补的部分。
+- **分叉来的行不算**：分叉会话与分叉子 agent 的文件开头带着原会话的行，按宿主写的标记跳过，规则在
+  `src/aiteam/services/transcript_tool_calls.py`。
 
 ## 可能压缩存放的列
 

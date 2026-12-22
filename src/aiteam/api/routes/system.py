@@ -143,9 +143,10 @@ _AUTOMATED_RULES: list[dict] = [
     {
         "id": "A18",
         "category": "hooks",
-        "name": "Hook脚本统一入口",
-        "description": "CC hook 事件经 send_event.py 统一 POST 到 /api/hooks/event（覆盖面以 plugin/hooks/hooks.json 为准）",
-        "enforced_by": "plugin/hooks/send_event.py",
+        "name": "Hook事件统一入口",
+        "description": "工具事件由 Claude Code 直接 POST 到 /api/hooks/cc（登记表 http_hooks.HTTP_HOOKS），"
+                       "其余事件经 send_event.py POST 到 /api/hooks/event（登记表 plugin/hooks/hooks.json）",
+        "enforced_by": "plugin/hooks/http_hooks.py + plugin/hooks/send_event.py",
     },
 ]
 

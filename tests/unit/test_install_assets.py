@@ -594,8 +594,8 @@ class TestRegisterHooks:
     def test_registers_the_full_surface(self, install_mod, fake_home):
         install_mod.register_hooks(REPO_ROOT)
         registered = _settings(fake_home)["hooks"]
-        expected_events = {event for event, _m, _e in install_mod.HOOK_SURFACE}
-        assert set(registered) == expected_events
+        posted = install_mod._http_hooks().HTTP_HOOKS
+        assert set(registered) == {event for event, _m, _x in (*install_mod.PROCESS_HOOKS, *posted)}
         # The four events the source install used to be missing entirely. The CC
         # task hook moved from TaskCreated to TaskCompleted in v1.11 (the bridge
         # became a completion-time ledger) — the point of the assertion is that
@@ -607,8 +607,8 @@ class TestRegisterHooks:
         install_mod.register_hooks(REPO_ROOT)
         groups = _settings(fake_home)["hooks"]["PreToolUse"]
         by_matcher = {g.get("matcher", ""): g for g in groups}
-        # send_event keeps full telemetry; workflow_reminder stays on its own tools.
-        assert any("send_event.py" in h["command"] for h in by_matcher["*"]["hooks"])
+        # Every tool is recorded, by Claude Code's own POST; workflow_reminder stays on its own tools.
+        assert [h["type"] for h in by_matcher["*"]["hooks"]] == ["http"]
         narrow = by_matcher["Agent|Bash|Edit|Write|Workflow"]["hooks"]
         assert any("workflow_reminder.py" in h["command"] for h in narrow)
 
@@ -684,7 +684,7 @@ class TestRegisterHooks:
         _assert_retired_gone(fake_home, ["task_completed_gate.py"])
         versions = runtime / hook_versions.VERSIONS
         current = (runtime / hook_versions.CURRENT).read_text(encoding="utf-8").strip()
-        for name in install_mod.HOOK_SCRIPTS:
+        for name in install_mod.PROCESS_HOOK_SCRIPTS:
             assert _is_stub(runtime / name), f"{name} is not an entry stub"
             assert (versions / current / name).read_bytes() == (REPO_ROOT / "plugin" / "hooks" / name).read_bytes()
         legacy = [folder for folder in versions.iterdir() if folder.name != current]
@@ -774,14 +774,13 @@ class TestRegisterHooks:
     def test_retired_hooks_are_gone_from_every_registration_surface(self, install_mod):
         """Retired means absent from both manifests and both hook trees, never half-retired."""
         manifest = (REPO_ROOT / "plugin" / "hooks" / "hooks.json").read_text(encoding="utf-8")
-        surface = {s for _e, _m, entries in install_mod.HOOK_SURFACE for s, _a, _t in entries}
+        surface = {s for _e, _m, entries in install_mod.PROCESS_HOOKS for s, _a, _t in entries}
         for name in install_mod.RETIRED_HOOK_SCRIPTS:
             assert name not in manifest, f"{name} still in hooks.json"
-            assert name not in surface, f"{name} still in HOOK_SURFACE"
+            assert name not in surface, f"{name} still in PROCESS_HOOKS"
             for tree in ("plugin/hooks", "src/aiteam/hooks"):
                 assert not (REPO_ROOT / tree / name).exists(), f"{tree}/{name} still shipped"
-        post = json.loads(manifest)["hooks"]["PostToolUse"]
-        assert not any("workflow_reminder.py" in h["command"] for g in post for h in g["hooks"])
+        assert "PostToolUse" not in json.loads(manifest)["hooks"]
 
 
 # ---------------------------------------------------------------------------

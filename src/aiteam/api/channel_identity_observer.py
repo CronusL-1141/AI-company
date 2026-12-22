@@ -27,9 +27,11 @@ nothing else:
   §10, §15).
 
 No lock: every write is guarded by its own SQL condition (aiteam.storage.channel_identities),
-so a slow declaration holds up nobody else's first event. Observation never fails
-the hook: errors are logged and dropped. Nothing here writes a read watermark
-(machine check I26, item 7).
+so a slow declaration holds up nobody else's first event. Observation does not fail
+the hook: errors are logged and dropped, but for a declaration of a Claude Code session
+the database would not take, which is made up for from the transcript like every record
+beside a tool call (aiteam.services.tool_call_records.beside). Nothing here writes a
+read watermark (machine check I26, item 7).
 """
 
 from __future__ import annotations
@@ -42,13 +44,14 @@ from datetime import datetime
 
 from aiteam.api import channel_identity
 from aiteam.services.notices import ledger
+from aiteam.services.tool_call_records import CHANNEL_IDENTITY_TOOL as TOOL
+from aiteam.services.tool_call_records import beside
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import SHARED_NAMES, TASK_MENTION_PREFIX, ChannelDeclarationState, ChannelSessionIdentity, HarnessId
 
 logger = logging.getLogger(__name__)
 
-TOOL = "channel_identity"
 ACK_TOOL = "channel_read_ack"
 # How each host names this server's tools: Claude Code keeps the server name, Codex
 # turns its dashes into underscores.
@@ -168,21 +171,26 @@ class ChannelIdentityObserver:
         if not main:
             await self._note_proxy_ack(payload, session_id)
             return
-        event = payload.get("hook_event_name")
-        call = event in ("PreToolUse", "PostToolUse") and bare_tool_name(payload.get("tool_name")) == TOOL
-        if session_id in self._known and not call:
+        if (payload.get("hook_event_name") in ("PreToolUse", "PostToolUse")
+                and bare_tool_name(payload.get("tool_name")) == TOOL):
+            with beside("channel identity declaration", payload):
+                await self._declare(payload, session_id, at)
+        elif session_id not in self._known:
+            try:
+                await self._identity(payload, session_id, retry_miss=False)
+            except Exception:  # noqa: BLE001 - a session's first sighting must never fail the hook
+                logger.warning("channel identity observation failed", exc_info=True)
+
+    async def _declare(self, payload: dict, session_id: str, at: datetime) -> None:
+        """Keep what a channel_identity call asks for at its start, and settle it at its completion."""
+        identity = await self._identity(payload, session_id, retry_miss=True)
+        if identity is None:
             return
-        try:
-            identity = await self._identity(payload, session_id, retry_miss=call)
-            if identity is None or not call:
-                return
-            arguments = call_arguments(payload)
-            if event == "PreToolUse":
-                await self._stash(identity, payload, arguments, at)
-            else:
-                await self._settle(identity, call_id(payload), arguments, at)
-        except Exception:  # noqa: BLE001 - observation must never fail the hook
-            logger.warning("channel identity observation failed", exc_info=True)
+        arguments = call_arguments(payload)
+        if payload["hook_event_name"] == "PreToolUse":
+            await self._stash(identity, payload, arguments, at)
+        else:
+            await self._settle(identity, call_id(payload), arguments, at)
 
     async def observe_completion_replay(self, payload: dict, *, at: datetime) -> None:
         """A Codex completion redelivered with identifiers only: settle it from its start's arguments.

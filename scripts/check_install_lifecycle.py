@@ -14,7 +14,8 @@ After each path: the installer exited 0; settings.json registers exactly the hoo
 of the commit; ``CURRENT`` names the commit's version folder, which holds every file its
 manifest records byte for byte, with a stub under every registered entry; every registered
 hook command runs the way Claude Code runs it (``sh -c``; Git Bash on Windows) with a
-representative event on stdin, exits 0 and prints no traceback; the MCP server, started
+representative event on stdin, exits 0 and prints no traceback; the service answers every
+hook Claude Code posts itself, at the address it is registered with; the MCP server, started
 from the command the installer registered, lists its tools and reports the commit's
 version; the API reports the commit's version; pip records the commit's version, imported
 from the clone.
@@ -66,6 +67,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
@@ -379,11 +381,18 @@ def kill_pid(pid: int) -> None:
 # --------------------------------------------------------------------------- the checks
 
 
-def http_json(url: str, timeout: float = 5) -> dict | None:
+def _answer(url: str, timeout: float, payload: dict | None = None):
+    """The parsed answer to a GET, or to a POST of ``payload``; past any proxy. Raises OSError or ValueError."""
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"} if body else {})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=timeout) as response:
+        return json.loads(response.read())
+
+
+def http_json(url: str, timeout: float = 5) -> dict | None:
     try:
-        with opener.open(url, timeout=timeout) as response:
-            return json.loads(response.read())
+        return _answer(url, timeout)
     except (OSError, ValueError):
         return None
 
@@ -398,15 +407,14 @@ def probe(case: Case) -> dict | None:
         return None
 
 
-def check_registration(case: Case, facts: dict, label: str) -> list[tuple[str, str, str, int]]:
-    """settings.json against the commit's surface; returns (event, matcher, command, timeout) of every OS hook."""
+def check_registration(case: Case, facts: dict, label: str) -> list[tuple[str, str, dict]]:
+    """settings.json against the commit's surface; returns (event, matcher, handler) of every OS hook."""
     settings = json.loads((case.config / "settings.json").read_text(encoding="utf-8"))
     hooks = settings.get("hooks") or {}
-    expected = [(event, matcher, command, timeout) for event, matcher, commands in facts["surface"]
-                for command, timeout in commands]
-    present = {(event, group.get("matcher", ""), hook.get("command"), hook.get("timeout"))
-               for event, groups in hooks.items() for group in groups for hook in group.get("hooks", [])}
-    missing = [entry for entry in expected if tuple(entry) not in present]
+    expected = [(event, matcher, handler) for event, matcher, handlers in facts["surface"] for handler in handlers]
+    present = [(event, group.get("matcher", ""), hook)
+               for event, groups in hooks.items() for group in groups for hook in group.get("hooks", [])]
+    missing = [entry for entry in expected if entry not in present]
     RESULTS.check(f"{label}: settings.json registers all {len(expected)} hooks of the commit's surface, "
                   f"and no other OS hook", not missing and facts["registration_exact"],
                   "missing: " + json.dumps(missing[:5]) if missing else "OS entries outside the surface")
@@ -473,7 +481,24 @@ def event_payload(event: str, matcher: str, case: Case) -> dict:
     return {**payload, **extra.get(event, {})}
 
 
-def fire_hooks(case: Case, registered: list[tuple[str, str, str, int]], label: str, *, timed: bool) -> None:
+def _post(url: str, payload: dict, timeout: int) -> str:
+    """What is wrong with the service's answer to a hook Claude Code posts; "" when it is a hook output."""
+    try:
+        answer = _answer(url, timeout, payload)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return "" if isinstance(answer, dict) else f"answered {answer!r}"
+
+
+def post_hooks(case: Case, posted: list[tuple[str, str, dict]], label: str) -> None:
+    """Every hook Claude Code posts itself, once, to the address it is registered with."""
+    bad = [f"{event} to {handler['url']}: {problem}" for event, matcher, handler in posted
+           if (problem := _post(handler["url"], event_payload(event, matcher, case), handler["timeout"]))]
+    RESULTS.check(f"{label}: the service answers all {len(posted)} hooks Claude Code posts", bool(posted) and not bad,
+                  "\n".join(bad))
+
+
+def fire_hooks(case: Case, registered: list[tuple[str, str, dict]], label: str, *, timed: bool) -> None:
     """Every registered command once, through the host's shell, with its event on stdin.
 
     ``timed``: the hooks are this commit's, so send_event must also be quick (SEND_EVENT_LIMIT).
@@ -481,7 +506,8 @@ def fire_hooks(case: Case, registered: list[tuple[str, str, str, int]], label: s
     (case.project / "transcript.jsonl").write_text("", encoding="utf-8")
     env = dict(case.env, CLAUDE_PROJECT_DIR=str(case.project))
     bad, slow, sends = [], [], []
-    for event, matcher, command, timeout in registered:
+    for event, matcher, handler in registered:
+        command, timeout = handler["command"], handler["timeout"]
         payload = json.dumps(event_payload(event, matcher, case), ensure_ascii=False).encode("utf-8")
         started = time.monotonic()
         try:
@@ -609,7 +635,8 @@ def start_api(case: Case) -> subprocess.Popen | None:
     return None
 
 
-def check_api(case: Case, facts: dict, label: str) -> None:
+def check_api(case: Case, facts: dict, label: str) -> int:
+    """The port the commit's API answers on."""
     port = case.api_port
     if case.machine.autostart:
         data = Path(facts["data_dir"])
@@ -624,10 +651,11 @@ def check_api(case: Case, facts: dict, label: str) -> None:
                 said = [str(missing)]
             RESULTS.check(f"{label}: the MCP server started the API and recorded it", False,
                           "\n".join([str(exc), "mcp-debug.log:", *said]))
-            return
+            return port
     health = http_json(f"http://127.0.0.1:{port}/api/health") or {}
     RESULTS.check(f"{label}: the API on port {port} reports {health.get('version')}",
                   health.get("version") == facts["version"] and port != FORBIDDEN_PORT, json.dumps(health))
+    return port
 
 
 def check_package(facts: dict, case: Case, label: str) -> None:
@@ -645,13 +673,23 @@ def verify(case: Case, label: str, *, chain_name: str | None = None) -> None:
         if facts is None:
             return
         registered = check_registration(case, facts, label)
-        scripts = {shlex.split(command.replace("\\", "/"))[1].rsplit("/", 1)[-1] for _e, _m, command, _t in registered}
+        processes = [entry for entry in registered if entry[2]["type"] == "command"]
+        scripts = {shlex.split(handler["command"].replace("\\", "/"))[1].rsplit("/", 1)[-1]
+                   for _event, _matcher, handler in processes}
         check_chain(case, facts, label, chain_name or facts["expected_chain"], scripts)
+        posted = [entry for entry in registered if entry[2]["type"] == "http"]
         if chain_name is None:
             check_package(facts, case, label)
             check_mcp(case, facts, label)
-            check_api(case, facts, label)
-        fire_hooks(case, registered, label, timed=chain_name is None)
+            port = check_api(case, facts, label)
+            if any(urlsplit(handler["url"]).port != port for _event, _matcher, handler in posted):
+                # Another program holds the address the installer registered, so the MCP server started the
+                # service elsewhere: the session-start notice has the user run the installer again.
+                case.installer(f"{label}, now that the service runs on port {port}", "--update")
+                facts = probe(case) or facts
+                posted = [entry for entry in check_registration(case, facts, label) if entry[2]["type"] == "http"]
+        fire_hooks(case, processes, label, timed=chain_name is None)
+        post_hooks(case, posted, label)
     finally:
         if api is not None:
             stop(api)

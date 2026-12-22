@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 
 # 版本门卫必须先于任何含 PEP 604 注解（X | Y）的 def——Python <3.10 在 def 时
 # 即抛 TypeError，放在 main() 里的检查永远执行不到（macOS 自带 3.9.6 首当其冲）。
@@ -178,12 +179,16 @@ def run(args: list[str], cwd: str | None = None, **kwargs) -> subprocess.Complet
 # ---------------------------------------------------------------------------
 # Hook registration surface
 # ---------------------------------------------------------------------------
-# HOOK_SURFACE is the single source of truth for the source-install chain and
+# PROCESS_HOOKS is the single source of truth for the hooks that run a process, and
 # must stay 1:1 with plugin/hooks/hooks.json (event set, matcher, script, arg and
 # timeout). scripts/check_invariants.sh I8 machine-checks the two against each
-# other — before that check existed the two paths shipped two different OSes
+# other - before that check existed the two paths shipped two different OSes
 # (the source path was missing TaskCreated / UserPromptSubmit / PermissionDenied /
 # PreCompact entirely, and matched PreToolUse hooks with the wrong matcher).
+#
+# The events that are only recorded or annotated start no process: Claude Code posts
+# them to the service. Those entries come from http_hooks.HTTP_HOOKS, and
+# ``registrations`` puts the two together.
 #
 # auto_install.py is deliberately absent: it is the plugin's self-heal entry and
 # must never enter the installed chain (it would re-register the chain from
@@ -191,7 +196,7 @@ def run(args: list[str], cwd: str | None = None, **kwargs) -> subprocess.Complet
 #
 # Entry form: (event, matcher, [(script, arg, timeout), ...]); matcher "" means
 # the group carries no matcher key at all, matching the plugin manifest.
-HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
+PROCESS_HOOKS: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("SessionStart", "", [
         ("session_bootstrap.py", "", 15),
         ("send_event.py", "SessionStart", 5),
@@ -204,58 +209,10 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ]),
     ("SubagentStart", "", [
         ("inject_subagent_context.py", "", 10),
-        ("send_event.py", "SubagentStart", 5),
     ]),
-    ("SubagentStop", "", [
-        ("send_event.py", "SubagentStop", 5),
-    ]),
-    # workflow_reminder only speaks for the tools it can act on; send_event keeps
-    # the full "*" telemetry surface (its own inert-tool guard caps the cost).
+    # The guard: only the tools it can act on.
     ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [
         ("workflow_reminder.py", "PreToolUse", 5),
-    ]),
-    ("PreToolUse", "*", [
-        ("send_event.py", "PreToolUse", 5),
-    ]),
-    # workflow_reminder has no PostToolUse entry: it exits at once on that event,
-    # so registering it there only spawned a process per tool call.
-    # agent_watermark post-tool: a foreground Agent result gets its context
-    # watermark line; inside a sub-agent, crossing the hand-off line gets one hint.
-    # Main-session calls of other tools exit before reading anything.
-    ("PostToolUse", "*", [
-        ("send_event.py", "PostToolUse", 5),
-        ("agent_watermark.py", "post-tool", 5),
-    ]),
-    # A failed or interrupted tool call gets this instead of PostToolUse; without it
-    # the running activity row its PreToolUse opened was never closed.
-    ("PostToolUseFailure", "*", [
-        ("send_event.py", "PostToolUseFailure", 5),
-    ]),
-    # Reads stdin and takes no argv (plugin mode registers it from hooks.json; the
-    # source install once copied but never registered it, so deep-review auto-link
-    # silently died, found by end-to-end test 2026-07-10).
-    ("PostToolUse", "mcp__ai-team-os__report_save", [
-        ("deep_review_link.py", "", 5),
-    ]),
-    # TaskCompleted / TaskCreated 只观测、不上墙。宿主 08-18 起不再提供 TaskCreate
-    # 任务清单工具，镜像 CC 任务上墙的桥已于 09-23 退役（见 RETIRED_HOOK_SCRIPTS）。
-    ("TaskCompleted", "", [
-        ("send_event.py", "TaskCompleted", 5),
-    ]),
-    ("TaskCreated", "", [
-        ("send_event.py", "TaskCreated", 5),
-    ]),
-    # CC's own "this teammate stopped working" signal. Wired for parallel
-    # observation against the OS's transcript-mtime liveness track (C13); it does
-    # not yet decide anything.
-    ("TeammateIdle", "", [
-        ("send_event.py", "TeammateIdle", 5),
-    ]),
-    ("SessionEnd", "", [
-        ("send_event.py", "SessionEnd", 5),
-    ]),
-    ("Stop", "", [
-        ("send_event.py", "Stop", 5),
     ]),
     ("UserPromptSubmit", "", [
         ("context_tracker.py", "", 5),
@@ -272,24 +229,16 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
         ("pre_compact_save.py", "", 10),
     ]),
     # 与 PreCompact 配对：压缩真的完成了（PreCompact 触发后压缩仍可能取消）。
-    # send_event 让服务端对账；pre_compact_save 在 compact 启动没跑时为会话记录换代。
+    # compact 启动没跑时由它为会话记录换代；服务端对账由 http 项送达。
     ("PostCompact", "", [
-        ("send_event.py", "PostCompact", 5),
         ("pre_compact_save.py", "PostCompact", 10),
-    ]),
-    # 隔离工作区的消失。只挂 WorktreeRemove（观测型）——WorktreeCreate 是
-    # CC 的"接管型"hook：注册即替代默认 git 创建逻辑，必须返回 worktree 路径，
-    # 无旁观模式；挂观测钩会让全机所有 isolation:worktree 派发失败
-    # （2026-07-28 Wenge 现场事故）。创建侧观测走 worktree_probe 兜底。
-    ("WorktreeRemove", "", [
-        ("send_event.py", "WorktreeRemove", 5),
     ]),
 ]
 
 # Every script the source install distributes, derived from the surface above so
 # a new hook can never be registered without being copied.
-HOOK_SCRIPTS: tuple[str, ...] = tuple(
-    dict.fromkeys(script for _e, _m, entries in HOOK_SURFACE for script, _a, _t in entries)
+PROCESS_HOOK_SCRIPTS: tuple[str, ...] = tuple(
+    dict.fromkeys(script for _e, _m, entries in PROCESS_HOOKS for script, _a, _t in entries)
 )
 
 # Modules the registered hooks import from their own directory. They are not
@@ -304,6 +253,10 @@ HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "shell_lexer.py",     # a Bash line as written, and which guards it is for (S3-S5, the watchdog)
     "managed_paths.py",   # the one link rule for every write and delete (design D8)
     "hook_versions.py",   # version folders, CURRENT, stubs: what the chain removal runs from beside itself
+    "http_hooks.py",      # the hooks Claude Code posts to the service, and what keeps them from arriving
+    # No longer registered: sessions opened before the update still run it until they
+    # restart, and the service uses its parser (aiteam.api.cc_tool_followups).
+    "deep_review_link.py",
 )
 
 # Hooks that were retired from the manifest. Their runtime copies and settings.json
@@ -324,6 +277,30 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
     # wakes an idle session itself (docs/wake-layer-relocation-design.md §9.2)
     "turn_end_guard.py",
 )
+
+# What releases up to v1.19.0 registered, every hook a process. This release installs
+# nothing from it. Two readers need it:
+#
+# * The v1.19.0 desktop app updates itself with the code it already has. That code reads
+#   HOOK_SURFACE, HOOK_SCRIPTS and RETIRED_HOOK_SCRIPTS of the new release, and one of its
+#   own hooks missing from them stops the whole update. With all of them here it leaves the
+#   processes registered, and they go on working until this release's own code next changes
+#   the profile (connect, repair, update) and registers the http hooks instead.
+# * desktop/claude_chain.py tells by it which hooks of an older install to take out.
+#
+# A process hook that a later release stops registering moves to the added rows. Delete the
+# block, and the other uses of the two names, with the first release that no longer updates
+# a v1.19.0 desktop app.
+HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
+    *PROCESS_HOOKS,
+    *((event, "", [("send_event.py", event, 5)]) for event in (
+        "SubagentStart", "SubagentStop", "TaskCompleted", "TaskCreated", "TeammateIdle", "SessionEnd", "Stop",
+        "PostCompact", "WorktreeRemove")),
+    *((event, "*", [("send_event.py", event, 5)]) for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure")),
+    ("PostToolUse", "*", [("agent_watermark.py", "post-tool", 5)]),
+    ("PostToolUse", "mcp__ai-team-os__report_save", [("deep_review_link.py", "", 5)]),
+]
+HOOK_SCRIPTS: tuple[str, ...] = (*PROCESS_HOOK_SCRIPTS, "deep_review_link.py")
 
 # Slash commands retired from plugin/commands/. The installers no longer decide by this
 # list: the asset ledger (plugin/config/asset-ledger.json, design D6) records every
@@ -374,24 +351,37 @@ def _managed():
     return _hook_versions().managed_paths
 
 
+def _http_hooks():
+    """The hooks Claude Code posts to the service (src/aiteam/hooks/http_hooks.py), as the version store loaded it."""
+    return _hook_versions().http_hooks
+
+
+@functools.cache
+def _cc_version() -> str:
+    """This machine's Claude Code version, asked once per run; "" when it cannot be told."""
+    return _http_hooks().cc_version()
+
+
 def _fail(message: str) -> None:
     print(f"[FAIL] {message}")
     FAILED.append(message)
 
 
 def _is_our_hook(command: str) -> bool:
-    """True only for hook commands this installer owns: a current or retired hook script, by name.
+    """True only for hook commands this installer owns: a current, shipped or retired hook script, by name.
 
     The installer's, the uninstaller's and the asset manifest's test; which script a command
     runs, in every spelling an OS installer wrote, is ``hook_versions.hook_script``.
     """
-    return _hook_versions().hook_script(command, RUNTIME_HOOKS_DIRNAME) in (*HOOK_SCRIPTS, *RETIRED_HOOK_SCRIPTS)
+    return _hook_versions().hook_script(command, RUNTIME_HOOKS_DIRNAME) in (
+        *PROCESS_HOOK_SCRIPTS, *HOOK_SUPPORT_MODULES, *RETIRED_HOOK_SCRIPTS)
 
 
 def hook_release(project_root: Path, *, version: str | None = None):
     """The hook files this checkout installs as one version: the entries and the modules they load."""
-    return _hook_versions().Release.from_folder(project_root / "plugin" / "hooks", HOOK_SCRIPTS + HOOK_SUPPORT_MODULES,
-                                                HOOK_SCRIPTS, version or source_version(project_root))
+    return _hook_versions().Release.from_folder(
+        project_root / "plugin" / "hooks", PROCESS_HOOK_SCRIPTS + HOOK_SUPPORT_MODULES, PROCESS_HOOK_SCRIPTS,
+        version or source_version(project_root))
 
 
 def _quoted(value: Path | str) -> str:
@@ -487,15 +477,32 @@ class ChainUpdate:
                       f"version{'s' if len(removed.versions) > 1 else ''}: {', '.join(removed.versions)}")
 
 
-def _surface_commands() -> list[tuple[str, str, list[tuple[str, int]]]]:
-    return [(event, matcher, [(hook_command(script, arg), timeout) for script, arg, timeout in entries])
-            for event, matcher, entries in HOOK_SURFACE]
+def registrations(command: Callable[[str, str], str], api_url: str,
+                  cc_version: str) -> list[tuple[str, str, str, str, dict]]:
+    """Every hook this checkout registers: (event, matcher, script, arg, handler as settings.json holds it).
+
+    ``command(script, arg)`` spells a process. An http hook, left out where ``cc_version`` has
+    none, goes by the script and arg of the process it replaced.
+    """
+    http, handler = _http_hooks(), _hook_versions().command_handler
+    rows = [(event, matcher, script, arg, handler(command(script, arg), timeout))
+            for event, matcher, entries in PROCESS_HOOKS for script, arg, timeout in entries]
+    if not http.too_old(cc_version):
+        rows += [(event, matcher, http.REPLACED_SCRIPT, event, posted)
+                 for event, matcher, (posted,) in http.entries(api_url, command)]
+    return rows
+
+
+def _surface_commands() -> list[tuple[str, str, list[dict]]]:
+    """The registration of this install, as ``hook_versions.merge_registration`` takes it."""
+    return [(event, matcher, [handler]) for event, matcher, _script, _arg, handler
+            in registrations(hook_command, _hook_core()._get_api_url(), _cc_version())]
 
 
 def register_settings() -> bool:
     """Step 5: rebuild this installer's entries in settings.json (§3.8); False when it was not written as needed.
 
-    Our own entries are rebuilt from HOOK_SURFACE on every run (a matcher or timeout
+    Our own entries are rebuilt from _surface_commands on every run (a matcher or timeout
     change lands, retired hooks disappear, absolute-path commands of older installs
     become the ``${CLAUDE_CONFIG_DIR:-...}`` form); every hook we do not own stays where
     it was. An unreadable settings.json is never rewritten; one at the user's link is
@@ -515,11 +522,11 @@ def register_settings() -> bool:
     outcome = hv.update_json(config, config / "settings.json", change, key="hooks", backup=hv.backup_suffix(),
                              manual=lambda _old, new: json.dumps({"hooks": new.get("hooks", {})}, indent=2,
                                                                  ensure_ascii=False))
-    hooks = sum(len(entries) for _e, _m, entries in HOOK_SURFACE)
+    hooks = sum(len(handlers) for _e, _m, handlers in surface)
     if outcome.state == "unchanged":
         print(f"[OK] Registration unchanged ({hooks} hooks) in {outcome.path}")
     elif outcome.state == "written":
-        print(f"[OK] Registered {hooks} hook(s) across {len({e for e, _m, _x in HOOK_SURFACE})} event(s) into "
+        print(f"[OK] Registered {hooks} hook(s) across {len({event for event, _m, _x in surface})} event(s) into "
               f"{outcome.path} (replaced {counts['removed']} previous entr{'y' if counts['removed'] == 1 else 'ies'}"
               f"{f'; backup {outcome.backup.name}' if outcome.backup else ''})")
     elif outcome.state == "linked":
@@ -530,6 +537,9 @@ def register_settings() -> bool:
     else:
         _fail(f"Hooks not registered: {outcome.reason}")
         return False
+    http = _http_hooks()
+    for line in http.undelivered(http.read_settings(outcome.path), config, _cc_version()).values():
+        print(f"[WARN] {line}")
     return True
 
 
@@ -1300,7 +1310,7 @@ def record_install(project_root: Path, *, migration: dict | None = None) -> None
     resolution = core.resolve_data_dir()
     record = {"host": "cc", "kind": "source", "config_dir": str(core.cc_config_dir()),
               "version": source_version(project_root), "baseline": str(project_root),
-              "data_dir": str(resolution.path), "data_dir_mode": resolution.mode}
+              "data_dir": str(resolution.path), "data_dir_mode": resolution.mode, "cc_version": _cc_version()}
     if migration is not None:
         record["migration"] = migration
         if migration.get("ok") and migration.get("migrated_at"):

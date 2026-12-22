@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from functools import partial
 from pathlib import Path
 
-from aiteam.assets.os_manifest import installer
+from aiteam import executables
+from aiteam.assets.os_manifest import installer, is_our_hook
 from aiteam.desktop import claude_config as config
 from aiteam.desktop import layout
 from aiteam.desktop.layout import PackageError
 from aiteam.hooks import hook_versions as versions
+from aiteam.hooks import http_hooks
 from aiteam.hooks.hook_core import cc_main_chain_command_dir
-from aiteam.paths import install_records
+from aiteam.paths import install_records, os_data_dir
 from aiteam.services import managed_paths
 from aiteam.types import AdapterTarget
+
+logger = logging.getLogger(__name__)
 
 # Where released source installers registered a script this release retired. A line anywhere else is the user's.
 _RETIRED_SOURCE_SLOTS = (("Stop", "turn_end_guard.py", ""), ("UserPromptSubmit", "turn_end_guard.py", "user-prompt"))
@@ -136,6 +142,28 @@ def source_python_for(mcp: dict | None, candidates: set[Path]) -> Path | None:
     return python
 
 
+def cc_version() -> str:
+    """The user's Claude Code version; "" when it cannot be told. The desktop app's PATH can lack its folder."""
+    claude = executables.find("claude")
+    return http_hooks.cc_version(str(claude)) if claude else ""
+
+
+def record_install(target: AdapterTarget, owner: dict, version: str) -> None:
+    """Add this connection, made with Claude Code at ``version``, to the install registry, as other installers do."""
+    try:
+        versions.append_install_record(os_data_dir(), {
+            "host": "cc", "kind": owner["installed_by"], "config_dir": str(target.root), "version": owner["version"],
+            "baseline": owner["baseline"], "cc_version": version})
+    except OSError as exc:
+        logger.warning("Claude Code connection not added to the install registry (%s)", exc)
+
+
+def undelivered(target: AdapterTarget, version: str) -> str:
+    """Why sessions of this profile will not hand their tool events to OS, for the user; "" when they will."""
+    settings = http_hooks.read_settings(target.root / "settings.json")
+    return http_hooks.undelivered(settings, target.root, version, target.provider).get("zh", "")
+
+
 def _command(target: AdapterTarget, chain: Path, script: str, arg: str) -> str:
     if target.source_python is not None:
         prefix = [str(target.source_python)]
@@ -145,23 +173,28 @@ def _command(target: AdapterTarget, chain: Path, script: str, arg: str) -> str:
 
 
 def _surface(target: AdapterTarget, chain: Path, install) -> dict:
-    return {(event, script, arg): (matcher, {"type": "command", "command": _command(target, chain, script, arg),
-                                             "timeout": timeout})
-            for event, matcher, hooks in install.HOOK_SURFACE for script, arg, timeout in hooks}
+    """The hooks the target's materials register, by (event, script, arg)."""
+    command = partial(_command, target, chain)
+    if hasattr(install, "registrations"):
+        rows = install.registrations(command, target.api_url, cc_version())
+    else:  # going back to v1.19.0
+        rows = [(event, matcher, script, arg, versions.command_handler(command(script, arg), timeout))
+                for event, matcher, hooks in install.HOOK_SURFACE for script, arg, timeout in hooks]
+    return {(event, script, arg): (matcher, handler) for event, matcher, script, arg, handler in rows}
 
 
 def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_source: bool,
                  active: dict | None) -> tuple[list[dict], set[Path]]:
     install = installer(target.materials)
     desired = _surface(target, chain, install)
-    prior = {item["after"]["command"]: item for item in (active or {}).get("hooks", [])}
-    known = set(install.HOOK_SCRIPTS) | set(install.RETIRED_HOOK_SCRIPTS)
+    released = [(event, script, arg) for event, _matcher, hooks in install.HOOK_SURFACE for script, arg, _t in hooks]
+    prior = {item["after"]["command"]: item for item in (active or {}).get("hooks", []) if item["after"] is not None}
     found, interpreters = {}, set()
-    for event, group, _index, handler in config.command_slots(document):
+    for event, group, index, handler in config.command_slots(document):
         command = handler["command"]
-        script = versions.hook_script(command, chain.name)
-        if script not in known:
+        if not is_our_hook(command, target.materials):
             continue
+        script = versions.hook_script(command, chain.name)
         key, python = None, None
         if command in prior:
             previous = prior[command]
@@ -170,7 +203,7 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
                     or previous["after"] != config.fingerprint(handler)):
                 raise PackageError("hook_conflict", "Claude Code 的 AI Team OS Hook 已被修改。")
         elif prior_source and active is None:
-            for candidate in (*desired, *_RETIRED_SOURCE_SLOTS):
+            for candidate in (*desired, *_RETIRED_SOURCE_SLOTS, *released):
                 if candidate[:2] == (event, script) and (python := _legacy_args(command, chain, script, candidate[2])):
                     key = candidate
                     break
@@ -181,33 +214,48 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
                 desired[key] = (group.get("matcher", ""), {"command": _command(target, chain, script, key[2])})
             elif prior_source or active is not None:
                 continue
+        elif key is not None and key not in desired:
+            # The service does its work now, on the event Claude Code posts: left in, it would be done twice.
+            desired[key] = (group.get("matcher", ""), None)
         if key not in desired or key in found:
             raise PackageError("hook_conflict", "Claude Code 存在无法核验或重复的 AI Team OS Hook。")
-        found[key] = (group.get("matcher", ""), handler)
+        found[key] = (group.get("matcher", ""), index, handler)
         if python is not None:
             interpreters.add(python)
-    if set(prior) - {handler["command"] for _matcher, handler in found.values()}:
+    if set(prior) - {handler["command"] for _matcher, _index, handler in found.values()}:
         raise PackageError("hook_conflict", "Claude Code 的 AI Team OS Hook 已被移除或改动。")
 
     patches = []
     for key, (matcher, spec) in desired.items():
-        before = None
-        created_group = key not in found
+        before, placement = None, {}
+        # A slot taken out leaves no empty group behind, and goes back where it was.
+        created_group = key not in found or spec is None
         if key in found:
-            matcher, before = found[key]
-            spec = {**before, "command": spec["command"]}
+            matcher, index, before = found[key]
+            if spec is None:
+                placement = {"restore_at": index}
+            else:
+                spec = config.with_face(before, config.fingerprint(spec))
         patches.append({
             "slot": list(key), "event": key[0], "matcher": matcher,
             "before": config.fingerprint(before), "after": config.fingerprint(spec),
-            "timeout": spec.get("timeout"), "created_group": created_group,
+            "timeout": (spec or before).get("timeout"), "created_group": created_group, **placement,
         })
     return patches, interpreters
 
 
 def compose(previous: list[dict], latest: list[dict]) -> list[dict]:
+    """The whole way from before the desktop's first change to now: what leaving it undoes.
+
+    A slot taken out stays only while leaving has a hook of the user's source install to put back.
+    """
     original = {tuple(item["slot"]): item for item in previous}
-    return [{**item, "before": original[key]["before"], "created_group": original[key]["created_group"]}
-            if (key := tuple(item["slot"])) in original else item for item in latest]
+    renewed = {tuple(item["slot"]) for item in latest}
+    whole = [{**item, "before": original[key]["before"],
+              "created_group": item["created_group"] or original[key]["created_group"]}
+             if (key := tuple(item["slot"])) in original else item for item in latest]
+    whole += [item for key, item in original.items() if key not in renewed]
+    return [item for item in whole if item["before"] is not None or item["after"] is not None]
 
 
 def restore_files(root: Path, chain: Path, legacy: str | None) -> list[tuple[Path, bytes]]:

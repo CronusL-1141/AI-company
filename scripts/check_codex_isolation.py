@@ -48,8 +48,10 @@ EXPECTED_SOURCE_DIRS = {"hooks", "agents", "skills", "commands", "loop.md"}
 
 # CC-side symbols the adapter must never reach for. Word boundaries matter:
 # CODEX_HOOK_SURFACE is the adapter's own table and must not be mistaken for the
-# installer's HOOK_SURFACE.
+# installer's own.
 CC_INSTALLER_SYMBOLS = (
+    "PROCESS_HOOKS",
+    "PROCESS_HOOK_SCRIPTS",
     "HOOK_SURFACE",
     "HOOK_SCRIPTS",
     "RETIRED_HOOK_SCRIPTS",

@@ -5,7 +5,12 @@ Two entry points install AI Team OS and each one carries its own hook table:
 
   * plugin mode  → plugin/hooks/hooks.json          (read by CC, and by
                    auto_install._sync_main_chain when it converges the chain)
-  * source mode  → install.py HOOK_SURFACE          (written into ~/.claude/settings.json)
+  * source mode  → install.py PROCESS_HOOKS         (written into ~/.claude/settings.json)
+
+The events that are only recorded run no process: both paths register them from one
+table, http_hooks.HTTP_HOOKS (install.py and auto_install render it with the machine's
+service address, and never into the static hooks.json). They count as covered events
+here, and an event Claude Code posts must not also be forwarded by the script it replaced.
 
 When they disagree the project ships two different operating systems depending on
 how the user installed it — the 2026-07-27 audit found the source path missing
@@ -60,6 +65,10 @@ CC_LIBRARY_FILES = {
                       "由 workflow_reminder 在武装看门狗前载入",
     "managed_paths.py": "受管目录写删的唯一链接规则库（D8 搬进 hook 目录），由版本库模块、插件自愈与主链清理调用",
     "hook_versions.py": "受管 hook 目录的版本目录、CURRENT 指针、入口桩与注册合并库（安装原子切换），由安装器调用",
+    "http_hooks.py": "由 Claude Code 直接投递的 hook 的登记表与「为什么送不到」的判定，由安装器、插件自愈与"
+                     "会话启动提示调用",
+    "deep_review_link.py": "已不注册（服务端 cc_tool_followups 用它的解析）；更新前打开的会话重启前仍按旧注册运行它，"
+                           "所以继续随包分发",
 }
 # The entry stub is the bytes every registered name at a chain root holds; the installers
 # write it there, it never goes into a version folder and is never registered itself.
@@ -127,16 +136,23 @@ def _load_manifest() -> tuple[set[tuple], set[str], list[str], list[str]]:
 
 
 def _load_installer_surface() -> set[tuple]:
-    """Read HOOK_SURFACE out of the root install.py without running it."""
+    """Read PROCESS_HOOKS out of the root install.py without running it."""
     spec = importlib.util.spec_from_file_location("install_surface", ROOT / "install.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return {
         (event, matcher, script, arg, timeout)
-        for event, matcher, entries in module.HOOK_SURFACE
+        for event, matcher, entries in module.PROCESS_HOOKS
         for script, arg, timeout in entries
     }
+
+
+def scan_forwarded_twice(surface: set[tuple], posted: tuple[tuple, ...], script: str) -> list[str]:
+    """An event Claude Code posts to the service itself must not also be forwarded by ``script``."""
+    events = {event for event, _matcher, _timeout in posted}
+    return [f"{_describe(entry)}: 该事件已由 http 项投递，不能再由脚本转发一次"
+            for entry in sorted(surface) if entry[0] in events and entry[2] == script]
 
 
 def _load_module(path: Path, name: str):
@@ -301,7 +317,7 @@ def _readme_counts(script_count: int, event_count: int) -> list[str]:
     return failures
 
 
-_PLUGIN_COUNTS_RE = re.compile(r"(\d+) hooks? across (\d+) lifecycle events?")
+_PLUGIN_COUNTS_RE = re.compile(r"(\d+) hook(?:s| scripts?)? across (\d+) lifecycle events?")
 
 
 def scan_plugin_description(description: str, script_count: int, event_count: int) -> list[str]:
@@ -328,8 +344,18 @@ def _plugin_counts(script_count: int, event_count: int) -> list[str]:
     return scan_plugin_description(description, script_count, event_count)
 
 
+def _posted_hooks():
+    """The table of the hooks Claude Code posts itself (aiteam.hooks.http_hooks)."""
+    return _load_module(ROOT / "src/aiteam/hooks/http_hooks.py", "http_hooks_surface")
+
+
+def _covered_events(manifest_events: list[str]) -> list[str]:
+    """Every event the hooks cover: those the manifest registers and those Claude Code posts."""
+    return sorted({*manifest_events, *(event for event, _matcher, _timeout in _posted_hooks().HTTP_HOOKS)})
+
+
 def main() -> int:
-    manifest, scripts, events, failures = _load_manifest()
+    manifest, scripts, manifest_events, failures = _load_manifest()
     installer = _load_installer_surface()
 
     for entry in sorted(manifest - installer):
@@ -337,8 +363,11 @@ def main() -> int:
     for entry in sorted(installer - manifest):
         failures.append(f"hooks.json 缺少（install.py 有）: {_describe(entry)}")
 
-    # Hook counts: scripts include the plugin-only self-heal entry, events are
-    # whatever the manifest actually registers.
+    http_hooks = _posted_hooks()
+    failures.extend(scan_forwarded_twice(installer, http_hooks.HTTP_HOOKS, http_hooks.REPLACED_SCRIPT))
+    events = _covered_events(manifest_events)
+
+    # Hook counts: scripts include the plugin-only self-heal entry.
     failures.extend(_readme_counts(len(scripts), len(events)))
     failures.extend(_plugin_counts(len(scripts), len(events)))
 
@@ -363,7 +392,8 @@ def main() -> int:
         return 1
 
     print(
-        f"✅ hook 注册面一致: {len(events)} 事件 / {len(scripts)} 脚本 · "
+        f"✅ hook 注册面一致: {len(events)} 事件（其中 {len(http_hooks.HTTP_HOOKS)} 项由宿主直接投递）/ "
+        f"{len(scripts)} 脚本 · "
         f"install.py 与 hooks.json 逐条对齐（事件/matcher/参数/timeout）· 两条安装路径退役清单一致 · "
         f"双语 README 与 plugin.json 数字相符 · CC/Codex 三处目录无孤儿 Python 文件"
     )

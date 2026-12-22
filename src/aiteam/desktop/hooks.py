@@ -68,8 +68,8 @@ def run_hook(host: AdapterHost, script: Path, args: list[str], release: str) -> 
     manifest = hook_versions.read_manifest(root, chain, release)
     if manifest is None or manifest.legacy:
         raise PackageError("invalid_hook_release", "找不到桌面版选定的 Hook 版本，请修复宿主接入。")
-    if script.name not in manifest.entries:
-        return 0  # A retired entry may still be registered by an older session.
+    if script.name not in manifest.files:
+        return 0  # As the entry itself does: an older session may still have a script registered that is gone.
     target = chain / hook_versions.VERSIONS / release / script.name
     seen = managed_paths.inspect(root, target)
     if seen.kind != "file" or hook_versions.sha256(seen.data) != manifest.files[script.name]:

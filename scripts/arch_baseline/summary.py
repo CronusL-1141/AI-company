@@ -145,9 +145,9 @@ def item_hooks(found):
         f"{num(estimate['cpu_s'] / estimate['session_hours'])} CPU 秒"
     )
     if "routes" in found:
-        peak = found["routes"]["rollups"]["peaks"].get(routes.HOOK_ROUTE)
-        if peak:
-            text += f"；忙时一小时 {num(peak[1])} 次 hook POST"
+        _bucket, top = found["routes"]["rollups"]["hooks"]["peak"]
+        if top:
+            text += f"；忙时一小时 {num(top)} 次 hook POST"
     if cc["tool_calls"]:
         text += f"。CC 每次工具调用平均起 {cc_tool / cc['tool_calls']:.2f} 个，Codex 起 {CODEX_HOOKS_PER_CALL} 个"
     return text
@@ -269,8 +269,7 @@ def item_surface(found):
         total = sum(r["rollups"]["by_route"].values())
         parts.append(
             f"API 静态解析出 {len(r['declared'])} 个路由声明，其中 {len(zero)} 个窗口内零请求。"
-            f"`{routes.HOOK_ROUTE}` 一项占全部请求的 "
-            f"{pct(r['rollups']['by_route'].get(routes.HOOK_ROUTE, 0), total, 0)}"
+            f"hook POST 占全部请求的 {pct(r['rollups']['hooks']['requests'], total, 0)}"
         )
     else:
         parts.append(_missing("routes"))
@@ -281,7 +280,7 @@ def item_burst(found):
     if "routes" not in found:
         return _missing("routes")
     roll = found["routes"]["rollups"]
-    peaks = {r: p for r, p in roll["peaks"].items() if r != routes.HOOK_ROUTE}
+    peaks = {r: p for r, p in roll["peaks"].items() if r not in routes.HOOK_ROUTES}
     if not peaks:
         return "无"
     route, (bucket, top, hours) = max(peaks.items(), key=lambda item: item[1][1])

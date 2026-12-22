@@ -115,18 +115,19 @@ def _make_fake_plugin(tmp_path: Path, version: str) -> Path:
             ],
             "PreToolUse": [
                 {"matcher": "Agent|Bash|Edit|Write", "hooks": [
-                    {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/send_event.py" PreToolUse', "timeout": 2000},  # noqa: E501
+                    {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/workflow_reminder.py" PreToolUse', "timeout": 2000},  # noqa: E501
                 ]},
             ],
-            "TaskCreated": [
+            "PermissionDenied": [
                 {"hooks": [
-                    {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/send_event.py" TaskCreated', "timeout": 5000},  # noqa: E501
+                    {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/permission_denied_recovery.py"', "timeout": 5000},  # noqa: E501
                 ]},
             ],
         }
     }
     (plugin / "hooks" / "hooks.json").write_text(json.dumps(hooks_json), encoding="utf-8")
-    for name in ("auto_install.py", "session_bootstrap.py", "send_event.py"):
+    for name in ("auto_install.py", "session_bootstrap.py", "send_event.py", "workflow_reminder.py",
+                 "permission_denied_recovery.py"):
         (plugin / "hooks" / name).write_text("# dummy\n", encoding="utf-8")
     return plugin
 
@@ -195,7 +196,7 @@ class TestSyncMainChain:
         monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
         ai._sync_main_chain(_core(ai))
         cmds = _all_commands(fake_home / ".claude" / "settings.json")
-        assert any(c.endswith('send_event.py" TaskCreated') for c in cmds), "TaskCreated hook not registered"
+        assert any(c.endswith('permission_denied_recovery.py"') for c in cmds), "PermissionDenied hook not registered"
 
     def test_idempotent(self, ai, fake_home, tmp_path, monkeypatch):
         plugin = _make_fake_plugin(tmp_path, "1.10.2")
@@ -223,6 +224,74 @@ class TestSyncMainChain:
     def test_no_plugin_root_is_noop(self, ai, fake_home, monkeypatch):
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
         assert ai._sync_main_chain(_core(ai)) == 0
+
+
+# ---------------------------------------------------------------------------
+# hooks Claude Code posts itself (http_hooks): settings.json only, at the service's address
+# ---------------------------------------------------------------------------
+
+
+def _posted_to(path: Path) -> list[tuple[str, str]]:
+    """(event, url) of every http hook in a settings.json or a plugin manifest."""
+    hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+    return sorted((event, hook["url"]) for event, groups in hooks.items()
+                  for group in groups for hook in group["hooks"] if hook["type"] == "http")
+
+
+class TestPostedEvents:
+    @pytest.fixture
+    def plugin(self, ai, fake_home, tmp_path, monkeypatch):
+        monkeypatch.delenv("AITEAM_API_URL", raising=False)
+        plugin = _make_fake_plugin(tmp_path, "1.10.2")
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+        monkeypatch.setattr(ai._hook_versions().http_hooks, "cc_version", lambda: "2.1.355")
+        return plugin
+
+    @staticmethod
+    def _expected(ai, url: str) -> list[tuple[str, str]]:
+        return sorted((event, url + "/api/hooks/cc") for event, _m, _t in ai._hook_versions().http_hooks.HTTP_HOOKS)
+
+    def test_follow_the_service_to_another_port(self, ai, fake_home, plugin, monkeypatch):
+        settings = fake_home / ".claude" / "settings.json"
+        ai._sync_main_chain(_core(ai))
+        assert _posted_to(settings) == self._expected(ai, "http://127.0.0.1:8000")
+        assert ai._main_chain_registered(_core(ai))
+        # The service moved: the next session start registers its new address, and only that one.
+        monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:8137")
+        assert not ai._main_chain_registered(_core(ai))
+        ai._sync_main_chain(_core(ai))
+        assert _posted_to(settings) == self._expected(ai, "http://127.0.0.1:8137")
+        assert ai._main_chain_registered(_core(ai))
+        assert _posted_to(plugin / "hooks" / "hooks.json") == [], "registered twice: Claude Code would run both"
+
+    def test_are_left_out_until_claude_code_has_http_hooks(self, ai, fake_home, plugin, monkeypatch):
+        settings, http = fake_home / ".claude" / "settings.json", ai._hook_versions().http_hooks
+        monkeypatch.setattr(http, "cc_version", lambda: "2.1.62")
+        ai._sync_main_chain(_core(ai))
+        assert _posted_to(settings) == [] and ai._main_chain_registered(_core(ai))
+        # After the user updated Claude Code, a later session start (another process) adds them.
+        monkeypatch.setattr(http, "cc_version", lambda: "2.1.63")
+        ai._cc_version.cache_clear()
+        assert not ai._main_chain_registered(_core(ai))
+        ai._sync_main_chain(_core(ai))
+        assert len(_posted_to(settings)) == len(http.HTTP_HOOKS)
+
+    @pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")
+    def test_go_into_the_plugin_while_settings_is_the_users_link(self, ai, fake_home, plugin, tmp_path):
+        settings, manifest = fake_home / ".claude" / "settings.json", plugin / "hooks" / "hooks.json"
+        (tmp_path / "dotfiles.json").write_text('{"theme": "dark"}', encoding="utf-8")
+        settings.symlink_to(tmp_path / "dotfiles.json")
+        processes = _all_commands(manifest)
+        for _ in range(2):
+            ai._sync_main_chain(_core(ai))
+            assert json.loads(settings.read_text(encoding="utf-8")) == {"theme": "dark"}
+            assert _posted_to(manifest) == self._expected(ai, "http://127.0.0.1:8000")
+        assert set(processes) <= set(_all_commands(manifest))
+        # The link is gone: settings.json carries them, the plugin no longer does.
+        settings.unlink()
+        ai._sync_main_chain(_core(ai))
+        assert _posted_to(settings) == self._expected(ai, "http://127.0.0.1:8000")
+        assert _all_commands(manifest) == processes
 
 
 # ---------------------------------------------------------------------------

@@ -26,11 +26,12 @@ from aiteam.types import NoticeStatus
 from .conftest import request, write_json
 
 INSTALLER = '''
-HOOK_SURFACE: list = [
+PROCESS_HOOKS: list = [
     ("SessionStart", "", [("session_bootstrap.py", "", 15)]),
     ("PreToolUse", "Bash", [("workflow_reminder.py", "", 5), ("send_event.py", "PreToolUse", 5)]),
 ]
-HOOK_SCRIPTS = tuple(s for _e, _m, entries in HOOK_SURFACE for s, _a, _t in entries)
+PROCESS_HOOK_SCRIPTS = tuple(s for _e, _m, entries in PROCESS_HOOKS for s, _a, _t in entries)
+HOOK_SURFACE: list = [*PROCESS_HOOKS, ("Stop", "", [("retired.py", "", 5)])]
 HOOK_SUPPORT_MODULES: tuple[str, ...] = ("user_notice.py",)
 '''
 # What that installer distributes: the registered entries, then the modules they load.
@@ -176,10 +177,19 @@ async def test_in_place_edit_invalidates_the_cache(repo, source_install):
     assert (problem.path, problem.state) == (target, "modified")
 
 
+async def test_the_hook_list_of_a_tree_up_to_v1_19_0_is_read_too(source_install):
+    root, _config = source_install
+    listed = copies.distributed_entries(copies.baseline_at(root))
+    table = INSTALLER[INSTALLER.index("PROCESS_HOOKS"):INSTALLER.index("PROCESS_HOOK_SCRIPTS")]
+    older = table.replace("PROCESS_HOOKS", "HOOK_SURFACE") + 'HOOK_SUPPORT_MODULES = ("user_notice.py",)\n'
+    (root / "install.py").write_text(older, encoding="utf-8")
+    assert copies.distributed_entries(copies.baseline_at(root)) == listed == (ENTRIES, SUPPORT)
+
+
 async def test_unparseable_installer_skips_the_chain_but_still_compares(repo, source_install):
     """Without the installer's lists the baseline's version name is unknown: the chain is not judged, the rest is."""
     root, config = source_install
-    (root / "install.py").write_text("HOOK_SURFACE = build()\n", encoding="utf-8")
+    (root / "install.py").write_text("PROCESS_HOOKS = build()\n", encoding="utf-8")
     rebuild(root)
     (config / "commands" / "os-doctor.md").write_text("doctor v1\n", encoding="utf-8")
     diff = copies.compare_sync()

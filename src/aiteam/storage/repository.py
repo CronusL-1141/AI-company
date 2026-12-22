@@ -5642,11 +5642,13 @@ class StorageRepository:
         data: dict,
         entity_id: str | None = None,
         entity_type: str | None = None,
+        timestamp: datetime | None = None,
     ) -> bool:
-        """Insert an event with a caller-chosen id; a repeated id is a no-op.
+        """Insert an event with a caller-chosen id; a repeated id is a no-op. Whether it was new.
 
-        For records imported more than once (local hook records carry a uuid),
-        so the event ledger holds exactly one row per record. Same reserved-id
+        For records that come more than once (local hook records carry a uuid, a tool
+        call's event an id derived from the call), so the event ledger holds exactly one
+        row per record. ``timestamp``: when it happened, if not now. Same reserved-id
         guard as :meth:`create_event`.
         """
         from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -5656,7 +5658,7 @@ class StorageRepository:
             return False
         stmt = sqlite_insert(EventModel).values(
             id=event_id, type=EventType(event_type).value, source=source, data=data,
-            timestamp=utc_now(), entity_id=entity_id, entity_type=entity_type,
+            timestamp=ensure_utc(timestamp) if timestamp else utc_now(), entity_id=entity_id, entity_type=entity_type,
         ).on_conflict_do_nothing(index_elements=["id"])
         async with get_session(self._db_url) as session:
             result = await session.execute(stmt)
