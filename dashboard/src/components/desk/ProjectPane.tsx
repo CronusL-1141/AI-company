@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { Overview } from '@/api/overview';
 import { useProjectDigest } from '@/api/tasks';
+import { wallHref } from '@/components/tasks/wallAddress';
 import { useT } from '@/i18n';
 import { figures, span } from './deskModel';
 import { PaneUsage } from './PaneUsage';
@@ -25,7 +26,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
  * what is on hold and what comes next; its latest reports and workflow runs; then its usage.
  */
 export function ProjectPane({ projectId, overview, now }: { projectId: string; overview: Overview; now: number }) {
-  const desk = useT().desk;
+  const { desk, nav } = useT();
   const digest = useProjectDigest(projectId).data;
   const project = overview.projects.find((p) => p.project_id === projectId);
   const sessions = overview.sessions?.filter((s) => s.project_id === projectId) ?? [];
@@ -37,10 +38,13 @@ export function ProjectPane({ projectId, overview, now }: { projectId: string; o
     <>
       <header>
         <div className="d-ttl"><h2>{project.name}</h2></div>
-        <Link className="d-btn" to={`/projects/${encodeURIComponent(projectId)}`}>{desk.openProject}</Link>
+        <div className="d-acts-row">
+          <Link className="d-btn" to={wallHref(projectId)}>{nav.tasks}</Link>
+          <Link className="d-btn" to={`/projects/${encodeURIComponent(projectId)}`}>{desk.openProject}</Link>
+        </div>
       </header>
       <FiguresToWall projectId={projectId} counts={figures(overview, projectId)} />
-      <Pace projectId={projectId} digest={digest} />
+      <Pace digest={digest} />
       <div className="d-sides">
         <div>
           {sessions.length > 0 && (

@@ -323,7 +323,7 @@ test('a project picked shows its four figures (a figure not read is a dash, not 
     workflows: [{ id: 'w1', wf_id: 'wf-1', name: 'refund-review', status: 'completed', updated_at: iso(14) }],
   } });
   const full = record.render('pages/DashboardPage.tsx', 'DashboardPage');
-  assert.match(full, /<p class="d-meta num d-to-wall"><span><span>近 7 天新建 3<\/span><span>关闭 2<\/span><span>停滞 1<\/span><\/span><a href="\/tasks\?project=p1">任务看板<\/a><\/p>/);
+  assert.match(full, /<p class="d-meta num"><span>近 7 天新建 3<\/span><span>关闭 2<\/span><span>停滞 1<\/span><\/p>/);
   assert.match(full, /<a href="\/tasks\?project=p1&amp;task=t9" class="d-fi"><time class="num"[^>]*>14 分钟前<\/time><b>决策<\/b><span class="cut">Coupon rules<\/span><\/a>/);
   assert.match(full, /<a href="\/reports\?project=p1&amp;report=r1" class="d-fi"><span class="cut">Q4 plan<\/span><time class="num"[^>]*>今天<\/time><\/a>/);
   assert.match(full, /<a href="\/workflows\/wf-1" class="d-fi"><span class="cut">refund-review<\/span>/);
