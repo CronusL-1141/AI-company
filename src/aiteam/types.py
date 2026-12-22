@@ -10,10 +10,10 @@ import enum
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
-from typing import Annotated, Any, Literal, NamedTuple, get_args
+from typing import Annotated, Any, Generic, Literal, NamedTuple, TypeVar, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -4035,7 +4035,7 @@ class UsageSeriesGrain(enum.StrEnum):
     HOUR = "hour"
 
 
-# The lengths a series comes in, in steps of its grain.
+# The lengths a series up to now comes in, in steps of its grain.
 USAGE_SERIES_SPANS: dict[UsageSeriesGrain, tuple[int, ...]] = {
     UsageSeriesGrain.DAY: (7, 30, 90, 365),
     UsageSeriesGrain.HOUR: (24, 48, 72),
@@ -4073,14 +4073,44 @@ class UsageScope:
 
 
 @dataclass(frozen=True)
+class DayRange:
+    """Consecutive days of this machine's calendar, the first and the last included."""
+
+    first: date
+    last: date
+
+    @property
+    def days(self) -> int:
+        return (self.last - self.first).days + 1
+
+
+@dataclass(frozen=True)
 class SeriesQuery:
     """The steps and groups asked of a series, and whose usage: one query for both of its answers."""
 
     grain: UsageSeriesGrain
-    span: int
+    span: int  # the last so many steps
     group_by: UsageSeriesGrouping
     scope: UsageScope
     fold: bool = True  # whether the groups without a colour are one, USAGE_GROUP_OTHER
+
+
+class RangePreset(enum.StrEnum):
+    """A range of time that ends now, as the overview page offers it."""
+
+    LAST_24_HOURS = "24h"
+    LAST_7_DAYS = "7d"
+    LAST_30_DAYS = "30d"
+    LAST_YEAR = "1y"
+    ALL = "all"  # from the first day on record
+
+
+@dataclass(frozen=True)
+class OverviewQuery:
+    """The range an overview counts, and whose usage: one query for both of its answers."""
+
+    range: RangePreset | DayRange
+    scope: UsageScope
 
 
 class UsageStepState(enum.StrEnum):
@@ -4093,6 +4123,7 @@ class UsageStepState(enum.StrEnum):
     PARTIAL = "partial"  # one host's usage is there, another was active without metering
     UNMEASURED = "unmeasured"  # active, and none of it metered by the hour
     NO_RECORD = "no_record"  # before this database's first record
+    UPCOMING = "upcoming"  # an hour of today that is still to come
 
 
 class UsageSeriesValue(BaseModel):
@@ -4123,7 +4154,8 @@ class UsageSeriesGroup(BaseModel):
     """A model, project or machine of a series.
 
     ``color`` is its place in the palette, 1 to 7: the same in every series of a
-    grouping, whatever the filter; None for the groups that name nothing single.
+    grouping, whatever the filter and the days asked for; None for the groups that
+    name nothing single.
     ``label`` is None where there is no name to give: an unrecorded model, a project
     that no longer exists, the machine of rows without an origin. A machine's label is
     its recorded origin; what to call it is the reader's (dashboard ``lib/nodes.ts``).
@@ -4170,7 +4202,11 @@ class UsageMetering(BaseModel):
 
 
 class UsageSeries(BaseModel):
-    """Usage over time (docs/usage-overview-design.md §5), in the service's local time."""
+    """Usage over time (docs/usage-overview-design.md §5), in the service's local time.
+
+    ``span`` is how many steps there are. ``coverage``, ``recorded_from`` and
+    ``last_used_at`` speak of everything on record, whichever steps were asked for.
+    """
 
     model_config = ConfigDict(extra="forbid")
     metric: Literal["usage_sum"] = "usage_sum"
@@ -4184,6 +4220,38 @@ class UsageSeries(BaseModel):
     recorded_from: str | None
     last_used_at: str | None
     generated_at: str
+
+
+Series = TypeVar("Series")
+
+
+class OverviewDays(BaseModel, Generic[Series]):
+    """Consecutive days of an overview, one series of their usage for each way it is split."""
+
+    model_config = ConfigDict(extra="forbid")
+    first_day: str
+    last_day: str
+    model: Series
+    project: Series
+
+
+class OverviewRange(OverviewDays[Series], Generic[Series]):
+    """The days a reader chose. ``each_project`` folds none, however many there are."""
+
+    each_project: Series
+
+
+class UsageOverview(BaseModel, Generic[Series]):
+    """One screen of usage over time, out of one reading of the ledger (docs/usage-overview-design.md §5).
+
+    The same time adds up to the same in every series of it: the year by day, and the range
+    by day or, where it is a single day or the last 24 hours, by hour. Tokens and amounts
+    are an answer each, with ``Series`` for what theirs is made of.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    year: OverviewDays[Series]
+    range: OverviewRange[Series]
 
 
 class PricingUsageTransferRow(BaseModel):

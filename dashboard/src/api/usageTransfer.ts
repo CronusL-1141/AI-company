@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiHttpError, apiFetch, apiFetchFile } from './client';
-import { readOnOpen, seriesQueries } from './usageSeries';
+import { overviewQueries, readOnOpen, seriesQueries } from './usageSeries';
 import type { APIListResponse, APIResponse } from '@/types';
 
 export interface UsageImportProject {
@@ -61,10 +61,11 @@ export function useUsageImports(enabled = true) {
 /** Brings everything the usage page shows up to date: the numbers, and the computers they came from; `throwOnError` makes a failed read reject. */
 export function useRefreshUsage() {
   const client = useQueryClient();
-  return (options?: { throwOnError?: boolean }) => Promise.all([
-    client.invalidateQueries(importsQuery, options),
-    client.invalidateQueries(seriesQueries, options),
-  ]);
+  return (options?: { throwOnError?: boolean }) => {
+    // A range the page showed before is no longer up to date: it is read when somebody goes back to it.
+    client.removeQueries({ ...overviewQueries, type: 'inactive' });
+    return Promise.all([importsQuery, seriesQueries, overviewQueries].map((queries) => client.invalidateQueries(queries, options)));
+  };
 }
 
 export async function uploadUsage(file: Blob, signal?: AbortSignal) {

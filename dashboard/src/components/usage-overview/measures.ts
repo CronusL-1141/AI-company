@@ -35,7 +35,7 @@ export const NO_NUMBER = '—';
 
 /** Whether steps without a number had no usage, not merely none that was metered. Only then is their sum a zero. */
 export function nothingUsed(steps: SeriesStep[]): boolean {
-  return steps.every(({ state }) => state === 'measured');
+  return steps.every(({ state }) => state === 'measured' || state === 'upcoming');
 }
 
 /** What `steps` come to (`sum`) in short, or its mean over `parts`; a dash where there is no number to give. */

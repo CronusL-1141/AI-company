@@ -35,7 +35,7 @@ class Page:
 
     def __init__(self, client) -> None:
         self._client = client
-        self._rows = 0
+        self.rows = 0
 
     def add(self, row) -> None:
         async def write():
@@ -51,15 +51,15 @@ class Page:
 
         ``amount`` (10^-12 dollars) adds its row of prices, for all the replies or ``priced`` of them.
         """
-        self._rows += 1
+        self.rows += 1
         if amount is not None or priced is not None:
             self.add(PricingUsageBucketModel(
-                source_id=f"source-{self._rows}", bucket_epoch=bucket_epoch(at), model=model, service_tier="",
+                source_id=f"source-{self.rows}", bucket_epoch=bucket_epoch(at), model=model, service_tier="",
                 amount_pico_usd=amount, priced_requests=requests if priced is None else priced,
                 assumed_tier_requests=assumed, origin_node=node,
             ))
         self.add(UsageTimeBucketModel(
-            source_id=f"source-{self._rows}", bucket_epoch=bucket_epoch(at), model=model, service_tier="",
+            source_id=f"source-{self.rows}", bucket_epoch=bucket_epoch(at), model=model, service_tier="",
             **dict(zip(TOKEN_LAYERS, layers, strict=True)), requests=requests, harness=harness, project_id=project,
             origin_node=node, measured_at=from_timestamp(at if written is None else written),
         ))
@@ -67,9 +67,9 @@ class Page:
     def opened(self, at: int, last: int | None = None, *, harness: str | None = CC, project: str | None = None,
                node: str = "", role: str = "worker", excluded: str | None = None) -> None:
         """One agents row: a session or dispatch begun at ``at`` and last active at ``last``."""
-        self._rows += 1
+        self.rows += 1
         self.add(AgentModel(
-            id=f"agent-{self._rows}", team_id="t", name=f"a{self._rows}", role=role, harness=harness,
+            id=f"agent-{self.rows}", team_id="t", name=f"a{self.rows}", role=role, harness=harness,
             project_id=project, origin_node=node, attribution_exclusion=excluded,
             created_at=from_timestamp(at), last_active_at=from_timestamp(at if last is None else last),
         ))

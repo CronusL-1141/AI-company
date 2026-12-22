@@ -5,31 +5,39 @@ Two things are put on the steps and groups every series shares (aiteam.services.
 * the numbers of each step, the four layers apart and never summed;
 * what a step without a number means (:class:`_Evidence`). No data is not zero: nothing
   was used only where the metering ran and no session shows otherwise.
+
+One series (:func:`usage_series`) and all those of the overview page (:func:`usage_overview`)
+are cut out of the same readings (:class:`_Reading`), all taken in one snapshot of the database.
 """
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.local_steps import LocalClock, StepAxis
-from aiteam.services.series_frame import Palette, read_frame
+from aiteam.services.overview_frame import SPLITS, overview, overview_frame
+from aiteam.services.series_frame import GroupedSteps, Ledger, read_ledger, recorded_from
 from aiteam.storage import usage_series as store
-from aiteam.storage.connection import get_session
 from aiteam.storage.partition import is_imported
-from aiteam.storage.usage_series import LedgerPart, OpenRows, StepUsage
+from aiteam.storage.usage_series import USAGE_SUMS, LedgerPart, OpenRows, StepUsage
 from aiteam.types import (
-    TOKEN_LAYERS,
     HarnessId,
+    OverviewQuery,
     SeriesQuery,
     UsageMetering,
+    UsageOverview,
     UsageScope,
     UsageSeries,
     UsageSeriesBucket,
     UsageSeriesGrain,
-    UsageSeriesValue,
+    UsageSeriesGrouping,
     UsageStepState,
 )
 
@@ -41,53 +49,122 @@ _NO_HOST = ""
 
 
 async def usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> UsageSeries:
-    """The last ``span`` local days or hours of usage in scope, split by ``group_by``."""
-    machine = UsageScope(origin=query.scope.origin)
-    async with get_session(db_url) as session:
-        frame = await read_frame(session, query, now=now)
-        usage = await store.step_usage(session, frame.axis, query.group_by, query.scope)
-        opened = await store.open_rows(session, frame.axis, query.scope)
-        first_agent = await store.first_agent_at(session, machine)
+    """The usage in scope of each step asked for, split by ``group_by``."""
+    async with store.snapshot(db_url) as session:
+        record = await _read_record(session, [query.group_by], query.scope, now=now)
+        axis = record.ledger.clock.axis(query.grain, query.span, record.ledger.now)
+        reading = await _read_axis(session, record, axis, [query.group_by])
+    return reading.series(range(len(axis.steps)), query.group_by, fold=query.fold)
 
-    clock, axis, palette = frame.clock, frame.axis, frame.palette
-    on_machine = [part for part in frame.parts if machine.keeps(part.project_id, part.origin_node, part.harness)]
-    in_scope = [part for part in on_machine if query.scope.keeps(part.project_id, part.origin_node, part.harness)]
+
+async def usage_overview(db_url: str, query: OverviewQuery, *, now: datetime) -> UsageOverview[UsageSeries]:
+    """The usage in scope of the last year and of the range asked for."""
+    async with store.snapshot(db_url) as session:
+        record = await _read_record(session, SPLITS, query.scope, now=now)
+        frame = overview_frame(record.ledger, query, record.starts)
+        readings = {axis.grain: await _read_axis(session, record, axis, SPLITS) for axis in frame.axes}
+    return overview(frame, lambda stretch, grouping, fold: (
+        readings[stretch.axis.grain].series(stretch.steps, grouping, fold=fold)))
+
+
+@dataclass(frozen=True)
+class _Record:
+    """What is on record in scope, whichever steps are asked for."""
+
+    ledger: Ledger
+    scope: UsageScope
+    starts: int | None
+    metering: dict[str, _Metering]
+    facts: dict[str, Any]  # as every series of an answer states them
+
+
+async def _read_record(
+    session: AsyncSession, groupings: Collection[UsageSeriesGrouping], scope: UsageScope, *, now: datetime,
+) -> _Record:
+    ledger = await read_ledger(session, groupings, now=now)
+    starts = await recorded_from(session, ledger, scope.origin)
+    clock, on_machine = ledger.clock, ledger.of_machine(scope.origin)
     metering = {harness: _Metering.of(harness, on_machine) for harness in sorted({p.harness for p in on_machine})}
-    record_starts = [part.first for part in on_machine] + ([int(first_agent.timestamp())] if first_agent else [])
-    recorded_from = min(record_starts, default=None)
-    last_used = max((part.last for part in in_scope), default=None)
-    return UsageSeries(
-        grain=query.grain, span=query.span, group_by=query.group_by,
-        utc_offset_minutes=clock.offset_at(int(now.timestamp())) // 60,
-        groups=palette.groups(usage),
-        buckets=_buckets(palette, usage, _Evidence(axis, opened, metering), recorded_from),
-        coverage={harness: since.days(clock) for harness, since in metering.items()},
-        recorded_from=None if recorded_from is None else clock.day(recorded_from),
-        last_used_at=None if last_used is None else clock.moment(last_used),
-        generated_at=now.isoformat(),
-    )
+    last_used = max((part.last for part in on_machine if scope.keeps(part.project_id, part.origin_node, part.harness)),
+                    default=None)
+    return _Record(ledger, scope, starts, metering, {
+        "utc_offset_minutes": clock.offset_at(ledger.now) // 60,
+        "coverage": {harness: since.days(clock) for harness, since in metering.items()},
+        "recorded_from": None if starts is None else clock.day(starts),
+        "last_used_at": None if last_used is None else clock.moment(last_used),
+        "generated_at": now.isoformat(),
+    })
 
 
 # ---------------------------------------------------------------- steps
 
 
-def _step_values(palette: Palette, usage: Iterable[StepUsage]) -> dict[int, dict[str, UsageSeriesValue]]:
-    """Step key -> group key -> its numbers."""
-    values: dict[int, dict[str, UsageSeriesValue]] = defaultdict(dict)
+async def _read_axis(
+    session: AsyncSession, record: _Record, axis: StepAxis, groupings: Sequence[UsageSeriesGrouping],
+) -> _Reading:
+    return _Reading(record, axis, groupings, usage=await store.step_usage(session, axis, groupings, record.scope),
+                    opened=await store.open_rows(session, axis, record.scope))
+
+
+class _Reading:
+    """The steps of one axis: what was used in each, in the groups of ``groupings``, and what else is known of it."""
+
+    def __init__(
+        self, record: _Record, axis: StepAxis, groupings: Sequence[UsageSeriesGrouping], *,
+        usage: list[StepUsage], opened: list[OpenRows],
+    ) -> None:
+        self._record, self._axis = record, axis
+        self._known = _what_is_known(record, axis, usage, opened)
+        self._used = {
+            grouping: GroupedSteps(axis, record.ledger.palette(grouping), usage, place)
+            for place, grouping in enumerate(groupings)
+        }
+        self._bucket = cache(self._make_bucket)  # a step that is in two series is made once
+
+    def series(self, steps: range, grouping: UsageSeriesGrouping, *, fold: bool) -> UsageSeries:
+        """These steps, by their place on the axis."""
+        requests: Counter[str] = Counter()
+        for index in steps:
+            for key, sums in self._used[grouping].sums[index].items():
+                requests[key] += sums[-1]
+        return UsageSeries(
+            grain=self._axis.grain, span=len(steps), group_by=grouping,
+            groups=self._used[grouping].palette.groups(requests, fold=fold),
+            buckets=[self._bucket(index, grouping, fold) for index in steps], **self._record.facts,
+        )
+
+    def _make_bucket(self, index: int, grouping: UsageSeriesGrouping, fold: bool) -> UsageSeriesBucket:
+        values = {key: dict(zip(USAGE_SUMS, sums, strict=True))
+                  for key, sums in self._used[grouping].shown(index, fold=fold).items()}
+        return UsageSeriesBucket(start=self._axis.steps[index].label, values=values, **self._known[index])
+
+
+def _what_is_known(
+    record: _Record, axis: StepAxis, usage: Iterable[StepUsage], opened: Iterable[OpenRows],
+) -> list[dict[str, Any]]:
+    """Of each step, the fields of its bucket that hold however its usage is split."""
+    evidence = _Evidence(axis, opened, record.metering)
+    hosts: dict[int, set[str]] = defaultdict(set)
     for row in usage:
-        step, key = values[row.step], palette.key(row.harness, row.group)
-        added = UsageSeriesValue(**dict(zip(TOKEN_LAYERS, row.layers, strict=True)), requests=row.requests)
-        step[key] = _sum(step[key], added) if key in step else added
-    return values
-
-
-def _sum(one: UsageSeriesValue, other: UsageSeriesValue) -> UsageSeriesValue:
-    """Layer by layer; a layer only one of them measured is what that one measured."""
-    def layer(name: str) -> int | None:
-        known = [value for value in (getattr(one, name), getattr(other, name)) if value is not None]
-        return sum(known) if known else None
-
-    return UsageSeriesValue(**{name: layer(name) for name in TOKEN_LAYERS}, requests=one.requests + other.requests)
+        hosts[row.step].add(row.harness)
+    known = []
+    for index, step in enumerate(axis.steps):
+        metered = hosts[step.key]
+        upcoming = step.start > record.ledger.now and not metered
+        unmeasured = {} if upcoming else evidence.unmeasured(index, metered)
+        if upcoming:
+            state = UsageStepState.UPCOMING
+        elif record.starts is None or step.end <= record.starts:
+            state = UsageStepState.NO_RECORD
+        elif unmeasured:
+            state = UsageStepState.PARTIAL if metered else UsageStepState.UNMEASURED
+        else:
+            state = UsageStepState.MEASURED
+        known.append({
+            "state": state, "complete": state is UsageStepState.MEASURED and evidence.complete(index, metered),
+            "active": bool(metered) or evidence.touched(index), "unmeasured": unmeasured,
+        })
+    return known
 
 
 @dataclass(frozen=True)
@@ -133,8 +210,9 @@ class _Evidence:
         self._touched: list[Counter[str]] = [Counter() for _ in axis.steps]
         place = {step.key: index for index, step in enumerate(axis.steps)}
         for row in rows:
-            begun, ended = place.get(row.first_step), place.get(row.last_step, len(axis.steps) - 1)
-            for index in range(begun or 0, ended + 1):
+            # None for an end that is not on the axis: open from before it, or until after it
+            begun, ended = place.get(row.first_step), place.get(row.last_step)
+            for index in range(begun or 0, len(axis.steps) if ended is None else ended + 1):
                 self._open[index][row.harness] += row.count
             for index in {begun, ended} - {None}:
                 self._touched[index][row.harness] += row.count
@@ -159,28 +237,3 @@ class _Evidence:
     def complete(self, index: int, metered: Collection[str]) -> bool:
         """Whether the hosts with usage in the step were metered completely by then."""
         return all(self._metering[harness].complete < self.axis.steps[index].end for harness in metered)
-
-
-def _buckets(
-    palette: Palette, usage: list[StepUsage], evidence: _Evidence, recorded_from: int | None,
-) -> list[UsageSeriesBucket]:
-    values = _step_values(palette, usage)
-    hosts: dict[int, set[str]] = defaultdict(set)
-    for row in usage:
-        hosts[row.step].add(row.harness)
-    buckets = []
-    for index, step in enumerate(evidence.axis.steps):
-        used, metered = values.get(step.key, {}), hosts.get(step.key, set())
-        unmeasured = evidence.unmeasured(index, metered)
-        if recorded_from is None or step.end <= recorded_from:
-            state = UsageStepState.NO_RECORD
-        elif unmeasured:
-            state = UsageStepState.PARTIAL if used else UsageStepState.UNMEASURED
-        else:
-            state = UsageStepState.MEASURED
-        buckets.append(UsageSeriesBucket(
-            start=step.label, state=state,
-            complete=state is UsageStepState.MEASURED and evidence.complete(index, metered),
-            active=bool(used) or evidence.touched(index), values=used, unmeasured=unmeasured,
-        ))
-    return buckets

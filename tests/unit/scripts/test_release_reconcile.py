@@ -21,7 +21,7 @@ from aiteam.storage.models import Base
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "release_reconcile.py"
 PROJECT = "11111111-0000-0000-0000-000000000000"
-LATER = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
+LATER = (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
 EARLIER = "2000-01-01 00:00:00.000000"
 
 

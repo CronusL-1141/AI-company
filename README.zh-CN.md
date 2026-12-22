@@ -284,7 +284,7 @@ AI Team OS 的成本：一次本机安装（Python 3.11 或更新版本、SQLite
 
 ## 系统架构
 
-概览：**127** 个 MCP 工具 · **289** 个 REST 端点 · **24** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **47** 项红线机检不变量。
+概览：**127** 个 MCP 工具 · **291** 个 REST 端点 · **24** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **47** 项红线机检不变量。
 
 ```text
 Claude Code native agents -> CC MCP / hook adapter    \
@@ -1013,7 +1013,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（289 条路由）
+│   ├── api/           — FastAPI REST 端点（291 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

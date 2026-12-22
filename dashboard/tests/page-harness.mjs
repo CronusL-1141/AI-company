@@ -25,9 +25,10 @@ function bindStore(init) {
 
 /**
  * Plain stand-ins for the UI kit: same props, host elements, dialog content only while open. A
- * part's `variant` stays on its element, so a test can tell a destructive confirm from a cancel.
+ * part's `variant` stays on its element, so a test can tell a destructive confirm from a cancel. What
+ * a tooltip would say goes to `hints` instead of the page.
  */
-function uiKit() {
+function uiKit(hints) {
   // A `render` element keeps its own children unless the part is given some.
   const pass = (tag, extra = {}) => ({ children, render, nativeButton: _native, size: _size, ...props }) =>
     render ? React.cloneElement(render, { ...props, ...extra }, ...(children === undefined ? [] : [children]))
@@ -59,6 +60,11 @@ function uiKit() {
       DialogHeader: pass('div'), DialogFooter: pass('div'), DialogTitle: pass('h2'), DialogDescription: pass('p'),
       DialogClose: toggle(false), DialogTrigger: toggle(true),
     },
+    '@/components/ui/popover': {
+      Popover: ({ open, onOpenChange, children }) => h(DialogState.Provider, { value: { open: !!open, onOpenChange } }, children),
+      PopoverTrigger: toggle(true),
+      PopoverContent: ({ children }) => h(DialogState.Consumer, null, ({ open }) => (open ? h('div', { role: 'dialog' }, children) : null)),
+    },
     '@/components/ui/select': {
       Select: ({ value, onValueChange, onOpenChange, children }) => h('div', { 'data-select': value, onValueChange, onOpenChange }, children),
       SelectTrigger: pass('div'), SelectValue: ({ children }) => h('span', null, children), SelectContent: pass('div'),
@@ -70,9 +76,18 @@ function uiKit() {
       TabsTrigger: ({ value, children }) => h('button', { role: 'tab', 'data-value': value }, children),
       TabsContent: ({ value, children }) => h(TabValue.Consumer, null, (current) => (current === value ? h('div', { role: 'tabpanel' }, children) : null)),
     },
-    '@/components/ui/tooltip': { Tooltip: pass('span'), TooltipTrigger: pass('span'), TooltipContent: () => null, TooltipProvider: pass('span') },
+    '@/components/ui/tooltip': { Tooltip: pass('span'), TooltipTrigger: pass('span'), TooltipContent: ({ children }) => { hints.push(children); return null; }, TooltipProvider: pass('span') },
     '@/components/ui/switch': { Switch: (props) => h('input', { type: 'checkbox', ...props }) },
   };
+}
+
+/** As the page's client throws it (src/api/client.ts): what the service answered instead of what was asked. */
+export class ApiHttpError extends Error {
+  constructor(status, detail) {
+    super(typeof detail === 'string' ? detail : detail?.message ?? 'API request failed');
+    this.name = 'ApiHttpError';
+    Object.assign(this, { status, detail });
+  }
 }
 
 /**
@@ -80,7 +95,8 @@ function uiKit() {
  * other exports); answer(queryKey, query) -> what useQuery returns (default: no data);
  * api(path, options) -> the body an API call answers (throw to fail it); outlet: what a route
  * outlet shows; client: the query client's getQueryData and setQueryData, and what an
- * invalidation does besides being recorded.
+ * invalidation does besides being recorded; mocks: modules to stand in for a page's own, or what
+ * makes them out of the hooks a component calls (for a stand-in that is itself a hook).
  */
 export function pageHarness({ entry, exportName, props = {}, answer = () => ({}), api = async () => ({}),
   params = {}, search = '', path = '/', phone = false, lang = 'zh', outlet = null, client: clientAnswers = {},
@@ -95,8 +111,10 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   const mutations = [];
   const invalidations = [];
   const languageChoices = [];
+  const hints = [];
   let effects = [];
-  let searchParams = new URLSearchParams(search);
+  // The address, its earlier steps before it: an update is a step of its own unless it says `replace`.
+  const history = [new URLSearchParams(search)];
   let translations;
   let pending = [];
 
@@ -175,12 +193,14 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
         typeof children === 'function' ? children({ isActive }) : children);
       },
       useParams: () => params,
-      useSearchParams: () => [searchParams, (next) => {
-        searchParams = new URLSearchParams(typeof next === 'function' ? next(searchParams) : next);
-        navigations.push(`?${searchParams}`);
+      useSearchParams: () => [history.at(-1), (next, { replace = false } = {}) => {
+        const address = new URLSearchParams(typeof next === 'function' ? next(history.at(-1)) : next);
+        if (replace) history.pop();
+        history.push(address);
+        navigations.push(`?${address}`);
       }],
       useNavigate: () => (to) => navigations.push(to),
-      useLocation: () => ({ pathname: path, search: `?${searchParams}` }),
+      useLocation: () => ({ pathname: path, search: `?${history.at(-1)}` }),
       useMatch: () => null,
       Outlet: () => outlet,
     },
@@ -211,15 +231,15 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
         calls.push({ path: apiPath, method: options?.method ?? 'GET', body: options?.body ? JSON.parse(options.body) : undefined });
         return api(apiPath, options);
       },
-      ApiHttpError: class ApiHttpError extends Error {},
+      ApiHttpError,
       ApiConnectionError: class ApiConnectionError extends Error {},
       ApiRefusedError: class ApiRefusedError extends Error {},
       API_BASE: '',
     },
     '@/hooks/useMedia': { useMedia: () => phone, PHONE: '(max-width: 620px)' },
     '@/components/desk/clock': { useMinuteClock: () => Date.now() },
-    ...uiKit(),
-    ...extra,
+    ...uiKit(hints),
+    ...(typeof extra === 'function' ? extra(ReactHooks) : extra),
   };
 
   function load(sourcePath) {
@@ -277,9 +297,12 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
     return h(Component, props);
   }
   if (entry) element(); // a missing page fails at construction, before any test step
-  const render = (source, name) => expand(element(source, name));
+  const render = (source, name) => {
+    hints.length = 0;
+    return expand(element(source, name));
+  };
   return {
-    load, render, queries, calls, navigations, mutations, invalidations, languageChoices, t: translations,
+    load, render, hints, queries, calls, navigations, mutations, invalidations, languageChoices, t: translations,
     html: (source, name) => renderToStaticMarkup(render(source, name)),
     /** Runs the effects the renders since the last call set up, as React does after a commit. */
     runEffects: () => {
@@ -287,7 +310,8 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
       effects = [];
       due.forEach((effect) => effect());
     },
-    search: () => searchParams,
+    search: () => history.at(-1),
+    history,
     /** Lets every write started by a click finish. */
     settle: async () => {
       while (pending.length) {

@@ -5,8 +5,9 @@
 这同一对方法。分母一旦有第二个实现，两处就会在某次改动之后悄悄给出不同的覆盖率，
 而且没有任何东西会报错。
 
-``/series`` 是「用量概览」页的取数口：分时账本按本机的天或小时汇总，数值与每一步的
-状态、各宿主的计量起点同层返回（docs/usage-overview-design.md §5）。
+``/overview`` 是「用量概览」页的取数口，一次给齐一屏；``/series`` 只给一种拆分、固定
+长度的一段，给项目浮窗这类只看一眼的地方用。两者都是分时账本按本机的天或小时汇总，数值与
+每一步的状态、各宿主的计量起点同层返回（docs/usage-overview-design.md §5）。
 
 **只读**：本模块不写任何表，也不触发任何采集。按需触发、零新增守护（P3）。
 """
@@ -19,18 +20,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from aiteam.api.deps import get_repository
 from aiteam.api.schemas import APIResponse
-from aiteam.api.series_query import series_query
+from aiteam.api.series_query import overview_query, series_query
 from aiteam.clock import utc_now
 from aiteam.services import usage_series
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import (
     AttributionScope,
     DispatchPopulation,
+    OverviewQuery,
     RouteSurface,
     SeriesQuery,
     TokenAttribution,
     TokenMetric,
     UsageCoverageReport,
+    UsageOverview,
     UsageSeries,
 )
 
@@ -127,3 +130,17 @@ async def get_usage_series(
     返回的就是本地日期与本地钟点，调用方不要再换算。
     """
     return APIResponse(data=await usage_series.usage_series(repo.db_url, query, now=utc_now()))
+
+
+@router.get("/overview", response_model=APIResponse[UsageOverview[UsageSeries]])
+async def get_usage_overview(
+    query: OverviewQuery = Depends(overview_query),
+    repo: StorageRepository = Depends(get_repository),
+) -> APIResponse[UsageOverview[UsageSeries]]:
+    """用量概览一屏的全部用量，出自同一次读库（docs/usage-overview-design.md §5）。
+
+    近一年按天，加选中的一段：只有一天或最近 24 小时按小时，其余按天，可以早于近一年。两段各按
+    模型与按项目拆分，选中的一段另有一份每个项目都单列。每一份与 /api/usage/series 的返回同形；
+    同一段日期在哪一份里加起来都相等。按小时看今天时，还没到的钟点也在，状态是 upcoming。
+    """
+    return APIResponse(data=await usage_series.usage_overview(repo.db_url, query, now=utc_now()))

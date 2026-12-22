@@ -1,38 +1,33 @@
-import { useState, type ReactNode } from 'react';
-import { RefreshCw } from 'lucide-react';
-import { clockTime } from '@/components/desk/deskModel';
-import { useRefreshUsage, useUsageImports } from '@/api/usageTransfer';
-import { LAYER_KEYS, useUsageSeries, type LayerKey, type SeriesAnswer, type SeriesSplit } from '@/api/usageSeries';
+import { useRef, useState, type ReactNode } from 'react';
+import { useUsageImports } from '@/api/usageTransfer';
+import { LAYER_KEYS, type LayerKey, type SeriesAnswer, type SeriesSplit } from '@/api/usageSeries';
 import { SegmentedControl, type SegmentedOption } from '@/components/shared/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT, type Translations } from '@/i18n';
 import { useHarnessChoice } from '@/lib/harnessChoice';
 import { importedProjectNames } from '@/lib/usageProjects';
+import { isOneDay, type DayRange } from '@/lib/usageRange';
 import { cn } from '@/lib/utils';
 import { LoadFailed } from './LoadFailed';
-import { layerName, messagesMeasure, tokensMeasure, type Measure } from './measures';
+import { layerName, messagesMeasure, tokensMeasure } from './measures';
 import { amountMeasure } from './amountMeasure';
-import { PROJECT_DAYS, ProjectUsage, type Period } from './ProjectUsage';
 import { ProviderSwitch } from './ProviderSwitch';
-import { RecentCards } from './RecentCards';
-import { SeriesLegend } from './SeriesLegend';
-import { shownGroups } from './seriesView';
-import { SummaryTiles } from './SummaryTiles';
-import { YearCard } from './YearCard';
-
-/** How the last reload by hand ended: not yet (or under way), failed, or read anew at a time. */
-type Reloaded = 'not yet' | 'failed' | { at: string };
+import { RangeBar } from './RangeBar';
+import { RangeCharts, type Measures } from './RangeCharts';
+import { Reload } from './Reload';
+import { useChosenRange } from './useChosenRange';
+import { useRangeUsage } from './useRangeUsage';
 
 /**
  * Usage over time: the overview page and a project's usage tab
  * (docs/usage-overview-design.md section 3). `project` is whose usage: '' for all of it,
  * `unassigned` for what no project owns; every machine's and every imported computer's together.
- * The host comes from the address. Usage adds up by date; a plan limit that resets changes nothing here.
+ * The host and the range of time come from the address. Usage adds up by date; a plan limit that
+ * resets changes nothing here.
  *
- * Two answers draw everything, split the same way: the year by day, whose end is also
- * the last 30 and 7 days, and the last day by hour. Each brings the usage and what it
- * costs. Where everyone's usage is shown and a project can be chosen (`onProject`), each
- * project's has a row of its own, read apart from those two but along with them.
+ * One range counts for all of it, set in the bar over the charts or on the heatmap, which itself
+ * always shows the year. Where everyone's usage is shown and a project can be chosen (`onProject`),
+ * each project has a row of its own.
  *
  * Nothing here tells where this computer's data came from: a text stays only if it holds
  * for any user on any day (docs/usage-overview-design.md section 3.3). The one line on what
@@ -49,104 +44,75 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
 }) {
   const t = useT();
   const text = t.usageOverview;
-  const refresh = useRefreshUsage();
+  const page = useRef<HTMLDivElement>(null);
   const { data: imports } = useUsageImports();
-  const computers = imports ?? [];
   const [measureId, setMeasureId] = useState('amount');
   const [layer, setLayer] = useState<LayerKey>('output_tokens');
   const [wantedSplit, setWantedSplit] = useState<SeriesSplit>('model');
-  const [wantedOnly, setWantedOnly] = useState<string | null>(null);
-  const [period, setPeriod] = useState<Period>('year');
-  const [reloaded, setReloaded] = useState<Reloaded>('not yet');
-  const reload = async () => {
-    setReloaded('not yet');
-    try {
-      await refresh({ throwOnError: true });
-      setReloaded({ at: new Date().toISOString() });
-    } catch (error) {
-      console.warn('usage reload failed', error);
-      setReloaded('failed');
-    }
-  };
+  const [only, setOnly] = useState<string | null>(null);
 
   const splits = splitOptions(project === '', text);
   const split = splits.some(({ value }) => value === wantedSplit) ? wantedSplit : 'model';
 
   const [harness] = useHarnessChoice();
   const scope = { project, harness };
-  const year = useUsageSeries('day', 365, split, scope);
-  const day = useUsageSeries('hour', 24, split, scope);
-  const projects = useUsageSeries('day', PROJECT_DAYS.year, 'project', scope, { fold: false, enabled: project === '' && onProject !== undefined });
-  const error = year.error ?? day.error;
+  const { range: asked, choose, clear } = useChosenRange(page);
+  const { usage, range, days, pending, error } = useRangeUsage(asked, split, scope);
+  const pick = (picked: DayRange) => {
+    const again = typeof range !== 'string' && isOneDay(picked) && isOneDay(range) && picked.first === range.first;
+    if (again) clear();
+    else choose(picked);
+  };
 
   // A measure counts the steps of the answers it was made for: an amount is looked up in them.
-  const measuresOver = (answers: SeriesAnswer[]) => [
-    amountMeasure(t, answers.map(({ amounts }) => amounts)), tokensMeasure(t, layer), messagesMeasure(t),
-  ];
-  const chosen = (measures: Measure[]) => measures.find(({ id }) => id === measureId) ?? measures[0];
-  const measures = measuresOver([year.data, day.data].flatMap((answer) => answer ?? []));
-  const [amounts] = measures;
-  const measure = chosen(measures);
+  const measuresOver = (answers: SeriesAnswer[]): Measures => {
+    const amounts = amountMeasure(t, answers.map((answer) => answer.amounts));
+    const options = [amounts, tokensMeasure(t, layer), messagesMeasure(t)];
+    return { options, amounts, measure: options.find(({ id }) => id === measureId) ?? amounts };
+  };
+  const { options, measure } = measuresOver([]);
 
   let body: ReactNode;
   if (error) {
     body = <LoadFailed error={error} />;
-  } else if (!year.data || !day.data) {
+  } else if (!usage || !days) {
     body = (
       <div className="space-y-3" role="status" aria-label={t.common.loading}>
         {['h-24', 'h-52', 'h-64'].map((height) => <Skeleton key={height} className={cn('w-full', height)} />)}
       </div>
     );
   } else {
-    const { usage } = year.data;
-    const projectNames = importedProjectNames(computers, text.transfer);
-    const groups = shownGroups(usage, t, projectNames);
-    const only = groups.find(({ key }) => key === wantedOnly) ?? null;
-    const pending = year.isPlaceholderData || day.isPlaceholderData;
     body = (
-      <div className={cn('space-y-3 transition-opacity', pending && 'opacity-60')} aria-busy={pending}>
-        <SummaryTiles series={usage} amounts={amounts} />
-        {project === '' && onProject && (
-          <ProjectUsage query={projects} measureOf={(answer) => chosen(measuresOver([answer]))}
-            period={period} onPeriod={setPeriod} projectNames={projectNames} onProject={onProject} />
-        )}
-        <YearCard series={usage} measure={measure} only={only} />
-        {groups.length > 0 && (
-          <SeriesLegend groups={groups} only={only?.key ?? null} onOnly={setWantedOnly} />
-        )}
-        <RecentCards
-          year={{ series: usage, groups }}
-          day={{ series: day.data.usage, groups: shownGroups(day.data.usage, t, projectNames) }}
-          measure={measure} only={only} scope={scope}
-          splitControl={splits.length > 1 && (
-            <SegmentedControl small label={text.splitLabel} options={splits} value={split} onChange={setWantedSplit} />
-          )} />
-      </div>
+      <RangeCharts usage={usage} pending={pending} choice={{ range, days, recorded: usage.recorded, onPick: pick }}
+        measuresOver={measuresOver} projectNames={importedProjectNames(imports ?? [], text.transfer)}
+        onProject={project === '' ? onProject : undefined}
+        only={only} onOnly={setOnly}
+        splitControl={splits.length > 1 && (
+          <SegmentedControl small label={text.splitLabel} options={splits} value={split} onChange={setWantedSplit} />
+        )} />
     );
   }
 
   return (
-    <div className="d-page d-usage">
+    <div className="d-page d-usage" ref={page}>
       <div className="d-bar">
         {lead}
         {controls}
         <ProviderSwitch />
-        <SegmentedControl label={text.measureLabel} value={measure.id} onChange={setMeasureId}
-          options={measures.map(({ id, label }) => ({ value: id, label }))} />
-        {measure.id === 'tokens' && (
-          <SegmentedControl small label={text.layerLabel} value={layer} onChange={setLayer}
-            options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
-        )}
-        <span className="d-meta end num">
-          {typeof reloaded === 'object' && <span role="status">{text.refreshed(clockTime(reloaded.at))}</span>}
-          {reloaded === 'failed' && <span role="alert" className="bad">{text.refreshFailed}</span>}
-        </span>
-        <button type="button" className="d-btn" aria-label={text.refresh} title={text.refresh} onClick={() => void reload()}>
-          <RefreshCw className="d-ic" aria-hidden="true" />
-        </button>
+        {/* One item of the bar, so that the refresh button never goes to a row alone. */}
+        <div className="flex grow flex-wrap items-center gap-2.5">
+          <SegmentedControl label={text.measureLabel} value={measure.id} onChange={setMeasureId}
+            options={options.map(({ id, label }) => ({ value: id, label }))} />
+          {measure.id === 'tokens' && (
+            <SegmentedControl small label={text.layerLabel} value={layer} onChange={setLayer}
+              options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
+          )}
+          <Reload />
+        </div>
       </div>
       <p className="d-meta d-basis">{text.amountBasis}</p>
       {beforeCharts}
+      <RangeBar range={range} days={days} recorded={usage?.recorded ?? null} onRange={choose} onClear={clear} />
       {body}
       {afterCharts}
     </div>
