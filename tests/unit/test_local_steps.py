@@ -1,35 +1,20 @@
 """Days and hours of a wall clock as steps of a time axis (aiteam.local_steps).
 
 Expected boundaries come from the zone rules themselves (``zoneinfo`` and ``datetime``),
-a second source beside the module's own arithmetic. Named zones put the awkward clocks on
-every machine; the last test asks this machine's own.
+a second source beside the module's own arithmetic. Named zones (tests/zone_clocks.py) put
+the awkward clocks on every machine; the last test asks this machine's own.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
+from zone_clocks import at, clock_of
 
 from aiteam.local_steps import LocalClock
+from aiteam.types import DayRange
 from aiteam.types import UsageSeriesGrain as Grain
-
-
-def zone_rules(zone: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(zone)
-    except ZoneInfoNotFoundError:  # Windows ships no zone database
-        pytest.skip(f"no rules for {zone} on this machine")
-
-
-def clock_of(zone: str) -> LocalClock:
-    info = zone_rules(zone)
-    return LocalClock(lambda at: int(datetime.fromtimestamp(at, info).utcoffset().total_seconds()))
-
-
-def at(zone: str, *wall: int) -> int:
-    return int(datetime(*wall, tzinfo=zone_rules(zone)).timestamp())
 
 
 @pytest.mark.parametrize(("zone", "day", "hours"), [
@@ -71,6 +56,40 @@ def test_the_hour_the_clock_skips_is_no_step():
     axis = clock_of(zone).axis(Grain.HOUR, 24, at(zone, 2026, 3, 8, 12, 20))
     assert not [step.label for step in axis.steps if step.label.startswith("2026-03-08T02:")]
     assert all(step.end == after.start for step, after in zip(axis.steps, axis.steps[1:], strict=False))
+
+
+@pytest.mark.parametrize(("zone", "day", "count", "first", "last"), [
+    pytest.param("America/Los_Angeles", date(2026, 3, 8), 23, "T00:00:00-08:00", "T23:00:00-07:00", id="skips an hour"),
+    pytest.param("America/Los_Angeles", date(2026, 11, 1), 25, "T00:00:00-07:00", "T23:00:00-08:00", id="repeats one"),
+    pytest.param("America/Los_Angeles", date(2026, 6, 1), 24, "T00:00:00-07:00", "T23:00:00-07:00", id="no change"),
+    pytest.param("America/Santiago", date(2026, 9, 6), 23, "T01:00:00-03:00", "T23:00:00-03:00", id="skips midnight"),
+    pytest.param("Australia/Lord_Howe", date(2026, 4, 5), 25, "T00:00:00+11:00", "T23:00:00+10:30", id="half an hour"),
+])
+def test_the_hours_of_a_day_long_past_are_all_there(zone, day, count, first, last):
+    axis = clock_of(zone).axis(Grain.HOUR, DayRange(day, day), at(zone, 2027, 2, 1, 12, 20))
+    labels = [step.label for step in axis.steps]
+    assert (len(labels), labels[0], labels[-1]) == (count, day.isoformat() + first, day.isoformat() + last)
+    assert len(set(labels)) == count
+    # From one midnight to the next without a gap
+    following = day + timedelta(days=1)
+    assert all(step.end == after.start for step, after in zip(axis.steps, axis.steps[1:], strict=False))
+    assert (axis.start, axis.end) == (clock_of(zone).axis(Grain.DAY, DayRange(day, day), at(zone, 2027, 2, 1)).start,
+                                      at(zone, following.year, following.month, following.day))
+
+
+def test_the_hours_of_today_end_with_the_current_one():
+    zone, today = "America/Los_Angeles", date(2026, 12, 16)
+    axis = clock_of(zone).axis(Grain.HOUR, DayRange(today - timedelta(days=1), today), at(zone, 2026, 12, 16, 5, 55))
+    assert (len(axis.steps), axis.steps[-1].label) == (24 + 6, "2026-12-16T05:00:00-08:00")
+
+
+def test_days_are_the_same_steps_counted_back_or_named():
+    zone = "America/Los_Angeles"
+    clock, now = clock_of(zone), at(zone, 2026, 12, 16, 5, 55)
+    year = clock.axis(Grain.DAY, 365, now)
+    assert clock.axis(Grain.DAY, DayRange(date(2025, 12, 17), date(2026, 12, 16)), now) == year
+    around_a_change = clock.axis(Grain.DAY, DayRange(date(2026, 10, 30), date(2026, 11, 3)), now).steps
+    assert around_a_change == tuple(step for step in year.steps if "2026-10-30" <= step.label <= "2026-11-03")
 
 
 def test_hours_of_a_quarter_hour_zone_start_on_its_own_hours():

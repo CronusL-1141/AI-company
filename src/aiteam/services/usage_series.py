@@ -41,7 +41,7 @@ _NO_HOST = ""
 
 
 async def usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> UsageSeries:
-    """The last ``span`` local days or hours of usage in scope, split by ``group_by``."""
+    """The usage in scope of each step asked for, split by ``group_by``."""
     machine = UsageScope(origin=query.scope.origin)
     async with get_session(db_url) as session:
         frame = await read_frame(session, query, now=now)
@@ -57,7 +57,7 @@ async def usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> Usa
     recorded_from = min(record_starts, default=None)
     last_used = max((part.last for part in in_scope), default=None)
     return UsageSeries(
-        grain=query.grain, span=query.span, group_by=query.group_by,
+        grain=query.grain, span=len(axis.steps), group_by=query.group_by,
         utc_offset_minutes=clock.offset_at(int(now.timestamp())) // 60,
         groups=palette.groups(usage),
         buckets=_buckets(palette, usage, _Evidence(axis, opened, metering), recorded_from),
@@ -133,8 +133,9 @@ class _Evidence:
         self._touched: list[Counter[str]] = [Counter() for _ in axis.steps]
         place = {step.key: index for index, step in enumerate(axis.steps)}
         for row in rows:
-            begun, ended = place.get(row.first_step), place.get(row.last_step, len(axis.steps) - 1)
-            for index in range(begun or 0, ended + 1):
+            # None for an end that is not on the axis: open from before it, or until after it
+            begun, ended = place.get(row.first_step), place.get(row.last_step)
+            for index in range(begun or 0, len(axis.steps) if ended is None else ended + 1):
                 self._open[index][row.harness] += row.count
             for index in {begun, ended} - {None}:
                 self._touched[index][row.harness] += row.count

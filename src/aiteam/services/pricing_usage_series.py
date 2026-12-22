@@ -41,7 +41,7 @@ _PICO_DIGITS = 12  # amounts are stored in 10^-12 dollars
 
 
 async def pricing_usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> PricingUsageSeries:
-    """The last ``span`` local days or hours of usage in scope at API prices, split by ``group_by``."""
+    """The usage in scope of each step asked for at API prices, split by ``group_by``."""
     # Only local Codex work is waiting for this machine's pricer.
     origin, harness = query.scope.origin, query.scope.harness
     waits = (origin is None or origin in measured_origins()) and harness in (None, HarnessId.CODEX)

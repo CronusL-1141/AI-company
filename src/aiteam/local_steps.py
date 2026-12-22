@@ -18,7 +18,7 @@ from itertools import pairwise
 from typing import NamedTuple
 
 from aiteam.clock import from_timestamp
-from aiteam.types import UsageSeriesGrain
+from aiteam.types import DayRange, UsageSeriesGrain
 
 HOUR = 3600
 DAY = 24 * HOUR
@@ -72,37 +72,51 @@ class LocalClock:
     def __init__(self, offset_at: Callable[[int], int] = system_offset) -> None:
         self.offset_at = offset_at
 
+    def date_at(self, at: int) -> date:
+        """The local date of an instant."""
+        return _date((at + self.offset_at(at)) // DAY)
+
     def day(self, at: int) -> str:
         """The local date of an instant, ``YYYY-MM-DD``."""
-        return _day_label((at + self.offset_at(at)) // DAY)
+        return self.date_at(at).isoformat()
 
     def moment(self, at: int) -> str:
         """An instant as local ISO 8601 with its offset."""
         return from_timestamp(at).astimezone(timezone(timedelta(seconds=self.offset_at(at)))).isoformat()
 
-    def axis(self, grain: UsageSeriesGrain, span: int, now: int) -> StepAxis:
-        """The last ``span`` local days or hours; the one ``now`` is in comes last."""
-        if grain is UsageSeriesGrain.DAY:
-            return self._days(span, now)
-        return self._hours(span, now)
+    def axis(self, grain: UsageSeriesGrain, span: int | DayRange, now: int) -> StepAxis:
+        """The last ``span`` local days or hours, or all those of the days it names.
 
-    def _days(self, span: int, now: int) -> StepAxis:
-        today = (now + self.offset_at(now)) // DAY
+        The step ``now`` is in is the last there can be: an hour still to come is no step.
+        """
+        if isinstance(span, DayRange):
+            return self._within(grain, span, now)
+        if grain is UsageSeriesGrain.DAY:
+            today = self.date_at(now)
+            return self._within(grain, DayRange(today - timedelta(days=span - 1), today), now)
+        # A repeated or cut hour takes a step of its own, so fewer than span hours may pass.
+        # The walk goes back an hour more, to a step that starts inside its hour and is left out.
+        spans = self._spans(now - (span + 1) * HOUR, now + HOUR)
+        return StepAxis(grain, spans, self._hours(spans, spans[0].start, now)[-span:])
+
+    def _within(self, grain: UsageSeriesGrain, days: DayRange, now: int) -> StepAxis:
+        first, last = (day.toordinal() - _EPOCH_DAY for day in (days.first, days.last))
         # A day either side, so that the first and last midnight are inside.
-        spans = self._spans(now - (span + 1) * DAY, now + 2 * DAY)
-        numbers = range(today - span + 1, today + 1)
-        midnights = [_midnight(number, spans) for number in (*numbers, today + 1)]
-        return StepAxis(UsageSeriesGrain.DAY, spans, tuple(
-            Step(number, start, end, _day_label(number))
-            for number, (start, end) in zip(numbers, pairwise(midnights), strict=True)
+        spans = self._spans((first - 1) * DAY, (last + 2) * DAY)
+        if grain is UsageSeriesGrain.HOUR:
+            end = _midnight(last + 1, spans)
+            return StepAxis(grain, spans, self._hours(spans, _midnight(first, spans), min(end - 1, now)))
+        midnights = [_midnight(number, spans) for number in range(first, last + 2)]
+        return StepAxis(grain, spans, tuple(
+            Step(number, start, end, _date(number).isoformat())
+            for number, (start, end) in enumerate(pairwise(midnights), first)
         ))
 
-    def _hours(self, span: int, now: int) -> StepAxis:
-        # A repeated or cut hour takes a step of its own, so fewer than span hours may pass.
-        spans = self._spans(now - (span + 1) * HOUR, now + HOUR)
+    def _hours(self, spans: tuple[OffsetSpan, ...], first: int, last: int) -> tuple[Step, ...]:
+        """The hours from the one ``first`` is in to the one ``last`` is in."""
         steps: list[Step] = []
-        at = now
-        while len(steps) < span:
+        at = last
+        while at >= first:
             index = max(i for i, candidate in enumerate(spans) if candidate.start <= at)
             since, offset = spans[index]
             hour = at - (at + offset) % HOUR
@@ -110,7 +124,7 @@ class LocalClock:
             end = min([hour + HOUR, *(later.start for later in spans[index + 1:index + 2])])
             steps.append(Step(start, start, end, self.moment(start)))
             at = start - 1
-        return StepAxis(UsageSeriesGrain.HOUR, spans, tuple(reversed(steps)))
+        return tuple(reversed(steps))
 
     def _spans(self, start: int, end: int) -> tuple[OffsetSpan, ...]:
         """The offsets in force from ``start`` to ``end``; a change is found to the second."""
@@ -133,8 +147,8 @@ class LocalClock:
         return tuple(spans)
 
 
-def _day_label(number: int) -> str:
-    return date.fromordinal(_EPOCH_DAY + number).isoformat()
+def _date(number: int) -> date:
+    return date.fromordinal(_EPOCH_DAY + number)
 
 
 def _midnight(number: int, spans: tuple[OffsetSpan, ...]) -> int:

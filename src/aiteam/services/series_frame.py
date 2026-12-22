@@ -4,9 +4,10 @@ Usage (aiteam.services.usage_series) and what it costs (aiteam.services.pricing_
 are two answers on one set of steps and group keys, so a reader can put them side by side.
 
 The groups are :class:`Palette`'s: which models, projects or machines have a colour. One
-list for the last year, whatever the filter or the length asked for, so a model keeps its
-colour in every view; the rest are one group that names its members, or, in a query that
-does not fold, a group each without a colour.
+list for the year up to now, whatever the filter or the steps asked for, so a model keeps
+its colour in every view; the rest are one group that names its members, or, in a query
+that does not fold, a group each without a colour. So is a model last used over a year ago,
+in a range of days as old as that.
 """
 
 from __future__ import annotations
