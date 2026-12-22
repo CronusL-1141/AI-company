@@ -17,30 +17,26 @@ aiteam is imported.
 
 import os
 import signal
+import subprocess
 import sys
 
 
 def main() -> None:
-    inherited, command = sys.argv[1], sys.argv[2:]
+    inherited = [int(descriptor) for descriptor in filter(None, sys.argv[1].split(","))]
     if os.fork():
         os._exit(0)
     # An inherited SIG_IGN would reap COMMAND here before the launcher let it go.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-    null = os.open(os.devnull, os.O_RDWR)
-    pid = os.posix_spawn(
-        command[0], command, os.environ, setsid=True,
-        # subprocess restores these for a new program (restore_signals); Python ignores them.
-        setsigdef=(signal.SIGPIPE, signal.SIGXFSZ),
-        file_actions=[(os.POSIX_SPAWN_DUP2, null, 0), (os.POSIX_SPAWN_DUP2, null, 1)],
-    )
+    # Not os.posix_spawn: its setsid is missing from the Python the Linux desktop package carries.
+    command = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               pass_fds=inherited, start_new_session=True)
     # COMMAND's listener is not to stay bound here if COMMAND exits.
-    for descriptor in filter(None, inherited.split(",")):
-        os.close(int(descriptor))
-    os.write(1, b"%d\n" % pid)
+    for descriptor in inherited:
+        os.close(descriptor)
+    os.write(1, b"%d\n" % command.pid)
     os.read(0, 1)
-    exited, status = os.waitpid(pid, os.WNOHANG)
-    if exited:
-        os.write(1, b"%d\n" % os.waitstatus_to_exitcode(status))
+    if command.poll() is not None:
+        os.write(1, b"%d\n" % command.returncode)
 
 
 if __name__ == "__main__":
