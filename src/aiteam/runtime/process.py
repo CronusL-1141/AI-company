@@ -9,17 +9,70 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, chdir, contextmanager
 from pathlib import Path
+from typing import BinaryIO
+
+import psutil
 
 from aiteam.paths import API_HOST, DATA_DIR_ENV, os_data_dir
 from aiteam.runtime import provider as providers
 from aiteam.session_env import scrub_session_env
 from aiteam.types import RuntimeCapability, RuntimeManager, RuntimeProvider
 
+_DETACH = Path(__file__).with_name("detach.py")
 
-class ServiceProcess(subprocess.Popen):
-    """An API subprocess and the concrete port reserved for it."""
 
-    port: int
+class ServiceProcess:
+    """A started API process, the port reserved for it, and how its start went.
+
+    On POSIX the API is started through detach.py, whose processes init adopts: a terminal
+    host that closes the launcher's pane by signalling every process under it by parent PID
+    does not reach the API (task 9b734c07). detach.py keeps the exit code of an API that
+    exits while starting until ``release``. On Windows the API is started directly,
+    detached from the console.
+    """
+
+    def __init__(self, args: list[str], *, python: str, port: int, cwd: Path, stderr: BinaryIO,
+                 env: dict[str, str], pass_fds: tuple[int, ...] = (), creationflags: int = 0) -> None:
+        self.args = args
+        self.port = port
+        self._exit_code: int | None = None
+        if os.name == "nt":
+            self._launcher = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                              stderr=stderr, env=env, creationflags=creationflags)
+            self.process = psutil.Process(self._launcher.pid)
+            return
+        detach = [python, "-I", "-S", str(_DETACH), ",".join(map(str, pass_fds))]
+        self._launcher = subprocess.Popen([*detach, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          stderr=stderr, env=env, pass_fds=pass_fds, start_new_session=True)
+        try:
+            reply = self._launcher.stdout.readline()
+            self._launcher.wait()
+            self.process = psutil.Process(int(reply))
+        except (ValueError, psutil.Error) as exc:
+            self.release()
+            raise ChildProcessError("本机服务的启动中转进程未报告进程号，请检查 api-stderr.log。") from exc
+
+    @property
+    def pid(self) -> int:
+        return self.process.pid
+
+    def running(self) -> bool:
+        """Whether the API has not exited; a zombie has."""
+        try:
+            return self.process.is_running() and self.process.status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+
+    def release(self) -> int | None:
+        """Let the API go; its exit code if it has exited by now. Later calls answer the same."""
+        if os.name == "nt":
+            return self._launcher.poll()
+        if not self._launcher.stdin.closed:
+            with self._launcher:
+                self._launcher.stdin.close()
+                reply = self._launcher.stdout.read()
+            self._exit_code = int(reply) if reply else None
+        return self._exit_code
 
 
 def command(port: int, *, host: str = API_HOST, provider: RuntimeProvider | None = None) -> list[str]:
@@ -75,7 +128,7 @@ def spawn(
     provider: RuntimeProvider | None = None,
     wrap_command: Callable[[list[str], tuple[int, ...]], list[str]] | None = None,
 ) -> ServiceProcess:
-    """Spawn detached after reserving the exact listener on POSIX."""
+    """Start the API outside the caller's process tree after reserving the exact listener on POSIX."""
     from aiteam.runtime.foreground import bind_listener, check_address
     from aiteam.runtime.registry import external_source
 
@@ -98,19 +151,17 @@ def spawn(
             listener = stack.enter_context(bind_listener(host, port))
             port = listener.getsockname()[1]
             inherited_fds = (listener.fileno(),)
-            options = {"start_new_session": True, "pass_fds": inherited_fds}
+            options = {"pass_fds": inherited_fds}
         args = command(port, host=host, provider=target)
         if inherited_fds:
             args.extend(("--fd", str(inherited_fds[0])))
         if wrap_command is not None:
             args = wrap_command(args, inherited_fds)
         stderr = stack.enter_context(stderr_path(data_dir).open("ab"))
-        child = ServiceProcess(
-            args, cwd=working_directory(target), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=stderr, env=environment, **options,
+        return ServiceProcess(
+            args, python=target.python, port=port, cwd=working_directory(target), stderr=stderr,
+            env=environment, **options,
         )
-        child.port = port
-        return child
 
 
 @contextmanager

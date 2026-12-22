@@ -132,6 +132,29 @@ def _group_members(pgid: int) -> set[int]:
     return members
 
 
+def _close_pane(root: psutil.Process) -> list[int]:
+    """Close a terminal pane the way a terminal host does; return the PIDs it signalled.
+
+    From one snapshot of the process table it collects every process under the pane's
+    root by parent PID, whatever their session or process group, sends SIGTERM to the
+    root and to each of them, and SIGKILL to whichever is still running after a grace.
+    """
+    pane = [root, *root.children(recursive=True)]
+    for process in pane:
+        try:
+            process.send_signal(signal.SIGTERM)
+        except psutil.NoSuchProcess:
+            pass
+    _, alive = psutil.wait_procs(pane, timeout=2)
+    for process in alive:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(alive, timeout=5)
+    return [process.pid for process in pane]
+
+
 def _reap_by_cwd(root: Path) -> list[int]:
     """Stop every process of ours still running inside root; return their PIDs.
 
@@ -315,7 +338,8 @@ def _isolated_mcp(
             return False
         pid = int(pid_file.read_text())
         process = psutil.Process(pid)
-        assert process.ppid() == parent.pid
+        # Started by the MCP host, yet outside its process tree (task 9b734c07).
+        assert pid not in {child.pid for child in psutil.Process(parent.pid).children(recursive=True)}
         assert process.create_time() >= parent_identity.created_at
         command = process.cmdline()
         assert command[1:3] == ["-m", "aiteam.runtime.serve"]
@@ -460,6 +484,26 @@ def test_api_survives_mcp_exit_and_remains_stoppable(isolated_mcp, exit_mode):
     assert response["success"] and response["pid"] == api_identity.pid
     assert _wait_for(lambda: api_identity.live() is None)
     assert _wait_for(lambda: not _request(port, "/api/health"))
+
+
+def test_api_survives_closing_the_terminal_pane_that_started_it(isolated_mcp):
+    """Closing the terminal pane whose session started the OS service leaves the service running.
+
+    A terminal host ends a pane by signalling every process it finds under the pane by
+    parent PID; a new session or process group does not take a process out of that set
+    (task 9b734c07: a production API ended this way, seven minutes without a service).
+    The MCP host stands in for the pane's root.
+    """
+    parent, parent_identity, api_identity, port, _ = isolated_mcp
+    assert parent_identity.live() is not None and api_identity.live() is not None
+
+    signalled = _close_pane(psutil.Process(parent.pid))
+    parent.wait(timeout=10)
+
+    assert api_identity.live() is not None, f"closing the pane ended the API it started: signalled {signalled}"
+    health = _request(port, "/api/health")
+    assert health["status"] == "ok" and health["pid"] == api_identity.pid
+    assert api_identity.pid not in signalled
 
 
 @pytest.mark.parametrize("exit_mode", ["eof_waiting", "eof_buffered", "cancel_then_eof"])

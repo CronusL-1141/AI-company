@@ -6,11 +6,11 @@ import json
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from aiteam.paths import API_HOST, api_url_for, open_api
@@ -85,11 +85,16 @@ def test_detached_process_runs_registered_code_with_inherited_socket(monkeypatch
 
     child = process.spawn(0, db_path=database)
     try:
-        assert child.wait(timeout=15) == 0
+        deadline = time.monotonic() + 15
+        while child.running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with socket.socket() as successor:
+            # The exit code is still kept, the port is not.
+            successor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            successor.bind((API_HOST, child.port))
+        assert child.release() == 0
     finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait(timeout=10)
+        _stop(child)
     actual_code, actual_port, actual_db = json.loads(process.stderr_path().read_text(encoding="utf-8"))
     assert actual_code == str(package / "runtime" / "serve.py")
     assert actual_port == child.port > 0
@@ -116,7 +121,7 @@ def test_listening_api_publishes_its_actual_installation_before_first_request(mo
     child = process.spawn(0, db_path=database)
     try:
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and child.poll() is None:
+        while time.monotonic() < deadline and child.running():
             record = registry.load(database)
             if record and record.pid == child.pid:
                 break
@@ -134,11 +139,20 @@ def test_listening_api_publishes_its_actual_installation_before_first_request(mo
         assert health["pid"] == child.pid
         assert health["manager"] == "on_demand"
         assert health["db_path"] == str(database)
+        if os.name == "posix":
+            # Started from this process, yet outside its process tree, leading a session of its own.
+            assert child.pid not in {descendant.pid for descendant in psutil.Process().children(recursive=True)}
+            assert os.getsid(child.pid) == os.getpgid(child.pid) == child.pid
     finally:
-        if child.poll() is None:
-            child.terminate()
-            try:
-                child.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=10)
+        _stop(child)
+
+
+def _stop(child: process.ServiceProcess) -> None:
+    child.release()
+    if child.running():
+        child.process.terminate()
+        try:
+            child.process.wait(timeout=10)
+        except psutil.TimeoutExpired:
+            child.process.kill()
+            child.process.wait(timeout=10)

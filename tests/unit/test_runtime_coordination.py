@@ -80,7 +80,8 @@ def window_start(database, monkeypatch):
     from aiteam.types import RuntimeStatus
 
     child = SimpleNamespace(url=free_address(), returncode=None, elapsed=0.0, probe=Mock())
-    child.poll = lambda: child.returncode
+    child.running = lambda: child.returncode is None
+    child.release = lambda: child.returncode
 
     def advance(seconds):
         child.elapsed += seconds
