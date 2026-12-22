@@ -466,6 +466,20 @@ test("a project's page opens on how its tasks stand, and a figure opens that sli
   assert.deepEqual(h.navigations, ['/tasks?project=p1&only=blocked', '/tasks?project=p1&show=done']);
 });
 
+test("tasks waiting on the user line up whatever their projects are called, and one project's need no names", () => {
+  const waits = (id, project_id) => ({ ...item(id), project_id, waiting_on: { kind: 'user', target_id: '', reason: `why ${id}` } });
+  const h = pageHarness({ entry: 'components/tasks/WaitingUserTasks.tsx', exportName: 'WaitingUserTasks', path: '/', lang: 'zh',
+    answer: ([key, name]) => {
+      if (key === 'projects') return { data: { data: [project, other] } };
+      if (key === 'task-wall' && name === 'waiting-user') return { data: { data: [waits('a', 'p1'), waits('b', 'p2')] } };
+      return {};
+    } });
+  // Given tasks of two projects waiting, When the page lists every project's, Then the rows share their columns, each led by its project
+  const [rows] = all(h.render(), (node) => /^d-rows/.test(node.props?.className ?? ''));
+  assert.equal(rows.props.className, 'd-rows led');
+  assert.deepEqual(all(rows, (node) => node.props?.className === 'lead').map(textOf), ['Alpha', 'Beta']);
+});
+
 /** The overview with Beta picked; `pace`: the digest of Beta's wall, or none read (yet). */
 function deskPage({ lang = 'zh', pace } = {}) {
   const desk = { ...overview, projects: [{ ...overview.projects[0], name: 'Alpha' },
