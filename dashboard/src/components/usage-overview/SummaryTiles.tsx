@@ -53,10 +53,11 @@ function Details({ reading }: { reading: Reading }) {
  */
 export function SummaryTiles({ name, steps, evidence = steps, byHour = false, year, amounts }: {
   name: string;
-  /** What the numbers add up: the days of the range or, `byHour`, its hours. */
+  /** What the numbers add up. */
   steps: SeriesStep[];
   /** The steps that tell a lack of use from a lack of metering, where those are not the same. */
   evidence?: SeriesStep[];
+  /** Whether the hours in use are counted, not the days. */
   byHour?: boolean;
   /** The last year by day. */
   year: UsageSeries;
@@ -68,7 +69,9 @@ export function SummaryTiles({ name, steps, evidence = steps, byHour = false, ye
   const empty = year.last_used_at === null;
   const shown = (figure: string) => (empty ? NO_NUMBER : figure);
   const run = streaks(year.buckets.map((step) => step.active));
-  const active = steps.filter((step) => step.active).length;
+  const active = steps.filter((step) => step.active);
+  // One day comes by the hour.
+  const activeDays = new Set(active.map(({ start }) => start.slice(0, 10))).size;
   return (
     <section className="d-panel d-state d-sum" aria-label={name}>
       <p className="d-meta">{name}</p>
@@ -79,7 +82,7 @@ export function SummaryTiles({ name, steps, evidence = steps, byHour = false, ye
           const saysMore = sum && (sum.details.length > 1 || sum.leftOut > 0 || sum.details[0].value !== figure);
           return <Tile key={measure.id} label={measure.name} value={shown(figure)} details={saysMore && <Details reading={sum} />} />;
         })}
-        <Tile label={byHour ? t.activeHours : t.activeDays} value={shown(byHour ? t.hours(active) : t.days(active))} />
+        <Tile label={byHour ? t.activeHours : t.activeDays} value={shown(byHour ? t.hours(active.length) : t.days(activeDays))} />
         <Tile label={t.streak} value={shown(t.days(run.current))} note={empty ? undefined : t.streakNote(run.longest)} />
       </dl>
     </section>

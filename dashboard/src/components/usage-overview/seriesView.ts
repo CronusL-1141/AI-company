@@ -1,4 +1,4 @@
-// From the answer of /api/usage/series to what the charts draw: names, colours, and
+// From a series of usage over time to what the charts draw: names, colours, and
 // what a tip says about a step.
 import {
   OTHER_GROUP, UNASSIGNED,
@@ -77,7 +77,8 @@ export function stepsColumn(steps: SeriesStep[], shown: ShownGroup[], measure: M
     return reading ? [{ group, reading }] : [];
   });
   const text = options.t.usageOverview;
-  const remarks = [...(whole ? [] : [text.stepNothing]), ...(options.soFar ? [text.stepSoFar] : [])];
+  const remarks = steps[0].state === 'upcoming' ? [text.stepAhead]
+    : [...(whole ? [] : [text.stepNothing]), ...(options.soFar ? [text.stepSoFar] : [])];
   return {
     key: steps[0].start,
     label: options.label,

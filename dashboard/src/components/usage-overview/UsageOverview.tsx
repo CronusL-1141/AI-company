@@ -57,8 +57,7 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
   const [harness] = useHarnessChoice();
   const scope = { project, harness };
   const { range: asked, choose, clear } = useChosenRange(page);
-  const { range, days, recorded, shown, pending, error, projectsError } = useRangeUsage(
-    asked, split, scope, project === '' && onProject !== undefined);
+  const { usage, range, days, pending, error } = useRangeUsage(asked, split, scope);
   const pick = (picked: DayRange) => {
     const again = typeof range !== 'string' && isOneDay(picked) && isOneDay(range) && picked.first === range.first;
     if (again) clear();
@@ -76,7 +75,7 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
   let body: ReactNode;
   if (error) {
     body = <LoadFailed error={error} />;
-  } else if (!shown || !days || !recorded) {
+  } else if (!usage || !days) {
     body = (
       <div className="space-y-3" role="status" aria-label={t.common.loading}>
         {['h-24', 'h-52', 'h-64'].map((height) => <Skeleton key={height} className={cn('w-full', height)} />)}
@@ -84,9 +83,9 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
     );
   } else {
     body = (
-      <RangeCharts usage={shown} pending={pending} choice={{ range, days, recorded, onPick: pick }}
-        measuresOver={measuresOver} scope={scope} projectNames={importedProjectNames(imports ?? [], text.transfer)}
-        projectsError={projectsError} onProject={project === '' ? onProject : undefined}
+      <RangeCharts usage={usage} pending={pending} choice={{ range, days, recorded: usage.recorded, onPick: pick }}
+        measuresOver={measuresOver} projectNames={importedProjectNames(imports ?? [], text.transfer)}
+        onProject={project === '' ? onProject : undefined}
         only={only} onOnly={setOnly}
         splitControl={splits.length > 1 && (
           <SegmentedControl small label={text.splitLabel} options={splits} value={split} onChange={setWantedSplit} />
@@ -100,17 +99,20 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
         {lead}
         {controls}
         <ProviderSwitch />
-        <SegmentedControl label={text.measureLabel} value={measure.id} onChange={setMeasureId}
-          options={options.map(({ id, label }) => ({ value: id, label }))} />
-        {measure.id === 'tokens' && (
-          <SegmentedControl small label={text.layerLabel} value={layer} onChange={setLayer}
-            options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
-        )}
-        <Reload />
+        {/* One item of the bar, so that the refresh button never goes to a row alone. */}
+        <div className="flex grow flex-wrap items-center gap-2.5">
+          <SegmentedControl label={text.measureLabel} value={measure.id} onChange={setMeasureId}
+            options={options.map(({ id, label }) => ({ value: id, label }))} />
+          {measure.id === 'tokens' && (
+            <SegmentedControl small label={text.layerLabel} value={layer} onChange={setLayer}
+              options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
+          )}
+          <Reload />
+        </div>
       </div>
       <p className="d-meta d-basis">{text.amountBasis}</p>
       {beforeCharts}
-      <RangeBar range={range} days={days} recorded={recorded} onRange={choose} onClear={clear} />
+      <RangeBar range={range} days={days} recorded={usage?.recorded ?? null} onRange={choose} onClear={clear} />
       {body}
       {afterCharts}
     </div>

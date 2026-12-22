@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { all, textOf } from './page-harness.mjs';
-import { CC, openUsage, shifted, TODAY } from './usage-page.mjs';
+import { openUsage } from './usage-page.mjs';
+import { CC, shifted, TODAY } from './usage-service.mjs';
 
 // ---------------------------------------------------------------- usage to report
 
@@ -305,8 +306,9 @@ test('10. the address holds the range: reloaded, gone back to or opened elsewher
   await elsewhere.key('Escape');
   assert.equal(range(elsewhere), null, 'opened on picked days, it goes back to the usual range');
 
-  for (const invalid of ['tomorrow', '2026-12-01', '2026-02-30..2026-03-02', '2026-12-10..2026-12-01', '2026-12-10..2026-12-17',
-    '2019-01-01..2019-02-01', '8d', '..', '2026-12-01..']) {
+  // Not a range, none the service takes (days to come, or too long ago), or days before there was a record.
+  for (const invalid of ['tomorrow', '2026-12-01', '2026-02-30..2026-03-02', '2026-12-10..2026-12-01', '8d', '..', '2026-12-01..',
+    '2026-12-10..2026-12-17', '2019-01-01..2019-02-01', '2026-10-01..2026-10-05']) {
     const other = await openUsage({ ...FORTY, address: `range=${invalid}` });
     assert.deepEqual(pressed(other, text.rangeLabel), [text.presets['30d']], invalid);
     assert.equal(tiles(other).figures[0], '≈ $197', invalid);
@@ -315,6 +317,10 @@ test('10. the address holds the range: reloaded, gone back to or opened elsewher
   // Partly before the first record, as an old address may be: what of it there is.
   const clipped = await openUsage({ ...FORTY, address: `range=2026-10-01..${ago(38)}` });
   assert.equal(tiles(clipped).range, text.stretch(ago(39), ago(38)));
+  assert.equal(barText(clipped), text.days(2));
+  assert.deepEqual(columns(clipped), [ago(39), ago(38)]);
+  const oneDay = await openUsage({ ...FORTY, address: `range=2026-10-01..${ago(39)}` });
+  assert.equal(columns(oneDay).length, 24, 'the one day left goes by the hour, as any other');
 });
 
 test('11. the usage of a project, on its own page, goes by the same range', async () => {
@@ -407,53 +413,151 @@ test('14. the range stays through another provider, measure and project', async 
 
 const daysDrawn = (page) => all(page.tree, (node) => node.props['data-day']).length;
 const waiting = (page) => all(page.tree, (node) => node.props['aria-busy'] === true).length === 1;
-const seriesAsked = (page) => page.asked().filter((path) => path.startsWith('/api/usage/series'))
-  .map((path) => Object.fromEntries(new URLSearchParams(path.split('?')[1])));
+/** The messages of one day as its cell on the heatmap says. */
+const messagesOf = (page, day) => parseInt(cellsOf(page).get(day)['aria-label'].split(`${page.text.measureMessages} `)[1], 10);
+/** The messages of the range by each part of the page that adds them up, on a page that counts messages. */
+const messagesIn = (page) => {
+  const said = (section) => Number(/([\d,]+)$/.exec(textOf(all(section, (node) => node.type === 'section')[0]).match(/合计 [\d,]+/)[0])[1]);
+  const total = (cells) => cells.reduce((sum, cell) => sum + Number(cell || 0), 0);
+  const [table] = all(page.tree, (node) => node.type === 'table');
+  return {
+    tiles: Number(tiles(page).figures[1]), projects: said(card(page, page.text.projects)), trend: said(trendCard(page)),
+    rows: total(rowsOf(page).map(([, figure]) => figure)),
+    table: total(all(table, (node) => node.type === 'td').map(textOf).filter((cell) => /^\d+$/.test(cell))),
+  };
+};
+const agreed = (messages) => ({ tiles: messages, projects: messages, trend: messages, rows: messages, table: messages });
+/** A page that counts messages. */
+const messagesPage = async (options) => {
+  const page = await openUsage(options);
+  await page.press(page.text.measureLabel, page.text.measureMessages);
+  return page;
+};
 
-test('while a range is on its way the numbers before it stand together, and the heatmap is there already', async () => {
-  const page = await openUsage(LONG);
-  const { text } = page;
-  const before = { tiles: tiles(page), rows: rowsOf(page), columns: columns(page) };
+test('usage that comes in between two ranges is in every part of the page', async () => {
+  // Given a page on the last 24 hours, and more usage since it was opened
+  const page = await messagesPage({ today: { codex: { 'p-ink': 10 } }, address: 'range=24h&harness=codex' });
+  const { text, service } = page;
+  assert.deepEqual(messagesIn(page), agreed(10));
+  service.today.codex['p-ink'] = 25;
+  // When another range is chosen, then every part has it, the heatmap too
+  await page.press(text.rangeLabel, text.presets['7d']);
+  assert.deepEqual(messagesIn(page), agreed(25));
+  assert.equal(messagesOf(page, TODAY), 25);
+  // And the same where a day is pressed
+  service.today.codex['p-ink'] = 40;
+  await mouse.press(page, TODAY);
+  assert.deepEqual(messagesIn(page), agreed(40));
+  assert.equal(messagesOf(page, TODAY), 40);
+});
+
+test('while a range is on its way all the numbers before it stand together, and then change at once', async () => {
+  const page = await messagesPage(LONG);
+  const { text, service } = page;
+  const seen = () => ({ tiles: tiles(page), rows: rowsOf(page), columns: columns(page), sums: messagesIn(page), today: messagesOf(page, TODAY) });
+  const before = seen();
+  service.today.codex['p-ink'] += 7;
   page.hold();
   await page.press(text.rangeLabel, text.presets.all);
-  assert.deepEqual({ tiles: tiles(page), rows: rowsOf(page), columns: columns(page) }, before);
+  assert.deepEqual(seen(), before);
   assert.ok(waiting(page));
+  // What was chosen is there to see already.
   assert.equal(faded(page).length, 0);
   assert.equal(barText(page), text.stretch(ago(500), TODAY));
   await page.answer();
   assert.ok(!waiting(page));
-  assert.equal(tiles(page).figures[0], '≈ $262');
-  // Another provider's usage is another matter: what was there does not stand in for it.
-  page.hold();
-  await page.press(text.providerLabel, 'Claude');
-  assert.equal(daysDrawn(page), 0);
-  await page.answer();
-  assert.equal(tiles(page).figures[0], '≈ $2.00');
+  assert.deepEqual([seen().sums, seen().today], [agreed(60), 18]);
+  // Another provider's usage, or another project's, is another matter: what was there does not stand in for it.
+  for (const choose of [() => page.press(text.providerLabel, 'Claude'), () => page.go((history) => { history.push(new URLSearchParams('project=p-elm')); })]) {
+    page.hold();
+    await choose();
+    assert.equal(daysDrawn(page), 0);
+    await page.answer();
+    assert.equal(tiles(page).figures[1], '1');
+  }
 });
 
-test('days the page has are not asked for again: only hours, and days before the last year', async () => {
+test('a range is one pair of requests; what the page has read it does not ask for again', async () => {
   const page = await openUsage(LONG);
   const { text } = page;
+  const pair = (query) => ['/api/usage/overview', '/api/pricing/usage-overview'].map((path) => `${path}?${query}&project_id=`);
   page.asked();
-  for (const preset of ['7d', '1y', '30d']) await page.press(text.rangeLabel, text.presets[preset]);
-  await mouse.drag(page, '2026-12-01', '2026-12-10');
+  await page.press(text.rangeLabel, text.presets.all);
+  assert.deepEqual(page.asked(), pair('range=all'));
+  await mouse.press(page, '2026-12-01');
+  assert.deepEqual(page.asked(), pair('first_day=2026-12-01&last_day=2026-12-01'));
+  // Both ways to split it are in the answer.
+  await page.press(text.splitLabel, text.byProject);
+  assert.ok(all(page.tree, (node) => node.type === 'th').map(textOf).includes('Ink'));
+  for (const preset of ['30d', 'all']) await page.press(text.rangeLabel, text.presets[preset]);
+  await mouse.press(page, '2026-12-01');
   assert.deepEqual(page.asked(), []);
+});
 
-  await mouse.press(page, '2026-12-01');
-  assert.deepEqual(seriesAsked(page), [{ grain: 'hour', first_day: '2026-12-01', last_day: '2026-12-01', project_id: '', group_by: 'model' }]);
-  await page.press(text.rangeLabel, text.presets.all);
-  const all500 = { grain: 'day', first_day: ago(500), last_day: TODAY, project_id: '' };
-  assert.deepEqual(seriesAsked(page), [{ ...all500, group_by: 'model' }, { ...all500, group_by: 'project', fold: 'false' }]);
-  // What was read is not read again, but for the refresh button.
-  await mouse.press(page, '2026-12-01');
-  await page.press(text.rangeLabel, text.presets.all);
-  assert.deepEqual(page.asked(), []);
+test('a page opened again shows nothing of the visit before, in any range', async () => {
+  const page = await messagesPage({ today: { codex: { 'p-ink': 9 } } });
+  const { text, service } = page;
+  await mouse.press(page, TODAY);
+  assert.deepEqual(messagesIn(page), agreed(9));
+  await page.press(text.rangeLabel, text.presets['30d']);
+  // Given usage that came while the page was closed
+  service.today.codex['p-ink'] = 24;
+  page.hold();
+  await page.reopen();
+  assert.equal(daysDrawn(page), 0, 'there are no numbers until they are read');
+  await page.answer();
+  await page.press(text.measureLabel, text.measureMessages);
+  assert.deepEqual(messagesIn(page), agreed(24));
+  // When a range is chosen that was looked at then
+  await mouse.press(page, TODAY);
+  assert.deepEqual(messagesIn(page), agreed(24));
+});
+
+test('a range looked at before a refresh is read again when it is gone back to', async () => {
+  const page = await messagesPage({ today: { codex: { 'p-ink': 9 } }, address: 'range=24h' });
+  const { text, service } = page;
+  await page.press(text.rangeLabel, text.presets['7d']);
+  service.today.codex['p-ink'] = 24;
+  await page.press(text.refresh);
+  assert.deepEqual(messagesIn(page), agreed(24));
+  page.hold();
+  await page.press(text.rangeLabel, text.presets['24h']);
+  assert.ok(waiting(page), 'the numbers before the refresh do not pass for the range');
+  assert.deepEqual(messagesIn(page), agreed(24));
+  await page.answer();
+  assert.ok(!waiting(page));
+  assert.deepEqual([tiles(page).range, messagesIn(page)], [text.rangeNames['24h'], agreed(24)]);
+});
+
+test('today has the hours its clock will show: 23 where it goes forward, 25 where it goes back', async () => {
+  for (const [day, offset, hours] of [['2026-03-08', '-08:00', ['00', '01', '03', '04']], ['2026-11-01', '-07:00', ['00', '01', '01', '02']]]) {
+    const page = await openUsage({ today: {}, uses: [[day, 0, 'codex', 'p-ink', 1]], recordedFrom: day, now: `${day}T00:00:00${offset}` });
+    const { text } = page;
+    await mouse.press(page, day);
+    assert.deepEqual(columns(page).slice(0, 4).map((start) => start.slice(11, 13)), hours);
+    assert.equal(columns(page).length, day === '2026-03-08' ? 23 : 25);
+    assert.deepEqual(tipOf(page, `${day.slice(5)} 00:00`).notes, [text.stepSoFar]);
+    for (const hour of ['01', '03', '23']) assert.deepEqual(tipOf(page, `${day.slice(5)} ${hour}:00`).notes, [text.stepAhead]);
+  }
+});
+
+test('the legend says what "other" holds over the year, whichever part of it is counted', async () => {
+  // Nine models three days ago, two more than there are colours; today one of those two alone.
+  const models = Array.from({ length: 9 }, (_, index) => [ago(3), 15, 'codex', 'p-ink', 20 - index, `codex:m-${index}`]);
+  const page = await openUsage({ today: {}, uses: [...models, [TODAY, 1, 'codex', 'p-ink', 1, 'codex:m-8']], recordedFrom: ago(3) });
+  const { text } = page;
+  const held = () => page.hints.flatMap((hint) => hint.props?.figures ?? []).filter(({ label }) => /^m-\d$/.test(label)).map(({ label, value }) => [label, value]);
+  const wholeYear = [['m-7', `13 ${text.measureMessages}`], ['m-8', `13 ${text.measureMessages}`]];
+  for (const preset of ['1y', '7d', '24h']) {
+    await page.press(text.rangeLabel, text.presets[preset]);
+    assert.deepEqual(held(), wholeYear, preset);
+  }
 });
 
 test('a range that does not come says so, and another can be chosen', async () => {
   const page = await openUsage(LONG);
   const { text } = page;
-  page.service.failing = 2;
+  page.service.failing = 1;
   await page.press(text.rangeLabel, text.presets.all);
   assert.ok(page.html.includes(page.t.common.loadFailed('service down')));
   assert.equal(daysDrawn(page), 0, 'nothing is shown as if it were this range');
@@ -481,6 +585,10 @@ test('a range without usage says so, and whether that is certain', async () => {
     assert.deepEqual(tiles(page).figures, ['$0', '0', '0', text.days(0), text.days(0)]);
     assert.ok(textOf(card(page, text.projects)).includes(text.emptyRange));
     assert.equal(all(page.tree, (node) => node.type === 'details').length, 0, 'and there is no table of it');
+    // Today says the same, for all the hours that are still to come.
+    await mouse.press(page, TODAY);
+    assert.ok(said().includes(text.emptyRange) && said().includes(text.lastUsed('11-26 15:00')));
+    assert.deepEqual(tiles(page).figures.slice(0, 4), ['$0', '0', '0', text.days(0)]);
     // On a range in the past the last use is beside the point.
     await mouse.drag(page, ago(38), ago(30));
     assert.ok(said().includes(text.emptyRange) && !said().includes(text.lastUsed('11-26 15:00')));
@@ -489,16 +597,28 @@ test('a range without usage says so, and whether that is certain', async () => {
     assert.ok(said().includes(text.unmeteredRange) && said().includes(text.unmeteredHint));
     assert.deepEqual(tiles(page).figures.slice(0, 3), ['—', '—', '—']);
     assert.ok(textOf(card(page, text.projects)).includes(text.unmeteredRange));
+    // By the hour that is not to be seen: the day of it is asked, and it is a day the session was at work.
+    await mouse.press(page, ago(15));
+    assert.ok(said().includes(text.unmeteredRange));
+    assert.deepEqual(tiles(page).figures.slice(0, 4), ['—', '—', '—', text.days(1)]);
   }
 });
 
-test('before anything is on record there is no day to pick', async () => {
-  const page = await openUsage({ today: {}, recordedFrom: null });
-  const { text } = page;
-  assert.ok(all(page.tree, (node) => node.type === 'button' && textOf(node) === text.customDates)[0].props.disabled);
-  await mouse.press(page, TODAY);
-  assert.equal(range(page), null);
-  assert.ok(page.html.includes(text.emptyFresh));
+test('before any usage is on record there is no day to pick, whatever sessions there were', async () => {
+  for (const records of [{ recordedFrom: null }, { recordedFrom: ago(3), unmetered: [ago(3), ago(1)] }]) {
+    const page = await openUsage({ today: {}, ...records });
+    const { text } = page;
+    assert.ok(all(page.tree, (node) => node.type === 'button' && textOf(node) === text.customDates)[0].props.disabled);
+    assert.ok([...cellsOf(page).values()].every((cell) => cell['aria-disabled'] && cell.tabIndex === undefined));
+    page.asked();
+    await mouse.press(page, ago(1));
+    assert.equal(range(page), null);
+    assert.deepEqual(page.asked(), []);
+    assert.ok(page.html.includes(text.emptyFresh));
+    // Nor by an address from before the usage was taken away.
+    const old = await openUsage({ today: {}, ...records, address: `range=${ago(3)}..${ago(1)}` });
+    assert.deepEqual(pressed(old, text.rangeLabel), [text.presets['30d']]);
+  }
 });
 
 test('the numbers of the trend are one table, a column for each group in it', async () => {

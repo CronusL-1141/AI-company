@@ -15,7 +15,7 @@ export type UsageRange = RangePreset | DayRange;
 
 export const DEFAULT_RANGE: RangePreset = '30d';
 
-/** The days that can be picked: from the first record (null before there is any) to the service's today. */
+/** The days that can be picked: from the first record (null before any usage is) to the service's today. */
 export interface RecordedDays {
   first: string | null;
   today: string;
@@ -69,11 +69,9 @@ export function pickable(days: DayRange, recorded: RecordedDays): DayRange | nul
   };
 }
 
-/** The range that is shown for the one asked for. An old address may start before the first record; one to come is nobody's. */
+/** The range that is shown for the one asked for: an old address may name days before the first record. */
 export function settledRange(range: UsageRange, recorded: RecordedDays): UsageRange {
-  if (typeof range === 'string') return range;
-  if (range.last > recorded.today) return DEFAULT_RANGE;
-  return pickable(range, recorded) ?? DEFAULT_RANGE;
+  return typeof range === 'string' ? range : pickable(range, recorded) ?? DEFAULT_RANGE;
 }
 
 export function daysOf(range: UsageRange, { first, today }: RecordedDays): DayRange {

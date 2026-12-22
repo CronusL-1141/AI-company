@@ -24,24 +24,23 @@ function emptyLedger(scope: SeriesScope, text: Translations['usageOverview']): A
 
 /** Why a range has nothing to draw; null where it has. */
 function absence(
-  { year, recorded, days, drawn, evidence }: RangeUsage, measure: Measure, scope: SeriesScope, text: Translations['usageOverview'],
+  { scope, year, recorded, days, counted, evidence }: RangeUsage, measure: Measure, text: Translations['usageOverview'],
 ): Absence | null {
   const lastUsed = year.usage.last_used_at;
   if (lastUsed === null) return emptyLedger(scope, text);
-  const sum = measure.read(drawn.steps, null);
+  const sum = measure.read(counted.usage.buckets, null);
   if (sum) return sum.amount === null ? { title: text.noAmounts, hints: [text.noAmountsHint] } : null;
-  const hints = days.last >= recorded.today ? [text.lastUsed(`${lastUsed.slice(5, 10)} ${lastUsed.slice(11, 16)}`)] : [];
+  const hints = days.last === recorded.today ? [text.lastUsed(`${lastUsed.slice(5, 10)} ${lastUsed.slice(11, 16)}`)] : [];
   return nothingUsed(evidence) ? { title: text.emptyRange, hints }
     : { title: text.unmeteredRange, hints: [text.unmeteredHint, ...hints] };
 }
 
 /** The usage of a range over time, by the hour, the day or the week as its title says; under it the legend, then the same as a table. */
-export function TrendCard({ usage, groups, measure, only, scope, splitControl, legend }: {
+export function TrendCard({ usage, groups, measure, only, splitControl, legend }: {
   usage: RangeUsage;
   groups: ShownGroup[];
   measure: Measure;
   only: ShownGroup | null;
-  scope: SeriesScope;
   splitControl: ReactNode;
   legend: ReactNode;
 }) {
@@ -50,7 +49,7 @@ export function TrendCard({ usage, groups, measure, only, scope, splitControl, l
   const names = calendarNames(useLang());
   const title = text.trendBy[usage.unit];
   const label = `${title} · ${measure.name}`;
-  const missing = absence(usage, measure, scope, text);
+  const missing = absence(usage, measure, text);
   const columns = missing ? [] : trendColumns(usage, groups, measure, { only: only?.key ?? null, t, names });
   const drawn = new Set(columns.flatMap(({ parts }) => parts.map(({ key }) => key)));
   return (
@@ -82,7 +81,8 @@ export function TrendCard({ usage, groups, measure, only, scope, splitControl, l
 }
 
 /** What the trend comes to; over several days their mean too, taken over those there are records of. */
-function sumOf({ counted: { steps }, evidence, unit }: RangeUsage, measure: Measure, only: ShownGroup | null, text: Translations['usageOverview']): string {
+function sumOf({ counted, evidence, unit }: RangeUsage, measure: Measure, only: ShownGroup | null, text: Translations['usageOverview']): string {
+  const steps = counted.usage.buckets;
   const sum = measure.read(steps, only?.key ?? null);
   const whole = headline(measure, evidence, sum);
   const recordedDays = steps.filter(({ state }) => state !== 'no_record').length;

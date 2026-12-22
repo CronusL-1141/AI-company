@@ -1,14 +1,11 @@
 import { useState } from 'react';
-import { UNASSIGNED, type SeriesAnswer, type SeriesStep } from '@/api/usageSeries';
+import { UNASSIGNED, type SeriesStep, type UsageSeries } from '@/api/usageSeries';
 import { FoldToggle } from '@/components/desk/Fold';
-import { Skeleton } from '@/components/ui/skeleton';
 import { useT } from '@/i18n';
 import { ChartCard } from './ChartCard';
 import { useChartTip } from './ChartTip';
-import { LoadFailed } from './LoadFailed';
 import { headline, leftOutNotes, nothingUsed, stated, type Measure, type Reading } from './measures';
 import { shownGroups, type ShownGroup } from './seriesView';
-import type { RangeSteps } from './useRangeUsage';
 
 /** Rows shown before the rest are folded; one more than this is shown whole. */
 const SHOWN = 6;
@@ -31,20 +28,19 @@ function projectRows(projects: ShownGroup[], steps: SeriesStep[], measure: Measu
 }
 
 /**
- * What each project used over the range. Every project with usage has its row: its answer is
- * unfolded, where the charts fold the projects beyond their colours into one.
+ * What each project used over the range. Every project with usage has its row, where the charts
+ * fold the projects beyond their colours into one.
  * Pressing a row narrows the page to that project.
  */
-export function ProjectUsage({ usage, error, name, evidence, measureOf, projectNames, onProject }: {
-  /** The steps of the range, by project; null while they are not there yet. */
-  usage: RangeSteps | null;
-  error: Error | null;
+export function ProjectUsage({ series, measure, name, evidence, projectNames, onProject }: {
+  /** The range by project, every one apart. */
+  series: UsageSeries;
+  /** The measure the page shows, for the steps of this series. */
+  measure: Measure;
   /** What the range is called. */
   name: string;
   /** The steps that tell a lack of use from a lack of metering. */
   evidence: SeriesStep[];
-  /** The measure the page shows, for the steps of this answer. */
-  measureOf: (answer: SeriesAnswer) => Measure;
   /** Names of the projects other computers brought. */
   projectNames: ReadonlyMap<string, string>;
   onProject: (key: string) => void;
@@ -53,13 +49,10 @@ export function ProjectUsage({ usage, error, name, evidence, measureOf, projectN
   const text = t.usageOverview;
   const { bind, tip } = useChartTip();
   const [all, setAll] = useState(false);
-  if (error) return <LoadFailed error={error} />;
-  if (!usage) return <Skeleton className="h-64 w-full" />;
-  const { answer, steps } = usage;
-  if (answer.usage.last_used_at === null) return null;
+  if (series.last_used_at === null) return null;
 
-  const measure = measureOf(answer);
-  const rows = projectRows(shownGroups(answer.usage, t, projectNames), steps, measure);
+  const steps = series.buckets;
+  const rows = projectRows(shownGroups(series, t, projectNames), steps, measure);
   const most = Math.max(...rows.map(({ reading }) => reading.amount ?? 0));
   const folds = rows.length > SHOWN + 1;
   return (

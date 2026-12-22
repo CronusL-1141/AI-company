@@ -1,13 +1,13 @@
-// The usage overview as rendered, in both languages. The answers follow
-// aiteam.types.UsageSeries and PricingUsageSeries; tests/integration/test_usage_series_api.py
-// and test_pricing_usage_series_api.py check the same fields against the real API.
+// The usage overview as rendered, in both languages. Every answer it is given is checked against what
+// the real routes are on record to answer (usage-service.mjs).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { ALPHA, amountsOf, BETA, CC, MODELS, openUsage, OWNERS, value } from './usage-page.mjs';
+import { openUsage } from './usage-page.mjs';
+import { ALPHA, amountsOf, answered, BETA, CC, value } from './usage-service.mjs';
 
 const require = createRequire(import.meta.url);
 const React = require('react');
@@ -15,6 +15,18 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const ts = require('typescript');
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const LIVE_SINCE = '2026-11-27';
+const MODELS = [
+  { key: ALPHA, label: 'alpha', harness: 'codex', color: 1, members: [] },
+  { key: BETA, label: 'beta', harness: CC, color: 2, members: [] },
+];
+// Four projects, two of them without a colour as beyond the seven, and usage without a project.
+const OWNERS = [
+  { key: 'p-ink', label: 'Ink', harness: null, color: 1, members: [] },
+  { key: 'p-elm', label: 'Elm', harness: null, color: 2, members: [] },
+  { key: 'p-gone-1234', label: null, harness: null, color: null, members: [] },
+  { key: 'p-oak', label: 'Oak', harness: null, color: null, members: [] },
+  { key: 'unassigned', label: null, harness: null, color: null, members: [] },
+];
 // Answers of the two routes as the service gave them, by project: "unmetered" was last used through
 // Codex 40 days ago and had a session today of a host never metered, "silent" one of Codex that left
 // no usage, "idle" none at all; "edge" was used on another machine, before this one's first price list.
@@ -111,16 +123,34 @@ const routerOn = (history) => ({
   }],
 });
 
+/** A series and its amounts, without the steps before the last `count`. */
+const lastOf = ({ usage, amounts }, count) => ({
+  usage: { ...usage, span: count, buckets: usage.buckets.slice(-count) }, amounts: { ...amounts, buckets: amounts.buckets.slice(-count) },
+});
+
+/** Both answers for a range, out of its series: a year by day, the last 24 hours, and the year with every project apart. */
+function overviewsOf({ day: yearly, hour: hourly, projects = yearly }, range) {
+  const count = { '7d': 7, '30d': 30, '1y': 365 }[range];
+  const [ranged, each] = range === '24h' ? [hourly, hourly] : [lastOf(yearly, count), lastOf(projects, count)];
+  const stretch = (series, answer, more = {}) => {
+    const { buckets } = series.usage;
+    return { first_day: buckets[0].start.slice(0, 10), last_day: buckets.at(-1).start.slice(0, 10), model: series[answer], project: series[answer], ...more };
+  };
+  const whole = (route, answer) => answered(route, { year: stretch(yearly, answer), range: stretch(ranged, answer, { each_project: each[answer] }) }).data;
+  return { usage: whole('/api/usage/overview', 'usage'), amounts: whole('/api/pricing/usage-overview', 'amounts') };
+}
+
 /** The page module with its answers, the computers imported, and the measure pressed. */
 function page({
   lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), costs, amounts = {},
   imports = [], error = null, measure = 'amount', split = 'model', recorded = null,
-  byProject = null, address = '', hosts = ['claude-code', 'codex'],
+  projects, address = '', hosts = ['claude-code', 'codex'],
 } = {}) {
   const t = languages[lang];
   const asked = [];
   const tips = [];
-  const answers = { day: yearly, hour: hourly };
+  const priced = (usage) => ({ usage, amounts: amountsOf(usage, costs, amounts) });
+  const ledger = recorded ?? (yearly && { day: priced(yearly), hour: priced(hourly), projects });
   const given = new Map();
   const history = [new URLSearchParams(address)];
   const load = loader({
@@ -133,17 +163,14 @@ function page({
     '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }), useRefreshUsage: () => undefined },
     '@/api/usageSeries': {
       ...loader({ '@tanstack/react-query': {}, '@/api/client': {} })('api/usageSeries.ts'),
-      useUsageSeries: ({ grain, span }, split, scope, { fold = true, enabled = true } = {}) => {
-        if (!enabled) return { data: undefined, error: null };
-        asked.push({ grain, span, split, scope });
-        if (!fold) return (typeof byProject === 'function' ? byProject(scope) : byProject) ?? { data: undefined, error: null };
+      useUsageOverview: (range, scope) => {
+        asked.push({ range, scope });
         // As the query client's, an answer is the same object from render to render.
-        const question = [grain, scope.project, scope.harness].join();
-        if (!given.has(question)) {
-          const usage = typeof answers[grain] === 'function' ? answers[grain](scope) : answers[grain];
-          given.set(question, recorded ? recorded[grain] : usage && { usage, amounts: amountsOf(usage, costs, amounts) });
-        }
-        return { data: given.get(question), error };
+        if (ledger && !given.has(range)) given.set(range, overviewsOf(ledger, range));
+        if (!ledger) return { data: undefined, error, isPlaceholderData: false };
+        const { coverage, recorded_from: first, buckets } = ledger.day.usage;
+        const days = { first: Object.keys(coverage).length > 0 ? first : null, today: buckets.at(-1).start };
+        return { data: { scope, range, recorded: days, ...given.get(range) }, error, isPlaceholderData: false };
       },
       useUsageHarnesses: () => ({ data: hosts ?? undefined }),
     },
@@ -169,7 +196,7 @@ test('opens on the amount; Tokens opens on its output layer', () => {
     assert.deepEqual(pressed(opened.html, text.measureLabel), [text.measureAmount]);
     assert.ok(opened.html.includes(text.heatmapMeta(text.amountName)));
     assert.ok(opened.html.includes(text.trendMeta('≈ $1.00', '≈ $7.00')), 'a dollar a day');
-    assert.ok(opened.asked.every(({ grain, span, split }) => grain === 'day' && span === 365 && split === 'model'), 'the year has the thirty days');
+    assert.deepEqual(opened.asked, [{ range: '30d', scope: { project: '', harness: '' } }]);
 
     const { html } = page({ lang, measure: 'tokens' });
     assert.deepEqual(pressed(html, text.measureLabel), ['Tokens']);
@@ -213,7 +240,7 @@ function projectsPage({ owners = OWNERS, owned = OWNED, prices = PRICES, ...opti
   const amounts = amountsOf(usage, (_, key) => prices[key], {
     unpriced: [{ key: 'codex:alpha', harness: 'codex', model: 'alpha', requests: 42 }],
   });
-  const opened = page({ address: 'range=1y', ...options, byProject: { data: { usage, amounts }, error: null } });
+  const opened = page({ address: 'range=1y', ...options, projects: { usage, amounts } });
   return { ...opened, html: opened.render('', { onProject: () => {} }) };
 }
 
@@ -273,25 +300,13 @@ test('pointing at a row gives its number in full, and how many requests are not 
   });
 });
 
-test('usage by project is asked unfolded, and only where a project can be chosen', () => {
-  const asksByProject = ({ asked }) => asked.filter(({ split }) => split === 'project').length;
-  const { html, text, asked } = projectsPage();
+test('usage by project is shown only where a project can be chosen', () => {
+  const { html, text } = projectsPage();
   assert.ok(html.includes(text.projects));
-  assert.deepEqual(asked.at(-1), { grain: 'day', span: 365, split: 'project', scope: { project: '', harness: '' } });
-
   // A project's own usage tab, or one picked on the page: nothing to compare it with
   const tab = page();
-  assert.equal(asksByProject(tab), 0);
   assert.ok(!tab.html.includes(text.projects));
   assert.ok(!tab.render('p-ink', { onProject: () => {} }).includes(text.projects));
-  assert.equal(asksByProject(tab), 0);
-});
-
-test('usage by project says when it did not come, and leaves the rest of the page standing', () => {
-  const opened = page({ byProject: { data: undefined, error: new Error('connection refused') } });
-  const html = opened.render('', { onProject: () => {} });
-  assert.match(html, /role="alert"[^>]*>[^<]*connection refused/);
-  assert.ok(html.includes(opened.text.heatmap));
 });
 
 // ---------------------------------------------------------------- by provider
@@ -305,8 +320,8 @@ test('opening the page reads every part once and together; staying on it reads n
   const paths = () => page.requests.map(({ path }) => path).sort();
   // Given a page just opened: each part was asked for once, at the same moment
   const once = paths();
-  assert.equal(new Set(once).size, once.length);
-  assert.equal(once.filter((path) => path.includes('fold=false')).length, 2, 'the projects, and what they cost');
+  assert.deepEqual(once, ['/api/pricing/usage-overview?range=30d&project_id=', '/api/usage/imports?offset=0', '/api/usage/overview?range=30d&project_id=',
+    '/api/usage/series?grain=hour&span=24&group_by=none']);
   assert.equal(new Set(page.requests.map(({ pass }) => pass)).size, 1);
 
   // When minutes pass, and the user comes back to the window, then nothing is read
@@ -371,7 +386,7 @@ test('the provider switch counts one host alone in every part of the page', asyn
       page.requests.length = 0;
       await page.press(text.providerLabel, name);
       // Then each request is for that host, and the tiles, the projects, the trend and the table hold its numbers alone
-      assert.ok(page.requests.length === 6 && page.requests.every(({ path }) => path.includes(`harness=${harness}`)));
+      assert.ok(page.requests.length === 2 && page.requests.every(({ path }) => path.includes(`harness=${harness}`)));
       assert.deepEqual(pressedIn(page.html, text.providerLabel), [text.allProviders, 'Claude', 'Codex'].map((each) => (each === name ? `[${each}]` : each)));
       assert.ok(figuresOf(page.html).includes(sum), `${name}: the day`);
       assert.deepEqual(projectRows(page.html).map(([key, , figure]) => [key, figure]), rows);
@@ -646,7 +661,7 @@ test('no state of the page marks a number as a bound or tells where this data ca
   const states = [
     {}, { amounts: gaps }, { yearly: year([unmetered, partly]), amounts: gaps }, { yearly: year([partly]), costs: () => [null], amounts: gaps },
     { yearly: year([partly]), costs: (_, key) => ['0.001', key === BETA ? 2 : 1] }, { yearly: year([], none), hourly: day({}, none) },
-    { error: new Error('boom') }, { yearly: () => undefined }, ...Object.values(RECORDED).map((recorded) => ({ recorded })),
+    { error: new Error('boom') }, { yearly: null }, ...Object.values(RECORDED).map((recorded) => ({ recorded })),
   ];
   for (const lang of ['zh', 'en']) for (const measure of ['amount', 'tokens', 'messages']) for (const state of states) {
     for (const { html, tips } of [page({ lang, measure, ...state }), page({ lang, measure, address: 'range=24h', ...state }), projectsPage({ lang, measure, ...state })]) {
@@ -764,11 +779,9 @@ test('a request names its steps and its scope, and brings the amounts along', as
   const whole = useUsageSeries(YEAR_BY_DAY, 'model', { project: '', harness: '' });
   // The usage and its amounts are one answer, so a new split never shows one without the other.
   assert.deepEqual(await whole.queryFn(), { usage: '/api/usage/series', amounts: '/api/pricing/usage-series' });
-  const day = { first: '2026-12-01', last: '2026-12-01' };
-  await useUsageSeries({ grain: 'hour', span: day }, 'project', { project: 'p 1', harness: 'codex' }).queryFn();
-  assert.deepEqual(urls, ['/api/usage/series', '/api/pricing/usage-series'].map((path) => (
-    `${path}?grain=day&span=365&project_id=&group_by=model`)).concat(['/api/usage/series', '/api/pricing/usage-series'].map((path) => (
-    `${path}?grain=hour&first_day=2026-12-01&last_day=2026-12-01&project_id=p+1&harness=codex&group_by=project`))));
+  await useUsageSeries({ grain: 'hour', span: 24 }, 'project', { project: 'p 1', harness: 'codex' }).queryFn();
+  assert.deepEqual(urls, ['grain=day&span=365&project_id=&group_by=model', 'grain=hour&span=24&project_id=p+1&harness=codex&group_by=project']
+    .flatMap((query) => ['/api/usage/series', '/api/pricing/usage-series'].map((path) => `${path}?${query}`)));
 });
 
 test('the navigation has one entry for usage over time, and the address of the page it replaced leads there', () => {
@@ -779,19 +792,6 @@ test('the navigation has one entry for usage over time, and the address of the p
   ]);
   assert.match(source('App.tsx'), /path="usage\/overview" element=\{<ErrorBoundary><UsageOverviewPage \/>/);
   assert.match(source('App.tsx'), /path="usage" element=\{<Navigate to="\/usage\/overview" replace \/>/);
-});
-
-test('a request for every group apart says so, and is not the folded one', async () => {
-  const urls = [];
-  const { useUsageSeries, YEAR_BY_DAY } = loader({
-    '@tanstack/react-query': { useQuery: (options) => options },
-    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: null }; } },
-  })('api/usageSeries.ts');
-  const folded = useUsageSeries(YEAR_BY_DAY, 'project', { project: '', harness: '' });
-  const apart = useUsageSeries(YEAR_BY_DAY, 'project', { project: '', harness: '' }, { fold: false });
-  await apart.queryFn();
-  assert.deepEqual(urls.map((url) => new URL(url, 'http://os').searchParams.get('fold')), ['false', 'false']);
-  assert.notDeepEqual(apart.queryKey, folded.queryKey);
 });
 
 test('usage file transfer uploads the original file and pages imports', async () => {
@@ -1065,13 +1065,14 @@ test('on an edge, every view keeps the way to the center; a usage view still off
 
 test('a usage view reads every machine and every imported computer: no request names an origin', async () => {
   const urls = [];
-  const { DAY_BY_HOUR, useUsageSeries, YEAR_BY_DAY } = loader({
+  const { useUsageOverview, useUsageSeries, YEAR_BY_DAY } = loader({
+    react: { ...React, useState: (initial) => [initial()] },
     '@tanstack/react-query': { useQuery: (options) => options },
-    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: null }; } },
+    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: { year: { last_day: dayAt(364), model: year() } } }; } },
   })('api/usageSeries.ts');
   for (const scope of [{ project: '', harness: '' }, { project: 'p-ink', harness: 'codex' }]) {
     await useUsageSeries(YEAR_BY_DAY, 'model', scope).queryFn();
-    await useUsageSeries(DAY_BY_HOUR, 'project', scope).queryFn();
+    await useUsageOverview('24h', scope).queryFn();
   }
   assert.equal(urls.length, 8);
   assert.ok(urls.every((url) => !new URL(url, 'http://os').searchParams.has('origin')), urls.join('\n'));

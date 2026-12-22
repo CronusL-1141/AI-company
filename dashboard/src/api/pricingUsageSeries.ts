@@ -1,9 +1,10 @@
 import { apiFetch } from './client';
+import type { Overview } from './usageSeries';
 import type { APIResponse } from '@/types';
 
-// What usage over time costs at API prices: GET /api/pricing/usage-series
-// (aiteam.types.PricingUsageSeries). Apart from the usage itself, and read with the same
-// query: its steps and group keys are the usage series'. Amounts are decimal strings
+// What usage over time costs at API prices: GET /api/pricing/usage-series and
+// /api/pricing/usage-overview (aiteam.types.PricingUsageSeries). Apart from the usage itself, and read
+// with the same query: its steps and group keys are the usage series'. Amounts are decimal strings
 // (lib/usd.ts adds them up) and null, never 0, where no request has one.
 
 export interface PricingUsageSeriesValue {
@@ -63,4 +64,9 @@ export interface PricingUsageSeries {
 /** The amounts of the usage series this query asks for. */
 export async function readAmounts(query: URLSearchParams): Promise<PricingUsageSeries> {
   return (await apiFetch<APIResponse<PricingUsageSeries>>(`/api/pricing/usage-series?${query}`)).data;
+}
+
+/** The amounts of the overview this query asks for. */
+export async function readOverviewAmounts(query: URLSearchParams): Promise<Overview<PricingUsageSeries>> {
+  return (await apiFetch<APIResponse<Overview<PricingUsageSeries>>>(`/api/pricing/usage-overview?${query}`)).data;
 }

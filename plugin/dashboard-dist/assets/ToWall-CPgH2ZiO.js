@@ -1,1 +1,0 @@
-import{_ as t,j as e,F as i}from"./index-D8Nmt_is.js";import{w as n}from"./wallAddress-Np2wjTlF.js";function f({projectId:s,counts:a}){const r=t();return e.jsx(i,{counts:a,onPick:o=>r(n(s,o))})}export{f as F};
