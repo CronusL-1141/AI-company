@@ -406,10 +406,19 @@ def runtime_start(lifecycle, monkeypatch, tmp_path):
         yield SimpleNamespace(ensure=ensure, process=process, startup=startup, port=port, ready=ready)
 
 
+def _started(pid: int, *, returncode: int | None = None) -> Mock:
+    """A stand-in for what process.spawn returns, held to that class's interface."""
+    from aiteam.runtime import process
+
+    child = Mock(spec=process.ServiceProcess, pid=pid, process=Mock(spec=psutil.Process, pid=pid))
+    child.running.return_value = returncode is None
+    child.release.return_value = returncode
+    return child
+
+
 @pytest.mark.parametrize("outcome", ["ready", "child_exited", "api_not_answering"])
 def test_spawn_outcomes_are_recorded(lifecycle, runtime_start, monkeypatch, outcome):
-    child = Mock(pid=os.getpid(), returncode=7 if outcome == "child_exited" else None)
-    child.poll.return_value = child.returncode
+    child = _started(os.getpid(), returncode=7 if outcome == "child_exited" else None)
     monkeypatch.setattr(runtime_start.process, "spawn", Mock(return_value=child))
     probe = runtime_start.ready if outcome == "ready" else lambda status, *_: status
     monkeypatch.setattr(runtime_start.startup, "probe", probe)
@@ -428,6 +437,7 @@ def test_spawn_outcomes_are_recorded(lifecycle, runtime_start, monkeypatch, outc
         assert result["reason"] == status.reason == outcome
     if outcome == "child_exited":
         assert result["returncode"] == 7
+    child.release.assert_called()
 
 
 def test_spawn_failure_does_not_log_exception_message(lifecycle, runtime_start, monkeypatch):
@@ -448,8 +458,7 @@ def test_source_confirmation_failure_remains_visible_to_caller(lifecycle, runtim
     from aiteam.runtime import registry
     from aiteam.storage import local_service
 
-    child = Mock(pid=12345)
-    child.poll.return_value = None
+    child = _started(12345)
     monkeypatch.setattr(runtime_start.process, "spawn", Mock(return_value=child))
     monkeypatch.setattr(local_service, "service_owner", lambda db: child.pid)
     monkeypatch.setattr(runtime_start.startup, "probe", lambda status, *_: status.model_copy(update={
@@ -461,7 +470,8 @@ def test_source_confirmation_failure_remains_visible_to_caller(lifecycle, runtim
     assert status.reason == "runtime_state_write_error"
     assert all(event["event"] != "api.autostart.ready" for event in lifecycle.events)
     assert "private-canary" not in repr(lifecycle.events)
-    child.terminate.assert_not_called()
+    child.process.terminate.assert_not_called()
+    child.process.kill.assert_not_called()
 
 
 @pytest.mark.parametrize(("kill", "method", "signum"), [
@@ -497,8 +507,7 @@ def test_manual_url_is_not_logged(lifecycle, monkeypatch):
 
 def test_writer_failure_does_not_prevent_autostart(lifecycle, runtime_start, monkeypatch):
     lifecycle.writer.record_event = Mock(side_effect=OSError("private-canary"))
-    child = Mock(pid=os.getpid())
-    child.poll.return_value = None
+    child = _started(os.getpid())
     monkeypatch.setattr(runtime_start.process, "spawn", Mock(return_value=child))
     monkeypatch.setattr(runtime_start.startup, "probe", runtime_start.ready)
     status = runtime_start.ensure(timeout=2)

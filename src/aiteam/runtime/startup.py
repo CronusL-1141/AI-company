@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -42,17 +41,18 @@ def _preflight_mcp(db: Path, target: RuntimeProvider, deadline: float) -> str:
 
 
 def wait_ready(pending: RuntimeStatus, capability: RuntimeCapability, deadline: float,
-               child: subprocess.Popen | None = None, *,
+               child: process.ServiceProcess | None = None, *,
                job_exited: Callable[[], bool] = lambda: False) -> RuntimeStatus:
     """Wait for a child or a supervising manager. Only the serving API publishes."""
     db = Path(pending.db_path)
     started_at = time.monotonic()
     while True:
         # The child can exit during the final probe. Preserve its exit code even at the deadline.
-        exited = child is not None and child.poll() is not None
+        exited = child is not None and not child.running()
         if exited and not local_service.service_running(db):
-            return failure("child_exited", f"本机服务启动失败（退出码 {child.returncode}），请检查 api-stderr.log。",
-                           pending, state="unavailable", detail={"returncode": child.returncode})
+            returncode = child.release()
+            return failure("child_exited", f"本机服务启动失败（退出码 {returncode}），请检查 api-stderr.log。",
+                           pending, state="unavailable", detail={"returncode": returncode})
         if job_exited():
             return failure("child_exited", "登录保活启动的服务反复退出，请检查 api-stderr.log。",
                            pending, state="unavailable")
@@ -91,12 +91,15 @@ def _launch(db: Path, status: RuntimeStatus, target: RuntimeProvider, capability
         "port": child.port if alternate else port, "url": api_url_for(child.port) if alternate else status.url,
     })
     event("spawned", pending)
-    live = wait_ready(pending, capability, deadline, child)
-    if not live.ok:
-        return live
-    if live.pid != child.pid or child.poll() is not None:
-        # A competing, verified API won the service lock. This client never owns it.
-        return live
+    try:
+        live = wait_ready(pending, capability, deadline, child)
+        if not live.ok:
+            return live
+        if live.pid != child.pid or not child.running():
+            # A competing, verified API won the service lock. This client never owns it.
+            return live
+    finally:
+        child.release()
     if not providers.same(live.provider, target):
         return failure("source_mismatch", "应答服务的安装与选定来源不同，未变更启动来源。", live)
     if local_service.service_owner(db) != child.pid:
