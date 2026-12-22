@@ -12,8 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
-# 客户端侧工具全名前缀（库中 agent_activities.tool_name 带此前缀，裸名去之）。
-TOOL_PREFIX = "mcp__ai-team-os__"
+from aiteam.services.tool_call_text import normalize_tool_name
 
 # alwaysLoad 常驻上下文成本固定，故门槛从严：硬顶 5，目标 3（用户 2026-07-13 裁定）。
 ALWAYSLOAD_HARD_CAP = 5
@@ -62,13 +61,6 @@ class RotationResult:
     @property
     def names(self) -> list[str]:
         return [c.name for c in self.tools]
-
-
-def normalize_tool_name(full_name: str) -> str:
-    """去掉 ``mcp__ai-team-os__`` 前缀得裸工具名；无前缀原样返回。"""
-    if full_name.startswith(TOOL_PREFIX):
-        return full_name[len(TOOL_PREFIX):]
-    return full_name
 
 
 def build_candidates(

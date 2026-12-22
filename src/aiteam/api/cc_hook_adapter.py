@@ -17,27 +17,18 @@ import logging
 
 from aiteam import paths
 from aiteam.hooks import hook_core, user_notice
+from aiteam.services.tool_call_records import IGNORED_TOOLS
 from aiteam.surrogates import replace_lone_surrogates
 
 logger = logging.getLogger(__name__)
 
-# Tool events OS never consumes. The script's list is the same
-# (tests/unit/api/test_cc_hook_adapter.py); it is frozen, so it cannot import this one.
-INERT_TOOLS = frozenset({
-    "TodoWrite",        # local checklist bookkeeping
-    "ToolSearch",       # deferred-tool schema lookup
-    "BashOutput",       # polling a background shell started by an earlier Bash
-    "KillShell",
-    "ListMcpResourcesTool",
-    "ReadMcpResourceTool",
-})
 TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 _TEAM_EVENTS = ("SubagentStart", "SubagentStop")
 
 
 def is_inert(payload: dict) -> bool:
     """Whether this is a tool event OS ignores."""
-    return payload.get("hook_event_name") in TOOL_EVENTS and payload.get("tool_name", "") in INERT_TOOLS
+    return payload.get("hook_event_name") in TOOL_EVENTS and payload.get("tool_name", "") in IGNORED_TOOLS
 
 
 def _team_of(session_id: object) -> str | None:

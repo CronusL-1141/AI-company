@@ -58,7 +58,7 @@ CALLS = {
     "a task run": Call(
         "toolu_1", "mcp__ai-team-os__task_run",
         {"title": "Mend it", "agent_name": "mender", "description": "why"}, "{}"),
-    "a task stopped": Call("toolu_1", "TaskStop", {"taskId": "b7", "reason": "too long"}, {"message": "stopped"}),
+    "a task stopped": Call("toolu_1", "TaskStop", {"task_id": "b7", "reason": "too long"}, {"message": "stopped"}),
     "a launch of Codex": Call(
         "toolu_1", "Bash", {"command": "codex exec --json 'check it'", "run_in_background": True},
         {"stdout": "", "stderr": "", "backgroundTaskId": "b8"}),

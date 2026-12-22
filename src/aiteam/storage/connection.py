@@ -511,9 +511,6 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("agent_activities", "ended_at", "DATETIME"),
     # 工具调用的事件改从活动行读出：哪些阶段的事件读自本行，以及事件里行上没有的字段（任务 c1ab91a7）。
     ("agent_activities", "tool_events", "JSON"),
-    # Where the calls without a result start in a transcript: for a database whose
-    # position table is from before it (docs/architecture.md, tool call records).
-    ("cc_transcript_positions", "open", "JSON NOT NULL DEFAULT '{}'"),
     # Codex 用量游标：文件是否已出现新格式行。放在 payload 外，旧版本校验 payload 时不认识它（任务 c1ab91a7）。
     ("codex_usage_source_cursors", "ledger_seen", "BOOLEAN"),
 ]

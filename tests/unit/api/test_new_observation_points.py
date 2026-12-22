@@ -60,7 +60,7 @@ class TestInputSummaries:
             ("SendMessage", {"to": "main", "summary": "批9 完成", "message": "长正文…"}, "批9 完成"),
             ("TaskCreate", {"subject": "修桥", "description": "d"}, "修桥"),
             ("TaskUpdate", {"subject": "修桥", "status": "completed"}, "修桥"),
-            ("TaskStop", {"taskId": "wf_1", "reason": "关机"}, "wf_1"),
+            ("TaskStop", {"task_id": "wf_1", "reason": "关机"}, "wf_1"),
             ("AskUserQuestion", {"question": "要不要换判据?"}, "要不要换判据?"),
             ("ExitPlanMode", {"plan": "第一步…"}, "第一步…"),
             ("EnterWorktree", {"name": "wt-a"}, "wt-a"),

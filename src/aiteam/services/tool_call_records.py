@@ -19,9 +19,9 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
-from aiteam.api.always_load import normalize_tool_name
 from aiteam.services.codex_exec_launch_parser import cc_bash_launches
 from aiteam.services.dispatch_capture import DISPATCH_TOOLS
+from aiteam.services.tool_call_text import normalize_tool_name
 from aiteam.types import EventType
 
 CallPhase = Literal["start", "end", "failure"]
@@ -74,7 +74,7 @@ def _agent(payload: Mapping[str, Any]) -> str:
 def _task_stopped(payload: Mapping[str, Any], tool_input: dict) -> dict[str, Any]:
     """The host has no event for an aborted task or sub-agent: the call that stops one is the only sign of it."""
     return {
-        "cc_task_id": str(tool_input.get("taskId") or ""),
+        "cc_task_id": str(tool_input.get("task_id") or ""),
         "reason": str(tool_input.get("reason") or ""),
         "agent_name": _agent(payload),
     }

@@ -74,7 +74,7 @@ KINDS = [
     ("Agent", receipts.agent_input("Look it up", "Where?"), receipts.agent_completed("a0", "Where?", "There.")),
     ("Bash", {"command": "ls"}, {"stdout": "a.txt"}),
     ("SendMessage", {"to": "a0", "message": "Go on"}, receipts.message_resumed("a0")),
-    ("TaskStop", {"taskId": "b7"}, {"message": "stopped"}),
+    ("TaskStop", {"task_id": "b7"}, {"message": "stopped"}),
     ("AskUserQuestion", {"questions": [{"question": "Which?"}]}, {"answers": {"Which?": "left"}}),
 ]
 

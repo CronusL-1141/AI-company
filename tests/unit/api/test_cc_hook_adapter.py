@@ -15,7 +15,7 @@ from aiteam.hooks import hook_core, send_event
 
 
 def test_both_entries_drop_the_same_tools():
-    assert cc_hook_adapter.INERT_TOOLS == send_event._INERT_TOOLS
+    assert cc_hook_adapter.IGNORED_TOOLS == send_event._INERT_TOOLS
     assert cc_hook_adapter.TOOL_EVENTS == send_event._TOOL_EVENTS
 
 

@@ -114,7 +114,7 @@ class TestAbortObservation:
                 "hook_event_name": "PreToolUse",
                 "session_id": SESSION,
                 "tool_name": "TaskStop",
-                "tool_input": {"taskId": "cc-task-79", "reason": "维护者打断"},
+                "tool_input": {"task_id": "cc-task-79", "reason": "维护者打断"},
             }
         )
         (event,) = bus.of("cc.task_stopped")
@@ -130,7 +130,7 @@ class TestAbortObservation:
                 "hook_event_name": "PostToolUse",
                 "session_id": SESSION,
                 "tool_name": "TaskStop",
-                "tool_input": {"taskId": "cc-task-79", "reason": "维护者打断"},
+                "tool_input": {"task_id": "cc-task-79", "reason": "维护者打断"},
             }
         )
         assert bus.of("cc.task_stopped") == []
@@ -143,7 +143,7 @@ class TestAbortObservation:
                 "hook_event_name": "PreToolUse",
                 "session_id": SESSION,
                 "tool_name": "TaskGet",
-                "tool_input": {"taskId": "cc-task-80"},
+                "tool_input": {"task_id": "cc-task-80"},
             }
         )
         assert bus.of("cc.task_stopped") == []

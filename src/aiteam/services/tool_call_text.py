@@ -16,6 +16,9 @@ import re
 
 from aiteam.text_safety import clean_text
 
+# How Claude Code names this server's tools: agent_activities.tool_name keeps the prefix.
+TOOL_PREFIX = "mcp__ai-team-os__"
+
 # A tool_use_id usable as a call's identity. A call without one is recorded live under
 # a random row id, so nothing else may record it a second time.
 TOOL_USE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
@@ -39,7 +42,7 @@ _SUMMARY_FIELDS: dict[str, tuple[str, ...]] = {
     "TaskCreate": ("subject", "description"),
     "TaskUpdate": ("subject", "status", "owner"),
     "TaskGet": ("taskId",),
-    "TaskStop": ("taskId", "reason"),
+    "TaskStop": ("task_id",),
     "AskUserQuestion": ("question",),
     "ExitPlanMode": ("plan",),
     "EnterWorktree": ("name", "path"),
@@ -81,3 +84,8 @@ def output_summary(tool_response: object) -> str:
 def clean_error(error: object) -> str:
     """The host's word on why a call failed, "" when it gave none."""
     return clean_text(error)[:_ROW_CHARS] if isinstance(error, str) else ""
+
+
+def normalize_tool_name(full_name: str) -> str:
+    """The tool's own name, without this server's prefix; any other name as it is."""
+    return full_name.removeprefix(TOOL_PREFIX)
