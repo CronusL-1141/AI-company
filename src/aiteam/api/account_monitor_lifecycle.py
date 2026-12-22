@@ -3,36 +3,48 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from aiteam.api.exit_writes import write_or_abandon
 from aiteam.services.account_monitor import AccountMonitorRunner
-from aiteam.services.codex_activity import active_since
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
 from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
+
+_logger = logging.getLogger(__name__)
+
+
+def get_usage_recorder(request: Request) -> CodexUsageRecorder | None:
+    """What reads this machine's session logs, when the API runs it."""
+    return getattr(request.app.state, "codex_usage_recorder", None)
+
+
+def _new_recorder(db_url: str) -> CodexUsageRecorder | None:
+    """None where the Codex home cannot be resolved (a "~user" naming no user): recording is optional."""
+    try:
+        return CodexUsageRecorder(CodexUsageJournalRepository(db_url), buckets=UsageBucketStore(db_url))
+    except Exception as error:  # noqa: BLE001 - the API is up without it
+        _logger.warning("Codex usage recorder unavailable (%s)", type(error).__name__)
+        return None
 
 
 @asynccontextmanager
 async def account_monitor_lifespan(app: FastAPI, db_url: str):
     repository = MonitorRepository(db_url)
     await repository.init_db()
-    # Due rounds without local Codex activity are skipped (codex_activity).
-    runner = AccountMonitorRunner(repository, activity_probe=active_since)
+    recorder = _new_recorder(db_url)
+    # Due rounds without local Codex activity are skipped, which the recorder tells from the logs.
+    runner = AccountMonitorRunner(repository, activity_probe=None if recorder is None else recorder.active_since)
     app.state.account_monitor_runner = runner
-    recorder = None
+    app.state.codex_usage_recorder = recorder
     try:
-        # Recording is optional: a Codex home that cannot be resolved (a "~user" naming no
-        # user) or a failed start leaves the API up without it.
-        try:
-            recorder = CodexUsageRecorder(CodexUsageJournalRepository(db_url), buckets=UsageBucketStore(db_url))
-            app.state.codex_usage_recorder = recorder
-            await recorder.start()
-        except Exception as error:
-            if recorder is not None:
+        if recorder is not None:
+            try:
+                await recorder.start()
+            except Exception as error:
                 recorder.last_error = type(error).__name__
-            logging.getLogger(__name__).warning("Codex usage recorder startup failed (%s)", type(error).__name__)
+                _logger.warning("Codex usage recorder startup failed (%s)", type(error).__name__)
         await runner.start()
         yield runner
     finally:

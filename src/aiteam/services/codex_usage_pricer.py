@@ -19,7 +19,7 @@ from pathlib import Path
 from aiteam.clock import utc_now
 from aiteam.services import codex_exec_launch
 from aiteam.services.codex_usage_charges import LAUNCH_WAIT, charge_responses, launch_tiers
-from aiteam.services.pricing import catalog_digest, checked_again, choose_catalog
+from aiteam.services.pricing import catalog_digest, catalog_files_state, checked_again, choose_catalog
 from aiteam.storage.codex_usage_charges import CodexUsageChargeRepository
 from aiteam.types import PricingCatalog, PricingCatalogChoice, PricingCatalogPeriod, PricingUsageCharge
 
@@ -41,6 +41,7 @@ class CodexUsagePricer:
         self._periods: list[PricingCatalogPeriod] = []
         self._catalog_problem: str | None = None
         self._noted_digest: str | None = None  # of the catalog file last noted
+        self._noted_files: tuple | None = None  # the catalog files as they were then
         self._launches_checked: float | None = None
 
     async def run(self, *, deadline: float) -> int:
@@ -76,7 +77,7 @@ class CodexUsagePricer:
         the stored history keeps the dates it came into use with.
         """
         try:
-            choice, digest = await asyncio.to_thread(_catalog_in_use)
+            changed = await asyncio.to_thread(_changed_catalog, self._noted_files)
         except (OSError, ValueError) as error:
             problem = type(error).__name__
             if problem != self._catalog_problem:
@@ -84,8 +85,11 @@ class CodexUsagePricer:
             self._catalog_problem = problem
         else:
             self._catalog_problem = None
-            if digest != self._noted_digest:
-                await self._note(choice, digest)
+            if changed is not None:
+                files, choice, digest = changed
+                if digest != self._noted_digest:
+                    await self._note(choice, digest)
+                self._noted_files = files
         await self._load_periods()
 
     async def _note(self, choice: PricingCatalogChoice, digest: str) -> None:
@@ -131,6 +135,10 @@ class CodexUsagePricer:
         await self._charges.settle_provisional(now - LAUNCH_WAIT)
 
 
-def _catalog_in_use() -> tuple[PricingCatalogChoice, str]:
+def _changed_catalog(known: tuple | None) -> tuple[tuple, PricingCatalogChoice, str] | None:
+    """The catalog in use with its files' state and its digest; None while they are as ``known``."""
+    files = catalog_files_state()
+    if files == known:
+        return None
     choice = choose_catalog()
-    return choice, catalog_digest(choice.catalog)
+    return files, choice, catalog_digest(choice.catalog)

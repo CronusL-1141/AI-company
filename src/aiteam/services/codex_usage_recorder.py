@@ -1,13 +1,16 @@
 """API-lifetime local usage recording, independent of account prediction.
 
 Each tick looks for session logs that changed and reads them, most recently written
-first, until its time is up (codex_usage_schedule). ``coverage`` says how far that has
-got, so that a reader of the recorded usage can tell "none" from "not read yet".
+first, until its time is up (codex_usage_schedule). It looks where a session may be
+writing, ``mark`` naming one more; every so many ticks, on the first one and for
+``coverage`` it looks at every log. ``coverage`` says how far that has got, so that a
+reader of the recorded usage can tell "none" from "not read yet"; ``active_since`` says
+whether anything was written, for the account monitor.
 
 Each tick then prices the responses it entered (codex_usage_pricer), and advances the
-time-bucketed usage ledger over the facts recorded so far (aiteam.storage.usage_buckets)
-when the recorder is given the ledger: no timer of their own, and what fails is retried
-on the next tick without holding up recording.
+time-bucketed usage ledger over new facts (aiteam.storage.usage_buckets) when the
+recorder is given the ledger: no timer of their own, and what fails is retried on the
+next tick without holding up recording.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from pathlib import Path
 from aiteam import paths
 from aiteam.services.codex_usage_journal import scan_journal_file
 from aiteam.services.codex_usage_pricer import CodexUsagePricer
-from aiteam.services.codex_usage_schedule import SourceSchedule
+from aiteam.services.codex_usage_schedule import WHOLE_SWEEP_EVERY, SourceSchedule
 from aiteam.services.codex_usage_sources import SourceFile, source_namespace
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
@@ -31,7 +34,7 @@ _logger = logging.getLogger(__name__)
 
 # One committed slice of a file: reading gives way to the database between slices.
 _SLICE_BYTES = 2 * 1024 * 1024 + 32768
-# The most an estimate waits for the tick that brings the record up to its moment.
+# The most an estimate or the account monitor waits for a tick.
 COVERAGE_WAIT_SECONDS = 10.0
 
 
@@ -46,11 +49,15 @@ class CodexUsageRecorder:
         self._repository = repository
         self._buckets = buckets
         self._projection_started = False
+        self._projection_due = True  # facts may be recorded that the ledger does not hold yet
         self._home = codex_home if codex_home is not None else paths.codex_home()
         self._pricer = CodexUsagePricer(repository.db_url, self._home)
         self._schedule: SourceSchedule | None = None
         self._interval = max(0.01, interval_seconds)
         self._max_seconds = max(0.01, max_scan_seconds)
+        self._marked: set[str] = set()
+        self._ticks_per_whole_sweep = max(1, round(WHOLE_SWEEP_EVERY.total_seconds() / self._interval))
+        self._ticks_to_whole_sweep = 0
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._lifecycle_lock = asyncio.Lock()
@@ -112,7 +119,7 @@ class CodexUsageRecorder:
         if coverage.complete_through is None or coverage.complete_through < through:
             try:
                 async with asyncio.timeout(COVERAGE_WAIT_SECONDS):
-                    await self.run_once()
+                    await self.run_once(whole=True)
             except Exception as error:  # noqa: BLE001 - reported as not covered, never raised to a reader
                 _logger.warning("Codex usage could not be brought up to date (%s)", type(error).__name__)
             coverage = self._coverage(since)
@@ -121,8 +128,26 @@ class CodexUsageRecorder:
     def _coverage(self, since: datetime) -> CodexUsageCoverage:
         return CodexUsageCoverage() if self._schedule is None else self._schedule.coverage(since)
 
-    async def run_once(self) -> dict[str, int | str]:
-        """Read what changed for a bounded time; database arbitration protects other workers."""
+    def mark(self, path: str) -> None:
+        """Have the next tick look at this session log, however long ago it was written: its session is at work."""
+        self._marked.add(path)
+
+    async def active_since(self, since: datetime) -> bool | None:
+        """Whether a session log was written after ``since``, as the last tick found them; None when unknown.
+
+        A tick under way is waited for: right after a start it is the first to look.
+        """
+        if not self.is_running:
+            return None
+        async with asyncio.timeout(COVERAGE_WAIT_SECONDS), self._tick_lock:
+            return None if self._schedule is None else await self._thread(self._schedule.written_since, since)
+
+    async def run_once(self, *, whole: bool = False) -> dict[str, int | str]:
+        """Read what changed for a bounded time; database arbitration protects other workers.
+
+        ``whole``: look at every log for changes, which is otherwise done once in
+        ``WHOLE_SWEEP_EVERY``.
+        """
         async with self._tick_lock:
             if self._buckets is not None and not self._projection_started:
                 # Before this tick records anything: what is recorded from here on is
@@ -133,7 +158,7 @@ class CodexUsageRecorder:
                 "observations_seen": 0, "cursor_conflicts": 0, "source_errors": 0,
                 "status": "scan_complete",
             }
-            await self._read_changes(time.monotonic(), result)
+            await self._read_changes(time.monotonic(), result, whole=whole)
             await self._price(result)
             if self._projection_started:
                 await self._project_buckets(result)
@@ -147,15 +172,23 @@ class CodexUsageRecorder:
             if self._schedule is not None:
                 await self._thread(self._schedule.close)
             self._schedule = SourceSchedule(namespace, await self._repository.read_states(namespace))
+            self._ticks_to_whole_sweep = 0
         return self._schedule
 
-    async def _read_changes(self, started: float, result: dict) -> None:
+    async def _read_changes(self, started: float, result: dict, *, whole: bool) -> None:
         deadline = started + self._max_seconds
         schedule = await self._current_schedule()
+        self._ticks_to_whole_sweep -= 1
+        whole = whole or self._ticks_to_whole_sweep <= 0
+        marked, self._marked = self._marked, set()
         try:
             # Half the time at most, so that a home too large for one sweep is still being read.
-            if not await self._thread(schedule.sweep, self._home, started + self._max_seconds / 2):
+            if not await self._thread(schedule.sweep, self._home, started + self._max_seconds / 2,
+                                      whole=whole, marked=marked):
                 result["status"] = "scan_limited"
+            elif whole:
+                self._ticks_to_whole_sweep = self._ticks_per_whole_sweep
+                self._projection_due = True  # another recorder of this database may have recorded facts
         except OSError:
             result["source_errors"] += 1
             await self._thread(schedule.close)
@@ -190,6 +223,7 @@ class CodexUsageRecorder:
             return False
         result["committed_batches"] += 1
         result["observations_seen"] += len(batch.observations)
+        self._projection_due = True
         schedule.record(batch.cursor)
         return True
 
@@ -210,13 +244,18 @@ class CodexUsageRecorder:
         return True
 
     async def _project_buckets(self, result: dict[str, int | str]) -> None:
-        """Advance the usage ledger over what is recorded; a failure waits for the next tick."""
+        """Advance the usage ledger over new facts, if any; a failure waits for the next tick."""
+        if not self._projection_due:
+            result["bucket_facts_projected"] = result["bucket_windows_projected"] = 0
+            return
         try:
             projection = await self._buckets.project_codex()  # type: ignore[union-attr]
         except Exception as error:  # noqa: BLE001 - recording must not depend on the ledger
             result["bucket_projection_error"] = type(error).__name__
             _logger.warning("Codex usage bucket projection failed (%s)", type(error).__name__)
             return
+        # One pass is bounded: after one that found facts there may be more.
+        self._projection_due = projection is None or projection.facts > 0
         if projection is not None:
             result["bucket_facts_projected"] = projection.facts
             result["bucket_windows_projected"] = projection.windows

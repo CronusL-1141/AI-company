@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
 
+from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.deps import get_edge, get_repository
 from aiteam.api.routes.pricing import _validate_json_keys
 from aiteam.clock import parse_utc, utc_now
@@ -67,11 +68,6 @@ def get_monitor_repository(
 
 def get_monitor_runner(request: Request) -> AccountMonitorRunner | None:
     return getattr(request.app.state, "account_monitor_runner", None)
-
-
-def get_usage_recorder(request: Request) -> CodexUsageRecorder | None:
-    """What reads this machine's session logs, when the API runs it."""
-    return getattr(request.app.state, "codex_usage_recorder", None)
 
 
 async def _require_account(repository: AccountUsageRepository, key: str) -> PricingAccount:

@@ -59,7 +59,7 @@ NULL→有值，判为"期间回填、取后者"。**两源矛盾一律中止**�
    回滚——直接复用 ``backfill_token_usage.workflow_tokens_fingerprint``，指纹算法只此一份，
    不会两边各飘一点。
 3. **行与账同一事务落地。** 先插行、后写账之间的任何一次 reap tick 都会把这批"无账 husk"
-   再删一遍（新闸 ``_carries_token_ledger`` 是逐队 ``any(...)`` 判定，看的正是这几列）。
+   再删一遍（新闸 ``_token_ledger_carried`` 逐队看有没有成员挂账，看的正是这几列）。
    所以 ``BEGIN IMMEDIATE`` 一次性拿写锁，行、账、活动记录一起提交；事务内做完整验收，
    任何一项不达标当场 ``ROLLBACK``。恢复完成后这支队因 6 名成员挂账而命中新闸，自保成立。
 4. **``tokens_measured_at`` 写原批次时刻 :data:`BATCH_TS`，绝不写 now()。** 该字段兼任

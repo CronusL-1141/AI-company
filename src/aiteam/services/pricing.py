@@ -132,9 +132,13 @@ def parse_catalog(content: str | bytes) -> PricingCatalog:
     return PricingCatalog.model_validate(decode_pricing_json(content))
 
 
+def _bundled_catalog_path() -> Path:
+    return Path(str(files("aiteam").joinpath("data", "openai_pricing.json")))
+
+
 def bundled_catalog() -> PricingCatalog:
     """The catalog shipped with the package."""
-    return parse_catalog(files("aiteam").joinpath("data", "openai_pricing.json").read_text(encoding="utf-8"))
+    return parse_catalog(_bundled_catalog_path().read_text(encoding="utf-8"))
 
 
 def local_catalog_path() -> Path:
@@ -186,6 +190,30 @@ def choose_catalog(path: Path | None = None) -> PricingCatalogChoice:
     if local.verified_at < bundled.verified_at:
         return PricingCatalogChoice(catalog=bundled, origin="bundled", local_problem="superseded")
     return PricingCatalogChoice(catalog=local, origin="local")
+
+
+def catalog_files_state() -> tuple[tuple[str, tuple[int, int, int] | None], ...]:
+    """The files ``choose_catalog`` reads without an explicit path, as they are now (None: none to read).
+
+    While this stays the same, so does what it chooses; asking costs no parsing.
+    """
+    if override := os.environ.get("AITEAM_PRICING_CATALOG"):
+        paths = [Path(override)]
+    else:
+        paths = [_bundled_catalog_path()]
+        try:
+            paths.append(local_catalog_path())
+        except FileNotFoundError:  # no data directory
+            pass
+    return tuple((str(path), _file_state(path)) for path in paths)
+
+
+def _file_state(path: Path) -> tuple[int, int, int] | None:
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_ino, found.st_size, found.st_mtime_ns
 
 
 def load_catalog(path: Path | None = None) -> PricingCatalog:

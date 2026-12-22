@@ -6,8 +6,8 @@
 形成环。分母的定义不该为了住在"看起来更对"的文件里而变成延迟导入 —— 它是这套
 东西里最需要一眼看见的一段。
 
-本模块只依赖标准库、``aiteam.types`` 与 ``services.codex_activity``（后者只再依赖
-``aiteam.clock``），任何时候都能被安全导入。
+本模块只依赖标准库、``aiteam.types`` 与 ``services.codex_rollout_usage``（后者不碰
+api 与 storage 层），任何时候都能被安全导入。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from aiteam.services.codex_activity import codex_home
+from aiteam.services.codex_rollout_usage import resolve_codex_home
 from aiteam.types import AgentStatus, HarnessId, UnattributedReason
 
 # ---------------------------------------------------------------------------
@@ -83,7 +83,7 @@ def in_codex_archive(path: str) -> bool:
     if not path:
         return False
     try:
-        return (codex_home() / "archived_sessions" / Path(path).name).is_file()
+        return (resolve_codex_home() / "archived_sessions" / Path(path).name).is_file()
     except OSError:
         return False
 

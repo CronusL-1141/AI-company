@@ -655,7 +655,7 @@ class TestReasonsBeyondTheOriginalThree:
         live = tmp_path / "rollout-b.jsonl"
         live.write_text("{}\n")
         gone = tmp_path / "sessions" / "rollout-z.jsonl"
-        monkeypatch.setattr(usage_coverage, "codex_home", lambda: home)
+        monkeypatch.setattr(usage_coverage, "resolve_codex_home", lambda: home)
 
         codex = HarnessId.CODEX.value
         no_usage = UnattributedReason.NO_USAGE_LINES.value

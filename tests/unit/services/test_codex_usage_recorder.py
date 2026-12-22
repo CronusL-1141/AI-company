@@ -8,7 +8,6 @@ import pytest
 from fastapi import FastAPI
 
 from aiteam.api import account_monitor_lifecycle as lifecycle
-from aiteam.services import codex_activity
 from aiteam.services import codex_usage_recorder as recorder_module
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
 from aiteam.storage.account_monitor import MonitorRepository
@@ -102,12 +101,12 @@ async def test_lifespan_owns_both_runners_with_same_explicit_database(store, tmp
     repository, url = store
     source(tmp_path, encode(ledger()))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    calls = []
+    calls, probes = [], []
 
     class Monitor:
         def __init__(self, repo, *, activity_probe=None):
             assert repo._db_url == url
-            assert activity_probe is codex_activity.active_since  # idle rounds are gated
+            probes.append(activity_probe)
 
         async def start(self):
             calls.append("monitor_started")
@@ -120,6 +119,7 @@ async def test_lifespan_owns_both_runners_with_same_explicit_database(store, tmp
     async with lifecycle.account_monitor_lifespan(app, url):
         recorder = app.state.codex_usage_recorder
         assert recorder.is_running
+        assert probes == [recorder.active_since]  # idle rounds are gated
         await recorder.run_once()
         assert await repository.count_observations() == 1
         assert calls == ["monitor_started"]
