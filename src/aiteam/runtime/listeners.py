@@ -14,6 +14,7 @@ instead of returning a partial set that would pass for a unique owner.
 from __future__ import annotations
 
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -35,6 +36,12 @@ _TCP_LISTEN = "0A"
 # holders count as unverified rather than costing unbounded time.
 _LOOKUP_SECONDS = 1.0
 _monotonic = time.monotonic
+# lsof looks at every mounted file system before it lists anything, and warns of each one
+# it cannot stat (macOS mounts disk images only root can enter). No TCP socket is on one,
+# so the listeners it goes on to list are complete.
+_UNREADABLE_MOUNT = re.compile(
+    r"^lsof: WARNING: can't stat\(\) .+ file system .+\n?(?:[ \t]+(?:Output information may be incomplete\."
+    r"|assuming \"dev=\w+\" from mount table)\n?)*", re.MULTILINE)
 # Parents traced above a hidden process before it counts as below a holder.
 _MAX_ANCESTRY = 64
 
@@ -311,7 +318,8 @@ def _lsof_listener_pids(port: int, timeout: float = 3.0) -> set[int]:
     root); lsof lists each process holding the socket. Only lsof's own "no
     match" (exit 1, nothing but whitespace printed) means none; a failure, a
     timeout, a warning or output that cannot be read leaves the listeners
-    unverified. lsof can exit successfully after failing to read some processes.
+    unverified: lsof can exit successfully after failing to read some processes.
+    Its warnings of file systems it cannot stat say nothing of sockets and do not count.
     """
     # macOS GUI/CLI launch environments often omit /usr/sbin from PATH.
     lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
@@ -322,10 +330,11 @@ def _lsof_listener_pids(port: int, timeout: float = 3.0) -> set[int]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise UnverifiedListenersError(port, f"lsof failed: {exc}") from exc
-    if result.returncode == 1 and not result.stdout and not result.stderr.strip():
+    complaint = _UNREADABLE_MOUNT.sub("", result.stderr).strip()
+    if result.returncode == 1 and not result.stdout and not complaint:
         return set()
     if result.returncode != 0:
-        raise UnverifiedListenersError(port, f"lsof exited {result.returncode}: {result.stderr.strip()[:200]}")
+        raise UnverifiedListenersError(port, f"lsof exited {result.returncode}: {complaint[:200]}")
     pids: set[int] = set()
     pid = None
     try:
@@ -338,6 +347,6 @@ def _lsof_listener_pids(port: int, timeout: float = 3.0) -> set[int]:
                 pids.add(pid)
     except ValueError as exc:
         raise UnverifiedListenersError(port, f"unreadable lsof output: {exc}") from exc
-    if result.stderr.strip():
-        raise UnverifiedListenersError(port, f"lsof reported: {result.stderr.strip()[:200]}", pids)
+    if complaint:
+        raise UnverifiedListenersError(port, f"lsof reported: {complaint[:200]}", pids)
     return pids
