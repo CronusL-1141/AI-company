@@ -3,6 +3,7 @@ import { useProjects } from '@/api/projects';
 import { useTask, useWaitingUserTasks } from '@/api/tasks';
 import { useT } from '@/i18n';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
 import { TaskDetailDialog } from './TaskDetailDialog';
 import { TaskWarnings } from './TaskWarnings';
 import { useTaskWriteWarnings } from './useTaskWriteWarnings';
@@ -41,7 +42,7 @@ export function WaitingUserTasks() {
     {(projects.isLoading || waiting.isLoading) && <p className="d-none">{t.common.loading}</p>}
     {error && <p role="alert" className="d-trouble inline">{t.common.loadFailed(error.message)}</p>}
     {waiting.data && items.length === 0 && <p className="d-none">{t.taskManage.waitingEmpty}</p>}
-    <div className="d-rows">
+    <div className={cn('d-rows', projectId === ALL_PROJECTS && 'led')}>
       {items.map((item) => <button key={item.id} type="button" onClick={() => setTaskId(item.id)} className="d-row">
         {projectId === ALL_PROJECTS && <span className="lead">{projectLabel(item.project_id)}</span>}
         <span className="d-what">

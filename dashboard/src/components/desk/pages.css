@@ -46,6 +46,10 @@
 .d-rows.grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); column-gap: 18px; }
 .d-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 34px; padding: 4px 10px; margin-inline: -10px; border-radius: 9px; transition: background .15s; }
 .d-row:hover { background: var(--accent); }
+/* Rows that all begin with a lead and end with a tag share the columns (subgrid): what they name starts at one line, however long each lead is. */
+.d-rows.led { grid-template-columns: fit-content(132px) minmax(0, 1fr) max-content; }
+.d-rows.led > .d-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.d-rows.led > .d-row > :last-child { justify-self: end; }
 .d-row .d-what { flex: 1; }
 .d-row strong { font-weight: 560; }
 .d-row .lead { flex: none; min-width: 0; max-width: 132px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -305,6 +309,7 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
   .d-state dd { font-size: 21px; line-height: 28px; }
   .d-state dt { font-size: 12px; gap: 5px; }
   .d-row .lead { max-width: 96px; }
+  .d-rows.led { grid-template-columns: fit-content(96px) minmax(0, 1fr) max-content; }
 }
 @media (prefers-reduced-motion: reduce) {
   .d-page *, .d-page *::before, .d-page *::after { transition: none !important; animation: none !important; }
