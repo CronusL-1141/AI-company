@@ -187,7 +187,7 @@ async def test_a_reap_cycle_leaves_legacy_schedules_and_wake_history_as_they_are
         return None
 
     # Steps that read this machine's transcripts and workflow journals.
-    for step in ("_check_agent_liveness", "_backfill_agent_watermarks", "_remeasure_subagent_usage",
+    for step in ("_check_agent_liveness", "_backfill_agent_watermarks", "_remeasure_usage",
                  "_check_workflow_ingest"):
         monkeypatch.setattr(StateReaper, step, idle)
     _legacy_rows(path, now)

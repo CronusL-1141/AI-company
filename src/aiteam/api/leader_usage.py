@@ -342,6 +342,8 @@ class SessionUsageMeter:
         不看节流（那是 :meth:`claim` 的事），也不碰事件循环 —— 设计上就是给
         ``asyncio.to_thread`` 调的：文件 IO 与逐行 ``json.loads`` 都在这里。
         """
+        # Before the read: a line or a price that arrives during it counts as later than this snapshot.
+        measured_at = now or utc_now()
         lock, cursor = self._cursor_for(session_id)
         try:
             with lock:
@@ -350,7 +352,6 @@ class SessionUsageMeter:
             return None, SKIP_UNREADABLE
         if not usage:
             return None, SKIP_NO_USAGE
-        measured_at = now or utc_now()
         snapshot = UsageSnapshot(
             session_id=session_id,
             transcript_path=str(transcript),

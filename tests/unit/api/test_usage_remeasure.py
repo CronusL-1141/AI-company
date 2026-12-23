@@ -103,7 +103,7 @@ async def _subagent(repo, projects, cc_id: str, *, status: str = "offline", role
 
 async def _cycle(reaper: StateReaper, repo) -> None:
     """One reaper cycle's re-measure step, then wait for the batch it started."""
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
     if reaper._usage_batch is not None:
         _, batch = reaper._usage_batch
         await asyncio.wait({batch}, timeout=120)  # its outcome is the next cycle's to land
@@ -237,7 +237,7 @@ async def test_unbilled_transcripts_get_the_verdict_subagent_stop_gives(reaper, 
     assert row.tokens_measured_at is None
     events = await repo.list_events(event_type="agent.updated", entity_id=agent_id, limit=50)
 
-    await reaper._remeasure_subagent_usage(repo)  # the same content again after a restart
+    await reaper._remeasure_usage(repo)  # the same content again after a restart
     reaper._usage_ledger = usage_remeasure.RemeasureLedger()
     await _cycle(reaper, repo)
     await _cycle(reaper, repo)
@@ -265,7 +265,7 @@ async def test_rows_in_flight_are_not_picked(reaper, repo, projects):
     agent_id, _ = await _subagent(repo, projects, "cc-just-stopped")
     await repo.update_agent(agent_id, last_active_at=utc_now() - timedelta(minutes=5))
 
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
     assert reaper._usage_batch is None
 
     await repo.update_agent(agent_id, last_active_at=utc_now() - timedelta(minutes=31))
@@ -279,7 +279,7 @@ async def test_up_to_date_rows_are_not_parsed_again(reaper, repo, projects):
     agent_id, _ = await _subagent(repo, projects, "cc-done")
     await repo.update_agent(agent_id, output_tokens=300, tokens_measured_at=utc_now(), tokens_source="transcript")
 
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
 
     assert reaper._usage_batch is None
 
@@ -318,7 +318,7 @@ async def test_rows_left_to_other_paths(reaper, repo, projects, kind):
     if kind == "still-writing":
         _write(path, ("r2", 5), append=True, age=0.0)
 
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
 
     assert reaper._usage_batch is None
     assert (await repo.get_agent(agent_id)).tokens_measured_at is None
@@ -336,7 +336,7 @@ async def test_a_measurement_landing_meanwhile_is_not_overwritten(reaper, repo, 
     measured_by_stop = utc_now()
     await repo.update_agent(agent_id, output_tokens=777, tokens_measured_at=measured_by_stop)
 
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
 
     row = await repo.get_agent(agent_id)
     assert (row.output_tokens, row.tokens_measured_at) == (777, measured_by_stop)
@@ -348,7 +348,7 @@ async def test_a_woken_row_is_not_written(reaper, repo, projects):
     await _cycle(reaper, repo)
     await repo.update_agent(agent_id, status="busy")
 
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
 
     assert (await repo.get_agent(agent_id)).tokens_measured_at is None
 
@@ -397,7 +397,7 @@ async def test_backlog_drains_across_cycles_within_the_batch_cap(reaper, repo, p
 
     sizes = []
     for _ in range(6):
-        await reaper._remeasure_subagent_usage(repo)
+        await reaper._remeasure_usage(repo)
         if reaper._usage_batch is None:
             break
         jobs, batch = reaper._usage_batch
@@ -421,7 +421,7 @@ async def test_a_stop_measurement_between_the_check_and_the_write_wins(reaper, r
         return row
 
     monkeypatch.setattr(repo, "get_agent", get_agent_then_stop_lands)
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
 
     assert (await real_get_agent(agent_id)).output_tokens == 777
 
@@ -492,7 +492,7 @@ async def _drain(reaper, repo, *, cycles: int = 20) -> list[int]:
     """Run cycles until no batch is started; returns each started batch's size."""
     sizes = []
     for _ in range(cycles):
-        await reaper._remeasure_subagent_usage(repo)
+        await reaper._remeasure_usage(repo)
         if reaper._usage_batch is None:
             break
         jobs, batch = reaper._usage_batch
@@ -544,7 +544,7 @@ async def test_a_file_that_keeps_failing_alone_is_left_until_it_changes(reaper, 
     assert reaper._usage_batch is None  # left alone now
 
     _write(poison, ("r3", 5), append=True)  # new content: tried again
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
     assert reaper._usage_batch is not None and reaper._usage_batch[0][0].path == str(poison)
 
 
@@ -569,7 +569,7 @@ async def test_stopping_the_reaper_kills_the_parse_child(reaper, repo, projects,
     monkeypatch.setattr(usage_remeasure, "_CHILD_BOOT", "import time; time.sleep(300)")
     before = {p.pid for p in psutil.Process().children()}
 
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
     await asyncio.sleep(0.5)
     children = [p for p in psutil.Process().children() if p.pid not in before]
     assert len(children) == 1

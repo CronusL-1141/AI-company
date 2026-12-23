@@ -5,7 +5,7 @@ from typing import Any
 
 # The one place this path names a concrete model: the Anthropic API takes no tier
 # alias, so this string moves when the target model does.
-DEFAULT_LLM_MODEL = "claude-opus-5-5"
+DEFAULT_LLM_MODEL = "claude-opus-5-6"
 
 # Thinking is always on for the target model and counts toward max_tokens, so a
 # client default sized for replies without thinking cuts the reply off. A ceiling

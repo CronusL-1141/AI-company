@@ -101,6 +101,7 @@ from aiteam.storage.models import (
     NoticeDeliveryModel,
     NoticeModel,
     PhaseModel,
+    PricingUsageBucketModel,
     ProjectModel,
     ReportModel,
     ScheduledTaskModel,
@@ -108,11 +109,18 @@ from aiteam.storage.models import (
     TaskMemoModel,
     TaskModel,
     TeamModel,
+    UsageTimeBucketModel,
     WakeSessionModel,
     WorkflowAgentModel,
     WorkflowRunModel,
 )
-from aiteam.storage.usage_buckets import write_source_buckets
+from aiteam.storage.partition import measured_origins, within
+from aiteam.storage.pricing_usage_buckets import SAME_CELL
+from aiteam.storage.usage_buckets import (
+    backfill_claude_source_buckets,
+    confirmed_claude_buckets,
+    write_source_buckets,
+)
 from aiteam.storage.utc_type import UtcDateTime
 from aiteam.surrogates import json_dumps
 from aiteam.sync import context as sync_context
@@ -347,9 +355,17 @@ def _agent_activity() -> ColumnElement[datetime]:
 def _cc_transcript_rows(since: datetime, *columns: Any) -> Select:
     """What locates the CC sub-agent transcript of each row active since ``since``, then ``columns``.
 
+    Rows without a cc id are left out: they have no transcript to locate.
+    """
+    return _cc_rows(since, *columns).where(AgentModel.cc_tool_use_id.is_not(None), AgentModel.cc_tool_use_id != "")
+
+
+def _cc_rows(since: datetime, *columns: Any) -> Select:
+    """What locates the CC transcript of each row active since ``since``, main sessions included, then ``columns``.
+
     Codex rows are left out: their file is a rollout, which no reader of CC transcripts
-    gets anything from. So are rows without a cc id, which have no transcript to locate.
-    Only the columns needed are read, so a reaper cycle does not hydrate thousands of rows.
+    gets anything from. Only the columns needed are read, so a reaper cycle does not
+    hydrate thousands of rows.
     """
     return (
         select(AgentModel.id, AgentModel.cc_tool_use_id, AgentModel.session_id, AgentModel.transcript_path,
@@ -357,8 +373,6 @@ def _cc_transcript_rows(since: datetime, *columns: Any) -> Select:
         .outerjoin(ProjectModel, ProjectModel.id == AgentModel.project_id)
         .where(
             or_(AgentModel.harness.is_(None), AgentModel.harness != HarnessId.CODEX.value),
-            AgentModel.cc_tool_use_id.is_not(None),
-            AgentModel.cc_tool_use_id != "",
             _agent_activity() >= since,
         )
     )
@@ -743,15 +757,16 @@ class WorkflowRunUpsert(NamedTuple):
 
 
 class UsageRemeasureCandidate(NamedTuple):
-    """An offline CC sub-agent row the reaper may re-measure (see aiteam.api.usage_remeasure)."""
+    """An offline CC row whose transcript the reaper may read again (see aiteam.api.usage_remeasure)."""
 
     agent_id: str
-    cc_tool_use_id: str
+    cc_tool_use_id: str | None  # none on a main session
     session_id: str | None
     stored_path: str | None
     project_root: str | None
     measured_at: datetime | None
     last_active_at: datetime | None
+    role: str
 
 
 class WatermarkCandidate(NamedTuple):
@@ -4118,7 +4133,7 @@ class StorageRepository:
         """
         activity = _agent_activity()
         stmt = (
-            _cc_transcript_rows(since, AgentModel.tokens_measured_at, AgentModel.last_active_at)
+            _cc_transcript_rows(since, AgentModel.tokens_measured_at, AgentModel.last_active_at, AgentModel.role)
             .where(AgentModel.role != LEADER_ROLE, AgentModel.status == AgentStatus.OFFLINE.value)
             .order_by(AgentModel.tokens_measured_at.is_not(None), activity.desc())
             .limit(limit)
@@ -4127,6 +4142,41 @@ class StorageRepository:
         async with get_session(self._db_url) as session:
             rows = (await session.execute(stmt)).all()
         return [UsageRemeasureCandidate(*row) for row in rows]
+
+    async def list_late_price_candidates(
+        self, covered_since: Mapping[str, datetime], *, since: datetime, limit: int,
+        origins: Collection[str] | None = None,
+    ) -> list[UsageRemeasureCandidate]:
+        """Offline CC rows active since ``since``, main sessions included, which a later price may reach; newest first.
+
+        Such a row has a quarter, measured here, none of whose requests has an amount, of a model whose
+        prices cover more since ``covered_since[model]``, and was measured before that.
+        Read-only; probes only the ledger rows of the agents that qualify.
+        """
+        if not covered_since:
+            return []
+        usage, price = UsageTimeBucketModel, PricingUsageBucketModel
+        unpriced = (
+            select(usage.source_id).outerjoin(price, SAME_CELL)
+            .where(
+                usage.source_id == AgentModel.id, usage.harness == HarnessId.CLAUDE_CODE.value,
+                within(usage.origin_node, measured_origins()),
+                func.coalesce(price.priced_requests, 0) == 0,
+                or_(*(and_(usage.model == model, AgentModel.tokens_measured_at < start)
+                      for model, start in covered_since.items())),
+            )
+            .correlate(AgentModel)
+        )
+        stmt = (
+            _cc_rows(since, AgentModel.tokens_measured_at, AgentModel.last_active_at, AgentModel.role)
+            .where(AgentModel.status == AgentStatus.OFFLINE.value,
+                   AgentModel.tokens_measured_at < max(covered_since.values()), unpriced.exists())
+            .order_by(_agent_activity().desc())
+            .limit(limit)
+        )
+        stmt = self._narrow_to_origins(stmt, AgentModel, origins)
+        async with get_session(self._db_url) as session:
+            return [UsageRemeasureCandidate(*row) for row in (await session.execute(stmt)).all()]
 
     async def list_watermark_candidates(
         self, *, since: datetime, origins: Collection[str] | None = None,
@@ -4190,6 +4240,38 @@ class StorageRepository:
             state_snapshot={"status": updated.status.value, "name": updated.name},
         )
         return True
+
+    async def settle_late_prices(
+        self, agent_id: str, *, measured_at: datetime, read_at: datetime,
+        buckets: list[UsageBucket], pricing: Mapping[BucketKey, PricingClaudeBucket],
+    ) -> int | None:
+        """Fill in what a source's quarters without any amount cost, from its transcript read again at ``read_at``.
+
+        Only a quarter whose stored usage equals the reread gains an amount; usage, project
+        and every settled amount stay as they are. The row's tokens_measured_at becomes
+        ``read_at`` whatever was filled, so the same prices never bring the source back.
+        Returns the requests newly priced; None when the row has moved on since it was
+        picked (the guard of :meth:`update_remeasured_usage`) and nothing was written.
+        """
+        async with get_session(self._db_url) as session:
+            advanced = await session.execute(
+                sa_update(AgentModel)
+                .where(AgentModel.id == agent_id, AgentModel.status == AgentStatus.OFFLINE.value,
+                       AgentModel.tokens_measured_at == measured_at)
+                .values(tokens_measured_at=read_at)
+            )
+            if advanced.rowcount == 0:
+                return None
+            try:
+                async with savepoint(session):
+                    confirmed, quotes = await confirmed_claude_buckets(session, agent_id, [(buckets, pricing)])
+                    filled = await backfill_claude_source_buckets(
+                        session, source_id=agent_id, project_id=None, buckets=confirmed, pricing=quotes,
+                    )
+            except Exception:  # noqa: BLE001 - read again at the next prices, not every cycle
+                logger.warning("late prices not written (agent=%s)", agent_id[:8], exc_info=True)
+                return 0
+        return filled.newly_priced
 
     async def list_busy_agents_by_team(
         self, *, origins: Collection[str] | None = None,

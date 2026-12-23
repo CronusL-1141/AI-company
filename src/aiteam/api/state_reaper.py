@@ -308,7 +308,7 @@ class StateReaper:
             ("purge_containers", lambda: self._purge_spent_session_containers(repo)),
             ("agent_liveness", lambda: self._check_agent_liveness(repo)),
             ("watermark_backfill", lambda: self._backfill_agent_watermarks(repo)),
-            ("usage_remeasure", lambda: self._remeasure_subagent_usage(repo)),
+            ("usage_remeasure", lambda: self._remeasure_usage(repo)),
             # I3a: 保底轮询 Workflow 完成检测（与会话解耦的耐久工作马）。
             ("workflow_ingest", lambda: self._check_workflow_ingest(repo)),
         )
@@ -1038,8 +1038,8 @@ class StateReaper:
             except Exception:
                 continue
 
-    async def _remeasure_subagent_usage(self, repo: StorageRepository | None = None) -> None:
-        """Measure CC sub-agents SubagentStop missed or under-read (P-5; see usage_remeasure).
+    async def _remeasure_usage(self, repo: StorageRepository | None = None) -> None:
+        """Measure CC sub-agents SubagentStop missed or under-read, and price ended work late (see usage_remeasure).
 
         Lands the previous batch when it has finished, then starts the next one. The
         parse runs in a child process owned by a task, not inside this step: this
@@ -1047,38 +1047,18 @@ class StateReaper:
         inside its budget however long a batch takes.
         """
         _repo = repo if repo is not None else self._repo
-        if self._usage_batch is not None:
-            jobs, batch = self._usage_batch
-            if not batch.done():
-                return
-            self._usage_batch = None
-            try:
-                results = batch.result()
-            except Exception as exc:  # noqa: BLE001 - one failed batch must not stop the next
-                # Load or one bad file: nothing is held against the batch's rows. The next
-                # batch is half the size, so a bad file ends up alone and is counted.
-                logger.warning("Usage re-measure batch of %d files failed: %s", len(jobs), exc)
-                self._usage_cap = max(1, len(jobs) // 2)
-                if len(jobs) == 1:
-                    signature = usage_remeasure.file_signature(jobs[0].path)
-                    if signature is not None:
-                        self._usage_ledger.failed(jobs[0].agent_id, signature)
-            else:
-                if self._usage_cap is not None:
-                    doubled = self._usage_cap * 2
-                    self._usage_cap = doubled if doubled < usage_remeasure.REMEASURE_MAX_FILES else None
-                written = await usage_remeasure.land_results(_repo, results, self._usage_ledger)
-                if written:
-                    logger.info("Usage re-measure wrote %d of %d sub-agent rows", written, len(results))
-        candidates = await _repo.list_usage_remeasure_candidates(
-            since=utc_now() - usage_remeasure.REMEASURE_WINDOW,
-            limit=usage_remeasure.REMEASURE_CANDIDATE_LIMIT,
-            origins=self._scope.origins,
-        )
-        if not candidates:
+        if self._usage_batch is not None and not await self._land_usage_batch(_repo):
+            return
+        now = utc_now()
+        bounds = {"since": now - usage_remeasure.REMEASURE_WINDOW, "limit": usage_remeasure.REMEASURE_CANDIDATE_LIMIT,
+                  "origins": self._scope.origins}
+        candidates = await _repo.list_usage_remeasure_candidates(**bounds)
+        covered_since = await asyncio.to_thread(usage_remeasure.models_covered_since, now)
+        late_prices = await _repo.list_late_price_candidates(covered_since, **bounds)
+        if not candidates and not late_prices:
             return
         jobs, left_over = await asyncio.to_thread(
-            usage_remeasure.plan_batch, candidates, self._usage_ledger, now=time.time(),
+            usage_remeasure.plan_batch, candidates, self._usage_ledger, now=time.time(), late_prices=late_prices,
             max_files=self._usage_cap or usage_remeasure.REMEASURE_MAX_FILES,
         )
         if not jobs:
@@ -1086,6 +1066,32 @@ class StateReaper:
         if left_over:
             logger.info("Usage re-measure: %d files this batch, %d more for later cycles", len(jobs), left_over)
         self._usage_batch = (jobs, asyncio.create_task(usage_remeasure.run_batch(jobs), name="usage-remeasure"))
+
+    async def _land_usage_batch(self, repo: StorageRepository) -> bool:
+        """Write what the previous batch read; False while it is still running."""
+        jobs, batch = self._usage_batch
+        if not batch.done():
+            return False
+        self._usage_batch = None
+        try:
+            results = batch.result()
+        except Exception as exc:  # noqa: BLE001 - one failed batch must not stop the next
+            # Load or one bad file: nothing is held against the batch's rows. The next
+            # batch is half the size, so a bad file ends up alone and is counted.
+            logger.warning("Usage re-measure batch of %d files failed: %s", len(jobs), exc)
+            self._usage_cap = max(1, len(jobs) // 2)
+            if len(jobs) == 1:
+                signature = usage_remeasure.file_signature(jobs[0].path)
+                if signature is not None:
+                    self._usage_ledger.failed(jobs[0].agent_id, signature)
+            return True
+        if self._usage_cap is not None:
+            doubled = self._usage_cap * 2
+            self._usage_cap = doubled if doubled < usage_remeasure.REMEASURE_MAX_FILES else None
+        written = await usage_remeasure.land_results(repo, results, self._usage_ledger)
+        if written:
+            logger.info("Usage re-measure wrote %d of %d rows", written, len(results))
+        return True
 
     def _ctx_probe_written_off(self, candidate: WatermarkCandidate, now: datetime) -> bool:
         """True when this row has missed too often AND is dead enough to give up on.

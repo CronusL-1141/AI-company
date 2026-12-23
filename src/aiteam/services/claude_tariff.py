@@ -6,7 +6,7 @@ import json
 import logging
 from bisect import bisect_left, bisect_right
 from decimal import Decimal, InvalidOperation
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
@@ -75,6 +75,17 @@ class Tariff:
         self._models = {
             model: {speed: sorted(periods.items(), reverse=True) for speed, periods in speeds.items()}
             for model, speeds in groups.items()
+        }
+
+    @cached_property
+    def coverage(self) -> dict[str, frozenset[tuple]]:
+        """What can be quoted per model: each speed, start and input interval, and which rates it states."""
+        return {
+            model: frozenset(
+                (speed, start, row.minimum, row.maximum, *(rate is not None for rate in row.rates))
+                for speed, periods in speeds.items() for start, rows in periods for row in rows
+            )
+            for model, speeds in self._models.items()
         }
 
     def quote(
@@ -195,6 +206,23 @@ class TariffHistory:
         active = self._periods[:self._index_at(moment) + 1]
         return next(period.catalog for period in reversed(active) if period.catalog is not None)
 
+    def covered_since(self) -> dict[str, float]:
+        """Per model, the start of the last price period that can quote more than the one before it.
+
+        Only such a period can give an amount to a request left without one: where a period merely
+        changes a rate, an earlier period already quoted the request (see ``amount``).
+        """
+        since: dict[str, float] = {}
+        before: dict[str, frozenset[tuple]] = {}
+        for period in self._periods:
+            if period.tariff is None:
+                continue
+            for model, covered in period.tariff.coverage.items():
+                if covered - before.get(model, frozenset()):
+                    since[model] = period.start
+            before = period.tariff.coverage
+        return since
+
     def amount(
         self, moment: float, key: BucketKey, layers: Layers,
         speed: str | None, short: int | None, long: int | None,
@@ -238,6 +266,12 @@ def _read_period(file: _SnapshotFile) -> _PricePeriod:
     return _PricePeriod(start.timestamp(), catalog, Tariff(catalog))
 
 
+@lru_cache(maxsize=512)
+def _warn_unreadable(file: _SnapshotFile) -> None:
+    """Log a broken period once per state of its file (cached): the reaper reads the history every cycle."""
+    logger.warning("Unreadable Claude price period from %s", file.path.stem.partition("_")[0])
+
+
 def history(directory: Path | None = None, *, measuring: bool = False) -> TariffHistory:
     """Notice new prices once per transcript. An overview read never waits for publication."""
     try:
@@ -260,10 +294,12 @@ def history(directory: Path | None = None, *, measuring: bool = False) -> Tariff
         start = parse_utc(path.stem.partition("_")[0])
         if start is None:
             continue
+        file = _SnapshotFile(path, 0, 0, 0)
         try:
             stat = path.stat()
-            periods.append(_read_period(_SnapshotFile(path, stat.st_mtime_ns, stat.st_size, stat.st_ino)))
+            file = _SnapshotFile(path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            periods.append(_read_period(file))
         except (OSError, ValueError, KeyError, AttributeError, TypeError, InvalidOperation):
             periods.append(_PricePeriod(start.timestamp(), None, None))
-            logger.warning("Unreadable Claude price period from %s", start.isoformat())
+            _warn_unreadable(file)
     return TariffHistory(periods)
