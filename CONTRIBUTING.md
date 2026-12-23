@@ -10,6 +10,8 @@ cd AI-company
 python3 install.py   # editable source install: MCP + hooks + API auto-configured
 ```
 
+To work on the code without changing your Claude Code or Codex configuration, skip `install.py` and install the dependencies only: `python3 -m pip install -e ".[dev]"` and `npm --prefix dashboard ci`.
+
 Python >= 3.11 (3.12 recommended). The Dashboard needs Node >= 20: `cd dashboard && npm install && npm run dev`.
 
 ## Running checks

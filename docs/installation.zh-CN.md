@@ -68,7 +68,7 @@ python3 install.py
 
 Codex 复用共享 OS 后端，使用独立适配器。按需 runtime 已在 macOS 验证，要求 POSIX：在 Windows 上 `install` 以退出码 1 结束，不写任何文件。源码目录和系统 Python 必须持续可用。
 
-1. 克隆仓库，用系统解释器安装依赖：`python3 -m pip install -e .`。遵循解释器的包管理要求；不要为了配置 Codex 执行 Claude 安装器。
+1. 克隆仓库，用系统解释器安装：`python3 install.py --package`。它不改 Claude Code 的任何配置；解释器不让 `pip` 装包（PEP 668）时会自动重试。
 2. 选择已有的本机 API 地址，或为新服务选择空闲端口，一次安装 MCP 连接、header helper 与完整 Hook 适配器：
 
    ```bash

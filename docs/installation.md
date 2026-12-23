@@ -66,7 +66,7 @@ python3 install.py
 
 Codex uses the shared OS backend with its own adapter. The on-demand runtime is validated on macOS and requires POSIX: on Windows `install` stops with exit code 1 and writes nothing. Keep the source checkout and system Python available.
 
-1. Clone this repository and install dependencies with your system interpreter: `python3 -m pip install -e .`. Follow the interpreter's package-management policy; do not run the Claude installer to configure Codex.
+1. Clone this repository and install the package with your system interpreter: `python3 install.py --package`. It touches no Claude Code configuration, and retries when the interpreter blocks `pip` (PEP 668).
 2. Choose the existing local API address, or an available local port for a new service. Install the MCP connection, header helper and complete Hook adapter together:
 
    ```bash

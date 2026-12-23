@@ -18,7 +18,9 @@ AI Team OS 把任务、进展和决定记在你自己的电脑上。新开的会
 
 ## 试一次交接
 
-昨天 Claude Code 把接口限流做了一半。今天你打开 Codex，它对此一无所知。有了共同的记录，它自己就能查到。
+昨天 Claude Code 把接口限流做了一半。今天你打开 Codex，它不知道昨天做到了哪一步。有了共同的记录，它自己就能查到。
+
+打开你的项目，先让会话把这个目录登记到 AI Team OS，每个项目只需要一次。然后：
 
 **1. 在一个会话里**，用哪个工具都行，说：
 
@@ -30,7 +32,9 @@ AI Team OS 把任务、进展和决定记在你自己的电脑上。新开的会
 
 新会话没看过前一段对话，它是从任务和备注里找到答案的：用滑动窗口，因为有突发请求，还差按 key 的限额没测。你在 Dashboard 里看到的也是同一份记录。
 
-如果这个目录是第一次用 AI Team OS，先让第一个会话把它登记成项目。
+**以后每次开工**，可以这样说：
+
+> 看看 AI Team OS 里还有哪些任务没做完，接着做最急的那条。边做边把进展和决定记到任务上。
 
 ## 你会得到什么
 
@@ -48,26 +52,26 @@ AI Team OS 把任务、进展和决定记在你自己的电脑上。新开的会
 
 ### 看得到谁在做什么
 
-每个正在工作的 Claude Code 和 Codex 会话都看得到：在做哪条任务、有几个帮手、已经跑了多久。会话停了，任务还开着，最近的进展也留在上面，等下一个会话来接。
+每个项目里有哪些 Claude Code 和 Codex 会话在工作、有几个帮手、跑了多久、最近做了什么，都看得到。会话停了，任务还开着，最近的进展也留在上面，等下一个会话来接。
 
 [看看 Dashboard](docs/dashboard.zh-CN.md)
 
-### 会话之间叫得到对方
+### 跨会话发消息
 
-在 Claude Code 里点名一个 Codex 会话，或者反过来。对方开着又空闲的话，会自己醒来读消息（macOS 与 Linux）。请它审查、问它问题、让它回报结果，都不用你在两个窗口之间复制粘贴。
+在 Claude Code 里点名一个 Codex 会话，或者反过来，请它审查、问它问题、向它回报结果，都不用你在两个窗口之间复制粘贴。在 macOS 和 Linux 上，空闲的会话可以自己醒来读消息；没醒来的话，消息会留到你下次用那个会话时。
 
 [消息怎么收发](docs/features.zh-CN.md#消息与通知)
 
 ### 知道用掉了多少
 
-两个工具的用量按项目、型号和日期统计，并按公开的 API 价格估算金额。这是估算，不是你的账单。
+两个工具的用量按项目、模型和日期统计，并按公开的 API 价格估算金额。这是估算，不是你的账单。
 
 [用量怎么算](docs/usage.zh-CN.md)
 
 <a id="选择安装路径"></a>
 ## 安装
 
-需要 Python 3.11 或更新版本（命令是 `python3`），以及 Claude Code 或 Codex。两个都用就两节都做，它们共用一份数据库。
+需要 Git、Python 3.11 或更新版本（命令是 `python3`），以及 Claude Code 或 Codex。请用系统 Python，不要用虚拟环境。两个都用就两节都做，它们共用一份数据库。
 
 ### Claude Code
 
@@ -80,6 +84,12 @@ claude plugin install ai-team-os
 
 重启 Claude Code。第一次启动会安装 Python 依赖，按提示再重启一次。然后运行 `/mcp`，确认 `ai-team-os` 已连接。
 
+Homebrew 和部分 Linux 发行版自带的 Python 默认不允许 `pip` 装包。遇到这种情况，第一次请这样启动 Claude Code：
+
+```bash
+PIP_BREAK_SYSTEM_PACKAGES=1 claude
+```
+
 <a id="方式-ccodex-适配器生命周期"></a>
 ### Codex
 
@@ -88,7 +98,7 @@ macOS 或 Linux，在一个会长期保留的目录里：
 ```bash
 git clone https://github.com/CronusL-1141/AI-company.git
 cd AI-company
-python3 -m pip install -e .
+python3 install.py --package
 python3 scripts/codex_adapter.py install --api-url http://127.0.0.1:8000
 ```
 
@@ -112,7 +122,7 @@ python3 scripts/codex_adapter.py install --api-url http://127.0.0.1:8000
 
 **必须同时用 Claude Code 和 Codex 吗？** 不必。同一个工具的两个会话之间一样能交接。
 
-**为什么不直接写在 `CLAUDE.md` 这样的文件里？** 一直有效的规则适合写在那里。但文件不会告诉你哪条任务还开着、谁在做、后来又发生了什么，几个会话同时工作时还会改到同一行。
+**为什么不直接写在 `CLAUDE.md` 这样的文件里？** 一直有效的规则适合写在那里。任务却随时在变：在这里能看到哪些还开着、谁在做，能搜到之前发生过什么，不用谁去手工维护一份共享文件。
 
 **要另外花钱吗？** AI Team OS 免费，它自己的存储和搜索不调用模型。会话照常使用你的 Claude 或 Codex 套餐，读取备注也算在里面。
 

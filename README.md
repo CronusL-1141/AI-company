@@ -18,7 +18,9 @@ AI Team OS keeps your tasks, progress notes and decisions on your machine, so a 
 
 ## Try a handoff
 
-Yesterday Claude Code got halfway through a rate limiter. Today you open Codex, and it knows nothing about it. With a shared record, it can look it up.
+Yesterday Claude Code got halfway through a rate limiter. Today you open Codex, and it has no idea where things stand. With a shared record, it can look it up.
+
+Open your project and ask the session to register the folder in AI Team OS, once per project. Then:
 
 **1. In one session**, in either tool, say:
 
@@ -30,7 +32,9 @@ Yesterday Claude Code got halfway through a rate limiter. Today you open Codex, 
 
 The new session has never seen the first chat. It answers from the task and its notes: a sliding window, because of the bursts, and the per-key limits still to test. The Dashboard shows you the same record.
 
-If the folder is new to AI Team OS, ask the first session to register it as a project.
+**From then on**, start a session with something like:
+
+> Show me the open tasks in AI Team OS and continue with the most urgent one. Record progress and decisions on the task as you go.
 
 ## What you get
 
@@ -48,13 +52,13 @@ Search runs on your machine and calls no model.
 
 ### A view of who is doing what
 
-See every Claude Code and Codex session at work, the task it is on, its helpers and how long it has been running. When a session stops, its task stays open with the latest note on it, ready for the next one.
+See which Claude Code and Codex sessions are at work in each project, their helpers, how long they have been running and what they last did. When a session stops, its task stays open with the latest note on it, ready for the next one.
 
 [See the Dashboard](docs/dashboard.md)
 
 ### Sessions that can reach each other
 
-Mention a Codex session by name from Claude Code, or the other way round. If it is open and idle, it wakes up and reads the message (macOS and Linux). Ask for a review, hand over a question, or report back without copying text between windows.
+Mention a Codex session by name from Claude Code, or the other way round, to ask for a review, pass on a question or report back, without copying text between windows. On macOS and Linux an idle session can wake up to read it; otherwise the message waits until you next use that session.
 
 [How messages work](docs/features.md#messages-and-notifications)
 
@@ -67,7 +71,7 @@ Usage from both tools, by project, model and day, with an estimate at public API
 <a id="choose-an-installation-path"></a>
 ## Install
 
-You need Python 3.11 or later, available as `python3`, and Claude Code or Codex. To use both, follow both sections; they share one database.
+You need Git, Python 3.11 or later as `python3`, and Claude Code or Codex. Use your system Python, not a virtual environment. To use both, follow both sections; they share one database.
 
 ### Claude Code
 
@@ -80,6 +84,12 @@ claude plugin install ai-team-os
 
 Restart Claude Code. The first start installs the Python packages; restart once more when it asks. Then run `/mcp` and check that `ai-team-os` is connected.
 
+Python from Homebrew, and from some Linux distributions, does not let `pip` install packages by default. In that case start Claude Code this way the first time:
+
+```bash
+PIP_BREAK_SYSTEM_PACKAGES=1 claude
+```
+
 <a id="option-c-codex-adapter-lifecycle"></a>
 ### Codex
 
@@ -88,7 +98,7 @@ On macOS or Linux, from a folder you will keep:
 ```bash
 git clone https://github.com/CronusL-1141/AI-company.git
 cd AI-company
-python3 -m pip install -e .
+python3 install.py --package
 python3 scripts/codex_adapter.py install --api-url http://127.0.0.1:8000
 ```
 
@@ -112,7 +122,7 @@ Source install, updates, several accounts, data folders and uninstalling: [Insta
 
 **Do I need both Claude Code and Codex?** No. A handoff between two sessions of the same tool works the same way.
 
-**Why not a notes file such as `CLAUDE.md`?** Keep it for rules that always apply. A file does not tell you which task is open, who is on it, or what happened since, and parallel sessions end up editing the same lines.
+**Why not a notes file such as `CLAUDE.md`?** Keep it for rules that always apply. Tasks change all day: here you can see which ones are open and who is on them, and search what happened, without anyone keeping a shared file up to date by hand.
 
 **Does it cost extra?** AI Team OS is free, and its own storage and search call no model. Your sessions use your normal Claude or Codex plan, including when they read notes.
 
