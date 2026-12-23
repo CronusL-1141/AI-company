@@ -10,6 +10,8 @@ from pathlib import Path
 
 import psutil
 
+from aiteam.runtime.lsof import split_mount_warnings
+
 
 def _process_paths(process: psutil.Process) -> Iterator[str]:
     readers = (
@@ -50,9 +52,25 @@ def _mac_file_use(versions: Path | None, entries: tuple[Path, ...]) -> bool | No
         return None
     if any(line.startswith(b"p") and line[1:].isdigit() for line in result.stdout.splitlines()):
         return True
-    if result.returncode in (0, 1) and not result.stderr.strip() and not result.stdout.strip():
+    mounts, complaint = split_mount_warnings(os.fsdecode(result.stderr))
+    checked = [*entries, *([versions] if versions is not None else [])]
+    if (result.returncode in (0, 1) and not complaint and not result.stdout.strip()
+            and all(_holds_none_of(mount, checked) for mount in mounts)):
         return False
     return None
+
+
+def _holds_none_of(mount: str, checked: Iterable[Path]) -> bool:
+    """Whether nothing ``checked`` is on, or has under it, a file system lsof could not stat.
+
+    False for a name lsof did not print as it is: it escapes some characters with a
+    backslash or a caret. The mount itself is not touched, a dead one would block; the
+    system lists it by its real path.
+    """
+    if not mount.startswith("/") or not mount.isascii() or "\\" in mount or "^" in mount:
+        return False
+    resolved = [Path(os.path.realpath(path)) for path in checked]
+    return not any(path.is_relative_to(mount) or Path(mount).is_relative_to(path) for path in resolved)
 
 
 def program_in_use(versions: Path | None, entries: tuple[Path, ...]) -> bool | None:

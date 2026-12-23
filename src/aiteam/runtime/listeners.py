@@ -14,7 +14,6 @@ instead of returning a partial set that would pass for a unique owner.
 from __future__ import annotations
 
 import os
-import re
 import socket
 import struct
 import subprocess
@@ -22,6 +21,8 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from typing import NamedTuple
+
+from aiteam.runtime.lsof import split_mount_warnings
 
 try:
     import psutil
@@ -36,12 +37,6 @@ _TCP_LISTEN = "0A"
 # holders count as unverified rather than costing unbounded time.
 _LOOKUP_SECONDS = 1.0
 _monotonic = time.monotonic
-# lsof looks at every mounted file system before it lists anything, and warns of each one
-# it cannot stat (macOS mounts disk images only root can enter). No TCP socket is on one,
-# so the listeners it goes on to list are complete.
-_UNREADABLE_MOUNT = re.compile(
-    r"^lsof: WARNING: can't stat\(\) .+ file system .+\n?(?:[ \t]+(?:Output information may be incomplete\."
-    r"|assuming \"dev=\w+\" from mount table)\n?)*", re.MULTILINE)
 # Parents traced above a hidden process before it counts as below a holder.
 _MAX_ANCESTRY = 64
 
@@ -319,7 +314,7 @@ def _lsof_listener_pids(port: int, timeout: float = 3.0) -> set[int]:
     match" (exit 1, nothing but whitespace printed) means none; a failure, a
     timeout, a warning or output that cannot be read leaves the listeners
     unverified: lsof can exit successfully after failing to read some processes.
-    Its warnings of file systems it cannot stat say nothing of sockets and do not count.
+    No TCP socket is on a file system it cannot stat, so its warnings of those do not count.
     """
     # macOS GUI/CLI launch environments often omit /usr/sbin from PATH.
     lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
@@ -330,7 +325,7 @@ def _lsof_listener_pids(port: int, timeout: float = 3.0) -> set[int]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise UnverifiedListenersError(port, f"lsof failed: {exc}") from exc
-    complaint = _UNREADABLE_MOUNT.sub("", result.stderr).strip()
+    _mounts, complaint = split_mount_warnings(result.stderr)
     if result.returncode == 1 and not result.stdout and not complaint:
         return set()
     if result.returncode != 0:
