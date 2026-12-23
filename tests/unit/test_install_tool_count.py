@@ -23,7 +23,7 @@ def test_install_full_count_is_independent_of_configured_subset(scratch_repo, mo
     monkeypatch.setenv("AITEAM_READONLY", "1")
     proc = _run(scratch_repo)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "INSTALL 数字机检通过（双语）" in proc.stdout
+    assert "README / INSTALL / 指南数字机检通过（双语）" in proc.stdout
 
 
 @pytest.mark.parametrize("name", ["INSTALL.md", "INSTALL.zh-CN.md"], ids=["en", "zh"])
