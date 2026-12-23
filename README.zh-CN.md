@@ -54,6 +54,8 @@ AI Team OS 把任务、进展和决定记在你自己的电脑上。新开的会
 
 每个项目里有哪些 Claude Code 和 Codex 会话在工作、有几个帮手、跑了多久、最近做了什么，都看得到。会话停了，任务还开着，最近的进展也留在上面，等下一个会话来接。
 
+![两个 Claude Code 会话和一个 Codex 会话，各自带着帮手，写明在做什么、多久前有动作](docs/screenshots/readme-agents.png)
+
 [看看 Dashboard](docs/dashboard.zh-CN.md)
 
 ### 跨会话发消息
@@ -65,6 +67,8 @@ AI Team OS 把任务、进展和决定记在你自己的电脑上。新开的会
 ### 知道用掉了多少
 
 两个工具的用量按项目、模型和日期统计，并按公开的 API 价格估算金额。这是估算，不是你的账单。
+
+![近 30 天的几个数字、近一年各项目的用量，以及一天一格的热力图](docs/screenshots/readme-usage.png)
 
 [用量怎么算](docs/usage.zh-CN.md)
 

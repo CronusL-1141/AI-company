@@ -54,6 +54,8 @@ Search runs on your machine and calls no model.
 
 See which Claude Code and Codex sessions are at work in each project, their helpers, how long they have been running and what they last did. When a session stops, its task stays open with the latest note on it, ready for the next one.
 
+![Two Claude Code sessions and a Codex session, each with its helpers, what each one is doing and how long ago it last acted](docs/screenshots/readme-agents-en.png)
+
 [See the Dashboard](docs/dashboard.md)
 
 ### Sessions that can reach each other
@@ -65,6 +67,8 @@ Mention a Codex session by name from Claude Code, or the other way round, to ask
 ### What the work used
 
 Usage from both tools, by project, model and day, with an estimate at public API prices. It is an estimate, not your bill.
+
+![The last 30 days in numbers, usage by project over the last year, and a heatmap with one cell per day](docs/screenshots/readme-usage-en.png)
 
 [How usage is counted](docs/usage.md)
 
