@@ -55,7 +55,7 @@ async def test_tail_steps_run_every_cycle_when_front_steps_overrun(reaper, monke
 
     for name in FRONT:
         monkeypatch.setattr(reaper, name, overrun)
-    monkeypatch.setattr(reaper, "_remeasure_subagent_usage", recorder("usage_remeasure"))
+    monkeypatch.setattr(reaper, "_remeasure_usage", recorder("usage_remeasure"))
     monkeypatch.setattr(reaper, "_check_workflow_ingest", recorder("workflow_ingest"))
 
     for cycle in range(3):

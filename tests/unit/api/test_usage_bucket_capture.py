@@ -12,7 +12,9 @@ boundary. What they pin:
 * a streamed reply whose last line comes in a later capture counts once;
 * the three capture entries settle Claude API equivalents under the measured usage keys;
 * rows stay when the transcript is gone;
-* a project change relabels every row of the source.
+* a project change relabels every row of the source;
+* a price published after a source ended reaches its unpriced quarters, read once per
+  price period, and changes nothing else.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ from aiteam.api.routes import hooks
 from aiteam.api.state_reaper import StateReaper
 from aiteam.api.ws.manager import ConnectionManager
 from aiteam.clock import utc_now
+from aiteam.services import claude_pricing
+from aiteam.services.token_attribution import TranscriptUsageCursor
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import TOKEN_LAYERS
@@ -387,7 +391,7 @@ async def offline_subagent(repo, projects: Path, cc_id: str):
 
 
 async def reaper_cycle(reaper: StateReaper, repo) -> None:
-    await reaper._remeasure_subagent_usage(repo)
+    await reaper._remeasure_usage(repo)
     if reaper._usage_batch is not None:
         await asyncio.wait({reaper._usage_batch[1]}, timeout=120)
 
@@ -436,3 +440,213 @@ async def test_a_re_measure_the_row_outran_writes_no_buckets(stack, projects):
 
     assert bucket_rows(stack.database, agent.id) == []
     assert amount_rows(stack.database, agent.id) == []
+
+
+# ------------------------------------------------------------------ prices published after the usage
+
+NEW = "claude-newborn-9"  # no price table names it until a test publishes one
+
+
+@pytest.fixture()
+def prices(stack, monkeypatch):
+    """Publish a price period now, beside the test's database: the parse child reads the same folder."""
+    monkeypatch.setenv("AITEAM_DB_PATH", str(stack.database))
+    records = claude_pricing.bundled_catalog().model_dump(mode="json")["records"]
+    template = next(row for row in records if row["model"] == OPUS and row["speed"] == "standard")
+
+    def publish(*models: str, speeds: tuple[str, ...] = ("standard",), rates: dict | None = None) -> None:
+        catalog = claude_pricing.bundled_catalog().model_dump(mode="json")
+        catalog["version"] = f"test-{len(list(stack.database.parent.glob('pricing/claude/*.json')))}"
+        catalog["records"] += [
+            {**template, "model": model, "speed": speed, "rates": {**template["rates"], **(rates or {})}}
+            for model in models for speed in speeds
+        ]
+        claude_pricing.save_catalog(claude_pricing.parse_catalog(json.dumps(catalog)), clock=utc_now)
+
+    return publish
+
+
+async def ended(stack: Stack, agent, transcript: Path, *, minutes_ago: float = 60) -> None:
+    """The source stopped this long ago: its row offline, its file quiet since."""
+    moment = utc_now() - timedelta(minutes=minutes_ago)
+    os.utime(transcript, (moment.timestamp(), moment.timestamp()))
+    await stack.repo.update_agent(agent.id, status="offline", last_active_at=moment)
+
+
+async def ended_main(stack: Stack, tmp_path: Path, session_id: str, *lines: dict):
+    row = await leader(stack.repo, session_id)
+    transcript = append(tmp_path / f"{session_id}.jsonl", *lines)
+    await stack.post(**capture(session_id, transcript, "SessionEnd"))
+    await ended(stack, row, transcript)
+    return row, transcript
+
+
+async def ended_subagent(stack: Stack, tmp_path: Path, cc_id: str, *lines: dict):
+    team = await stack.repo.create_team(name=f"team-{cc_id}", mode="coordinate")
+    row = await stack.repo.create_agent(team_id=team.id, name=cc_id, role="worker", source="hook",
+                                        session_id="sess-parent", cc_tool_use_id=cc_id)
+    transcript = append(tmp_path / "sess-parent" / "subagents" / f"agent-{cc_id}.jsonl", *lines)
+    await stack.post(hook_event_name="SubagentStop", session_id="sess-parent", agent_id=cc_id, agent_type="worker",
+                     agent_transcript_path=str(transcript), cwd=str(tmp_path))
+    await ended(stack, row, transcript)
+    return row, transcript
+
+
+async def files_read(stack: Stack, *, cycles: int = 3) -> list[str]:
+    """Run a new reaper's re-measure step ``cycles`` times; the transcripts its children were given."""
+    reaper = StateReaper(stack.repo, EventBus(repo=stack.repo))
+    read = []
+    try:
+        for _ in range(cycles):
+            await reaper_cycle(reaper, stack.repo)
+            if reaper._usage_batch is not None:
+                read += [job.path for job in reaper._usage_batch[0]]
+    finally:
+        await reaper.stop()
+    return read
+
+
+def amounts(database: Path, source_id: str) -> dict[tuple[int, str], tuple]:
+    return {(row[1], row[2]): row[4:6] for row in amount_rows(database, source_id)}
+
+
+@pytest.mark.asyncio
+async def test_a_price_published_after_the_work_ended_reaches_both_kinds_of_source(stack, tmp_path, prices):
+    """The day a model is released: work that ended before the price table named it had no amount, ever."""
+    lines = (claude_request("known", 1, out=10), claude_request("new-1", 2, out=10, model=NEW),
+             claude_request("new-2", 20, out=20, model=NEW))
+    main, main_file = await ended_main(stack, tmp_path, "sess-late", *lines)
+    sub, sub_file = await ended_subagent(stack, tmp_path, "cc-late", *lines)
+    unpriced = {(epoch(0), OPUS): (732_000_000, 1), (epoch(0), NEW): (None, 0), (epoch(15), NEW): (None, 0)}
+    usage = {}
+    for source in (main, sub):
+        assert amounts(stack.database, source.id) == unpriced
+        await stack.repo.update_agent(source.id, project_id="proj-moved")  # the quarters keep theirs
+        usage[source.id] = (bucket_rows(stack.database, source.id), row_layers(stack.database, source.id))
+
+    prices(NEW)
+    assert sorted(await files_read(stack)) == sorted([str(main_file), str(sub_file)])
+
+    for source in (main, sub):
+        assert amounts(stack.database, source.id) == {
+            (epoch(0), OPUS): (732_000_000, 1), (epoch(0), NEW): (732_000_000, 1), (epoch(15), NEW): (932_000_000, 1),
+        }
+        assert (bucket_rows(stack.database, source.id), row_layers(stack.database, source.id)) == usage[source.id]
+
+
+@pytest.mark.asyncio
+async def test_a_source_is_read_once_per_price_period_across_restarts(stack, tmp_path, prices):
+    """What a period cannot price waits for the next one that covers more; a restart forgets nothing."""
+    agent, transcript = await ended_subagent(
+        stack, tmp_path, "cc-fast", claude_request("quick", 1, out=10, model=NEW, speed="fast"))
+    prices("claude-someone-else")
+    assert await files_read(stack) == []  # nothing about this model: not worth reading
+
+    prices(NEW)
+    assert await files_read(stack) == [str(transcript)]
+    assert amounts(stack.database, agent.id) == {(epoch(0), NEW): (None, 0)}  # its fast mode has no price yet
+    assert await files_read(stack) == []
+
+    prices(NEW, rates={"output": "40"})  # another rate for what was covered already
+    assert await files_read(stack) == []
+
+    prices(NEW, speeds=("standard", "fast"))
+    assert await files_read(stack) == [str(transcript)]
+    assert amounts(stack.database, agent.id) == {(epoch(0), NEW): (732_000_000, 1)}
+    assert await files_read(stack) == []
+
+
+@pytest.mark.asyncio
+async def test_a_late_price_changes_no_settled_amount(stack, tmp_path, prices):
+    """Part priced, priced at zero, and a quarter whose stored usage is not what the file says."""
+    lines = [claude_request(f"r{quarter}-{i}", quarter * 15 + 1 + i, out=10, model=NEW)
+             for quarter in range(4) for i in range(2)]
+    row, transcript = await ended_main(stack, tmp_path, "sess-settled", *lines)
+    with sqlite3.connect(stack.database) as conn:
+        conn.executemany(
+            "UPDATE pricing_usage_buckets SET amount_pico_usd = ?, priced_requests = ? WHERE bucket_epoch = ?",
+            [(777, 1, epoch(0)), (0, 2, epoch(15))])
+        conn.execute("UPDATE usage_time_buckets SET requests = 3 WHERE bucket_epoch = ?", (epoch(30),))
+    usage = bucket_rows(stack.database, row.id)
+
+    prices(NEW)
+    assert await files_read(stack) == [str(transcript)]
+
+    assert amounts(stack.database, row.id) == {
+        (epoch(0), NEW): (777, 1), (epoch(15), NEW): (0, 2),
+        (epoch(30), NEW): (None, 0), (epoch(45), NEW): (1_464_000_000, 2),
+    }
+    assert bucket_rows(stack.database, row.id) == usage
+
+
+@pytest.mark.parametrize("state", [{"status": "busy"}, {"status": "waiting"}, {"minutes_ago": 5}],
+                         ids=["busy", "waiting", "just-active"])
+@pytest.mark.asyncio
+async def test_a_late_price_leaves_working_sessions_to_their_own_capture(stack, tmp_path, prices, state):
+    for source, transcript in (
+        await ended_main(stack, tmp_path, "sess-live", claude_request("a", 1, out=10, model=NEW)),
+        await ended_subagent(stack, tmp_path, "cc-live", claude_request("b", 1, out=10, model=NEW)),
+    ):
+        await ended(stack, source, transcript, minutes_ago=state.get("minutes_ago", 60))
+        await stack.repo.update_agent(source.id, status=state.get("status", "offline"))
+
+    prices(NEW)
+    assert await files_read(stack) == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_grew_after_its_last_capture(stack, tmp_path, prices):
+    """A sub-agent is measured whole; a main session's stored usage stands, and what still matches is priced."""
+    lines = (claude_request("a", 1, out=10, model=NEW), claude_request("b", 16, out=10, model=NEW))
+    more = claude_request("c", 17, out=10, model=NEW)
+    main, main_file = await ended_main(stack, tmp_path, "sess-grown", *lines)
+    sub, sub_file = await ended_subagent(stack, tmp_path, "cc-grown", *lines)
+    for source, transcript in ((main, main_file), (sub, sub_file)):
+        append(transcript, more)
+        await ended(stack, source, transcript, minutes_ago=31)
+        await stack.repo.update_agent(source.id, tokens_measured_at=utc_now() - timedelta(minutes=40))
+    usage = (bucket_rows(stack.database, main.id), row_layers(stack.database, main.id))
+
+    prices(NEW)
+    assert sorted(await files_read(stack)) == sorted([str(main_file), str(sub_file)])
+
+    assert (bucket_rows(stack.database, main.id), row_layers(stack.database, main.id)) == usage
+    assert amounts(stack.database, main.id) == {(epoch(0), NEW): (732_000_000, 1), (epoch(15), NEW): (None, 0)}
+    assert amounts(stack.database, sub.id) == {(epoch(0), NEW): (732_000_000, 1), (epoch(15), NEW): (1_464_000_000, 2)}
+    assert_adds_up(stack.database, sub.id)
+
+
+@pytest.mark.asyncio
+async def test_a_newer_capture_wins_over_a_late_price(stack, tmp_path, prices):
+    row, _ = await ended_main(stack, tmp_path, "sess-raced", claude_request("a", 1, out=10, model=NEW))
+    prices(NEW)
+    reaper = StateReaper(stack.repo, EventBus(repo=stack.repo))
+    try:
+        await reaper_cycle(reaper, stack.repo)
+        assert reaper._usage_batch is not None
+        captured = utc_now()
+        await stack.repo.update_agent(row.id, tokens_measured_at=captured)
+        await reaper_cycle(reaper, stack.repo)
+    finally:
+        await reaper.stop()
+
+    assert amounts(stack.database, row.id) == {(epoch(0), NEW): (None, 0)}
+    assert (await stack.repo.get_agent(row.id)).tokens_measured_at == captured
+
+
+@pytest.mark.asyncio
+async def test_prices_published_while_a_main_session_is_read_still_reach_it(stack, tmp_path, prices, monkeypatch):
+    read = TranscriptUsageCursor.advance
+
+    def read_then_publish(cursor, path):
+        usage = read(cursor, path)
+        prices(NEW)
+        return usage
+
+    with monkeypatch.context() as during:
+        during.setattr(TranscriptUsageCursor, "advance", read_then_publish)
+        row, transcript = await ended_main(stack, tmp_path, "sess-during", claude_request("a", 1, out=10, model=NEW))
+    assert amounts(stack.database, row.id) == {(epoch(0), NEW): (None, 0)}
+
+    assert await files_read(stack) == [str(transcript)]
+    assert amounts(stack.database, row.id) == {(epoch(0), NEW): (732_000_000, 1)}

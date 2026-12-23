@@ -331,3 +331,32 @@ def test_a_request_appended_during_read_waits_for_the_next_price_snapshot(tmp_pa
     assert price(updated) == (9_000_000, 2)
     assert updated["api_calls"] == 2
     assert updated == measure_file(str(transcript))["usage"]
+
+
+def test_a_model_is_covered_since_the_period_that_quotes_more_of_it():
+    """A new model or a rate that was missing is new coverage; another amount, or another model's, is not."""
+    install(CHANGE, 5, model="late-model")
+    assert claude_tariff.history().covered_since()["late-model"] == CHANGE.timestamp()
+    assert claude_tariff.history().covered_since()["claude-fable-5-1"] == float("-inf")  # the bundle's from the start
+
+    install(CHANGE + timedelta(days=1), 6, model="late-model")
+    install(CHANGE + timedelta(days=2), 6, model="another")
+    assert "late-model" not in {row["model"] for row in claude_tariff.history().latest["records"]}
+    assert claude_tariff.history().covered_since()["late-model"] == CHANGE.timestamp()
+
+    listed_again = CHANGE + timedelta(days=3)
+    install(listed_again, 6, model="late-model")
+    assert claude_tariff.history().covered_since()["late-model"] == listed_again.timestamp()
+
+
+def test_an_unreadable_period_covers_nothing_and_is_logged_once(caplog):
+    install(CHANGE, 5, model="late-model")
+    install(CHANGE + timedelta(days=1), 5, model="broken-with-its-file")
+    *_, broken = sorted(claude_tariff.catalog_directory().glob("*.json"))
+    broken.write_text("{")
+
+    covered = [claude_tariff.history().covered_since() for _ in range(3)]
+
+    assert "broken-with-its-file" not in covered[0]
+    assert [each["late-model"] for each in covered] == [CHANGE.timestamp()] * 3
+    assert sum("Unreadable Claude price period" in record.message for record in caplog.records) == 1

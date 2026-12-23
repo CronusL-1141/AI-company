@@ -1,4 +1,4 @@
-"""Second chance to measure a CC sub-agent's usage: the reaper re-parses what SubagentStop missed.
+"""Second reading of a CC transcript: usage SubagentStop missed, and prices published after the work ended.
 
 SubagentStop is the only event that measures a sub-agent (hook_translator
 ``_capture_subagent_usage``). When it never fires - the workflow was killed, the
@@ -8,11 +8,22 @@ that raced CC's last write stored a short count that nothing ever corrected
 rows short, down to 22 of 9,424 output tokens). P-5 (09-30, the founder's call):
 re-measure inside the existing reaper cycle - no new timer, no daemon.
 
-Each reaper cycle (``StateReaper._remeasure_subagent_usage``):
+Late prices (task 9cf0701d): a model's price reaches this machine hours after its release,
+and what ended before that had no amount for good. Once a new price period covers more of a
+model, the ended sources with a quarter of that model without any amount are read again, main
+sessions included, in the same batches. That reading fills in amounts and nothing else
+(``StorageRepository.settle_late_prices``): a quarter gains one only where its stored usage
+equals what the file says, so a main session is never overwritten from here, and the reading
+also moves the row's measurement time past the period, which is what keeps it from being read
+twice at the same prices, across restarts too. A model no price table names, or one whose
+rates merely changed, brings nothing back.
+
+Each reaper cycle (``StateReaper._remeasure_usage``):
 
 1. lands the previous batch's results, when that batch has finished;
 2. picks offline CC sub-agent rows whose transcript is on disk and either was
-   never measured or has changed since it was (stat only, in a worker thread);
+   never measured or has changed since it was, then the rows due for a late price
+   (stat only, in a worker thread);
 3. starts the next batch: one child interpreter parses every picked file.
 
 Parsing is pure Python and runs about 20 ms per MB, and one long line decodes in
@@ -51,6 +62,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import sys
 from collections.abc import Iterable, MutableMapping
@@ -58,12 +70,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from aiteam.api import agent_context
+from aiteam.api import agent_context, leader_usage
 from aiteam.api.usage_parse_child import unbilled
 from aiteam.clock import from_timestamp
 from aiteam.config.settings import REAPER_CHECK_INTERVAL
+from aiteam.services import claude_tariff
 from aiteam.services.usage_buckets import as_claude_buckets
-from aiteam.services.usage_coverage import is_in_flight
+from aiteam.services.usage_coverage import LEADER_ROLE, is_in_flight
 from aiteam.storage.repository import StorageRepository, UsageRemeasureCandidate
 from aiteam.types import AgentStatus, PricingClaudeBucket, TokenSource, UnattributedReason, UsageBucket
 from aiteam.usage_tally import BucketKey
@@ -95,6 +108,7 @@ class RemeasureJob(NamedTuple):
     agent_id: str
     path: str
     measured_at: datetime | None  # the row's tokens_measured_at when picked
+    prices_only: bool = False  # the usage stands: the reading only fills in late prices
 
 
 class RemeasureResult(NamedTuple):
@@ -151,11 +165,24 @@ class RemeasureLedger:
         self.failures.pop(agent_id, None)
 
 
+def models_covered_since(now: datetime) -> dict[str, datetime]:
+    """Blocking: the models whose prices came to cover more within REMEASURE_WINDOW, and since when.
+
+    A period stamped ahead of the clock waits: a reading made now would not count as made after it.
+    """
+    since = {
+        model: from_timestamp(start)
+        for model, start in claude_tariff.history().covered_since().items() if math.isfinite(start)
+    }
+    return {model: start for model, start in since.items() if now - REMEASURE_WINDOW < start <= now}
+
+
 def plan_batch(
     candidates: Iterable[UsageRemeasureCandidate],
     ledger: RemeasureLedger,
     *,
     now: float,
+    late_prices: Iterable[UsageRemeasureCandidate] = (),
     max_files: int = REMEASURE_MAX_FILES,
 ) -> tuple[list[RemeasureJob], int]:
     """Blocking: locate and stat each candidate's transcript; returns (batch, rows left over).
@@ -163,42 +190,66 @@ def plan_batch(
     Candidates come never-measured first. A row is due when it is not in flight,
     its transcript is on disk, has been quiet for REMEASURE_QUIET_SECONDS, was never
     measured or changed after it was, and the ledger does not hold this very file
-    content back.
+    content back. ``late_prices`` follow, due on the same terms except that their
+    file is as it was measured.
     """
-    moment = from_timestamp(now)
     index = agent_context.build_transcript_index(ttl=float(REAPER_CHECK_INTERVAL))
     jobs: list[RemeasureJob] = []
     used = 0
     left_over = 0
-    for candidate in candidates:
-        if is_in_flight(AgentStatus.OFFLINE, candidate.last_active_at, moment):
+    rows = [(candidate, False) for candidate in candidates] + [(candidate, True) for candidate in late_prices]
+    for candidate, prices_only in rows:
+        found = _due_file(candidate, ledger, index, now=now, prices_only=prices_only)
+        if found is None:
             continue
-        path = agent_context.locate_transcript(
-            stored_path=candidate.stored_path,
-            cc_tool_use_id=candidate.cc_tool_use_id,
-            session_id=candidate.session_id,
-            project_root=candidate.project_root,
-            index=index,
-        )
-        if path is None:
-            continue
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        if ledger.excluded(candidate.agent_id, (st.st_size, st.st_mtime_ns)):
-            continue
-        measured_at = candidate.measured_at
-        if measured_at is not None and st.st_mtime <= measured_at.timestamp():
-            continue
-        if now - st.st_mtime < REMEASURE_QUIET_SECONDS:
-            continue
-        if jobs and (len(jobs) >= max_files or used + st.st_size > REMEASURE_MAX_BYTES):
+        path, size = found
+        if jobs and (len(jobs) >= max_files or used + size > REMEASURE_MAX_BYTES):
             left_over += 1
             continue
-        used += st.st_size
-        jobs.append(RemeasureJob(agent_id=candidate.agent_id, path=str(path), measured_at=measured_at))
+        used += size
+        jobs.append(RemeasureJob(candidate.agent_id, str(path), candidate.measured_at, prices_only))
     return jobs, left_over
+
+
+def _due_file(
+    candidate: UsageRemeasureCandidate, ledger: RemeasureLedger, index: dict[str, Path],
+    *, now: float, prices_only: bool,
+) -> tuple[Path, int] | None:
+    """The transcript to read for this row and its size, None when the row is not due."""
+    if is_in_flight(AgentStatus.OFFLINE, candidate.last_active_at, from_timestamp(now)):
+        return None
+    path = _transcript_of(candidate, index)
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if ledger.excluded(candidate.agent_id, (st.st_size, st.st_mtime_ns)):
+        return None
+    if now - st.st_mtime < REMEASURE_QUIET_SECONDS:
+        return None
+    changed = candidate.measured_at is None or st.st_mtime > candidate.measured_at.timestamp()
+    if prices_only:
+        # A sub-agent's changed file is measured whole, amounts included. A main session's usage is
+        # its own capture's to update: there the quarters that still match gain an amount.
+        due = not changed or candidate.role == LEADER_ROLE
+    else:
+        due = changed
+    return (path, st.st_size) if due else None
+
+
+def _transcript_of(candidate: UsageRemeasureCandidate, index: dict[str, Path]) -> Path | None:
+    if candidate.role == LEADER_ROLE:
+        return leader_usage.locate_main_transcript(
+            candidate.stored_path or "", cwd=candidate.project_root or "", session_id=candidate.session_id or "")
+    return agent_context.locate_transcript(
+        stored_path=candidate.stored_path,
+        cc_tool_use_id=candidate.cc_tool_use_id,
+        session_id=candidate.session_id,
+        project_root=candidate.project_root,
+        index=index,
+    )
 
 
 # The child imports only the parser module (see usage_parse_child), from the
@@ -275,6 +326,21 @@ def file_signature(path: str) -> tuple[int, int] | None:
     return st.st_size, st.st_mtime_ns
 
 
+async def _settle_late_prices(repo: StorageRepository, result: RemeasureResult) -> bool:
+    """Land one prices-only reading, also one that found nothing: these prices are not tried again."""
+    job = result.job
+    if result.error:
+        logger.warning("Late prices: could not parse %s: %s", job.path, result.error)
+    buckets, pricing = _buckets(job, result.usage or {})
+    priced = await repo.settle_late_prices(
+        job.agent_id, measured_at=job.measured_at, read_at=from_timestamp(result.read_at),
+        buckets=buckets or [], pricing=pricing or {},
+    )
+    if priced:
+        logger.info("Late prices: %d requests of agent %s now have an amount", priced, job.agent_id)
+    return priced is not None
+
+
 async def land_results(
     repo: StorageRepository,
     results: list[RemeasureResult],
@@ -285,7 +351,10 @@ async def land_results(
     for result in results:
         job = result.job
         if result.signature is None:
-            continue  # changed while parsed, or gone: the next cycle looks again
+            continue  # changed while parsed, gone, or a price publication under way: the next cycle looks again
+        if job.prices_only:
+            written += await _settle_late_prices(repo, result)
+            continue
         if result.error:
             logger.warning("Usage re-measure could not parse %s: %s", job.path, result.error)
             ledger.failed(job.agent_id, result.signature)
