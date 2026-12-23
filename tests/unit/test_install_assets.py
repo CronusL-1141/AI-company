@@ -603,14 +603,12 @@ class TestRegisterHooks:
         for event in ("TaskCompleted", "UserPromptSubmit", "PermissionDenied", "PreCompact"):
             assert event in registered
 
-    def test_matchers_match_the_manifest_split(self, install_mod, fake_home):
+    def test_a_tool_call_starts_no_process(self, install_mod, fake_home):
+        """Claude Code posts every tool call itself; the answer brings the guards' verdict."""
         install_mod.register_hooks(REPO_ROOT)
-        groups = _settings(fake_home)["hooks"]["PreToolUse"]
-        by_matcher = {g.get("matcher", ""): g for g in groups}
-        # Every tool is recorded, by Claude Code's own POST; workflow_reminder stays on its own tools.
-        assert [h["type"] for h in by_matcher["*"]["hooks"]] == ["http"]
-        narrow = by_matcher["Agent|Bash|Edit|Write|Workflow"]["hooks"]
-        assert any("workflow_reminder.py" in h["command"] for h in narrow)
+        for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            [group] = _settings(fake_home)["hooks"][event]
+            assert (group["matcher"], [h["type"] for h in group["hooks"]]) == ("*", ["http"]), event
 
     def test_idempotent(self, install_mod, fake_home):
         install_mod.register_hooks(REPO_ROOT)
@@ -646,26 +644,21 @@ class TestRegisterHooks:
         """A previous install's wrong matcher/timeout is replaced, not duplicated."""
         runtime = fake_home / ".claude" / "hooks" / "ai-team-os"
         settings_path = fake_home / ".claude" / "settings.json"
-        settings_path.write_text(json.dumps({"hooks": {"PreToolUse": [{
-            "matcher": "*",
-            "hooks": [
-                {"type": "command",
-                 "command": f'"/py" "{runtime}/workflow_reminder.py" PreToolUse',
-                 "timeout": 3},
-                {"type": "command", "command": f'"/py" "{runtime}/task_completed_gate.py"'},
-            ],
-        }]}}), encoding="utf-8")
+        settings_path.write_text(json.dumps({"hooks": {
+            "SessionStart": [{"matcher": "*", "hooks": [
+                {"type": "command", "command": f'"/py" "{runtime}/session_bootstrap.py"', "timeout": 3}]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": f'"/py" "{runtime}/task_completed_gate.py"'}]}],
+        }}), encoding="utf-8")
 
         install_mod.register_hooks(REPO_ROOT)
 
         commands = _commands(fake_home)
         assert not any("task_completed_gate.py" in c for c in commands), "retired hook survived"
-        wf = [c for c in commands if "workflow_reminder.py" in c and c.endswith("PreToolUse")]
-        assert len(wf) == 1
-        groups = _settings(fake_home)["hooks"]["PreToolUse"]
-        stale = [g for g in groups if g.get("matcher") == "*"
-                 and any("workflow_reminder" in h["command"] for h in g["hooks"])]
-        assert not stale, "workflow_reminder still registered under the '*' matcher"
+        [(matcher, timeout)] = [
+            (group.get("matcher"), hook["timeout"]) for group in _settings(fake_home)["hooks"]["SessionStart"]
+            for hook in group["hooks"] if hook["command"].endswith('session_bootstrap.py"')]
+        assert matcher is None and timeout != 3
 
     def test_a_flat_chains_retired_entry_is_stubbed_and_kept_in_the_legacy_version(self, install_mod, fake_home):
         """Design §3.2-3.5 and D7: replaces "copy_hook_scripts deletes a retired runtime copy".
@@ -696,8 +689,8 @@ class TestRegisterHooks:
         Seeds settings.json and the runtime dir the way the previous installer left
         them, then runs the update chain's two hook steps as scripts/update.py does
         (switch every folder's chain, then finish: registration and pruning; design D3).
-        The PostToolUse group that only held workflow_reminder disappears; its
-        PreToolUse entry and send_event's TaskCompleted telemetry stay. The retired
+        The groups that only held workflow_reminder disappear; send_event's TaskCompleted
+        telemetry stays, posted by Claude Code. The retired
         files at the chain root are stubs or gone, never left running in old bytes.
         """
         config = fake_home / ".claude"
@@ -727,11 +720,11 @@ class TestRegisterHooks:
         commands = _commands(fake_home)
         assert not any("cc_task_bridge.py" in c for c in commands)
         assert not any("meeting_ecosystem_writeback.py" in c for c in commands)
-        assert not any("workflow_reminder.py" in c and c.endswith("PostToolUse") for c in commands)
+        assert not any(h["type"] == "command" for event in ("PreToolUse", "PostToolUse") for g in hooks[event]
+                       for h in g["hooks"]), "a tool call still starts a process"
         post_matchers = {g.get("matcher", "") for g in hooks["PostToolUse"]}
         assert "Agent|Bash|Edit|Write|Workflow" not in post_matchers, "empty group left behind"
         assert "mcp__ai-team-os__meeting_conclude" not in post_matchers
-        assert sum(c.endswith("workflow_reminder.py\" PreToolUse") for c in commands) == 1
         completed = [h["command"] for g in hooks["TaskCompleted"] for h in g["hooks"]]
         assert len(completed) == 1 and completed[0].endswith('send_event.py" TaskCompleted')
         _assert_retired_gone(fake_home, ["cc_task_bridge.py", "meeting_ecosystem_writeback.py"])

@@ -128,7 +128,7 @@ if health is None:
         """hook_core.source_checkout reads install_path.txt if it points to a git repo.
 
         It finds the /loop maintenance prompt of a source install (hook_core.loop_prompt),
-        which the first dispatch of a context names (workflow_reminder.py).
+        which the first dispatch of a context names (aiteam.api.cc_tool_guard).
         """
         import os
 

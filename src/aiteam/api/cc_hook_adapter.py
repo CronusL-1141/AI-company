@@ -14,14 +14,13 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from aiteam import paths
-from aiteam.api.turns.facts import Answer
+from aiteam.api.turns.facts import Answer, Refused
 from aiteam.hooks import hook_core, user_notice
 from aiteam.services.tool_call_records import IGNORED_TOOLS
 from aiteam.surrogates import replace_lone_surrogates
@@ -87,6 +86,19 @@ def _context(model_lines: tuple[str, ...]) -> str:
     return f"{kept}\n…（超出长度上限，后面 {len(text) - len(kept)} 字未显示）"
 
 
+def _deny(refused: Refused) -> dict:
+    """The user reads the line, the model both.
+
+    Claude Code shows the reason as the one red line of the refusal and hands it to the
+    model as well, so it goes out plain and without a systemMessage, which would repeat it.
+    """
+    denied = {"permissionDecision": "deny", "additionalContext": refused.explanation}
+    if why := user_notice.valid_line(refused.line):
+        logger.warning("hook answer: refused without its user line (%s): %r", why, refused.line[:80])
+        return denied
+    return {**denied, "permissionDecisionReason": refused.line}
+
+
 def render(event: str, answer: Answer) -> dict | None:
     """Claude Code's hook output for ``event``: {} when there is nothing to say, None for no output at all.
 
@@ -95,6 +107,8 @@ def render(event: str, answer: Answer) -> dict | None:
     """
     if event in _SILENT_EVENTS:
         return None
+    if answer.refused is not None:
+        return replace_lone_surrogates({"hookSpecificOutput": {"hookEventName": event, **_deny(answer.refused)}})
     shown = []
     for line in answer.said.user:
         if why := user_notice.valid_line(line):
@@ -115,15 +129,15 @@ def render(event: str, answer: Answer) -> dict | None:
 
 
 class HookResponse(JSONResponse):
-    """The output of one hook event (None: an empty body), and ``sent`` once it is out.
+    """What ``event`` is answered with, and the answer's ``sent`` once it is out.
 
     ``sent`` hears whether Claude Code was still there to read it: past its time limit it
     closes the connection and drops the output.
     """
 
-    def __init__(self, request: Request, output: dict | None, sent: Callable[[bool], Awaitable[None]] | None) -> None:
-        super().__init__(output)
-        self._request, self._sent = request, sent
+    def __init__(self, request: Request, event: str, answer: Answer) -> None:
+        super().__init__(render(event, answer))
+        self._request, self._sent = request, answer.sent
 
     def render(self, content: dict | None) -> bytes:
         return b"" if content is None else super().render(content)

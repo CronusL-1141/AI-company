@@ -711,8 +711,9 @@ fi
 #        两份副本）、send_event.py 缺 hook_delivery 时的回退分支（两份）、hook_core 的
 #        post_event（Codex 入口用，三份）、Codex 的 completion 补投。其余 hook 一律调
 #        hook_delivery.post_body，不留豁免。
-#        /api/hooks/cc 是 Claude Code 自己投递的入口，没有任何 hook 进程往那里发：它只许写在登记表
-#        http_hooks.py 里（两份副本）。
+#        /api/hooks/cc 是 Claude Code 自己投递的入口：它只许写在登记表 http_hooks.py 里，和更新前就开着的
+#        会话仍在运行的守卫旧入口 workflow_reminder.py 里（它问的是 /api/hooks/cc/guard，要拿回答，不是投递
+#        事件；随旧入口一起删）。各两份副本。
 #        两道检查：
 #        ① 扫 plugin/hooks、src/aiteam/hooks、plugin/harness/*/hooks 下全部 .py（含未跟踪），
 #           语法解析后找含这两个路径的字符串常量（f-string 的字面段也算），docstring 不算。
@@ -748,7 +749,10 @@ ALLOWED = {
         "plugin/harness/codex/hooks/hook_core.py",
         "plugin/harness/codex/hooks/codex_completion_delivery.py",
     },
-    "/api/hooks/cc": {"plugin/hooks/http_hooks.py", "src/aiteam/hooks/http_hooks.py"},
+    "/api/hooks/cc": {
+        "plugin/hooks/http_hooks.py", "src/aiteam/hooks/http_hooks.py",
+        "plugin/hooks/workflow_reminder.py", "src/aiteam/hooks/workflow_reminder.py",
+    },
 }
 DELIVERY = ("plugin/hooks/hook_delivery.py", "src/aiteam/hooks/hook_delivery.py")
 BANNED_MODULES = {"threading", "_thread", "sched", "subprocess", "multiprocessing",
@@ -1012,7 +1016,7 @@ fi
 #        直接调 urlopen / build_opener 的行是第二个棘轮，现存的是缺 hook_core 时的降级分支（含 hook_delivery）、
 #        send_event 的兜底，以及本来就不走代理的 opener（ProxyHandler({})）和一个维护脚本。──
 I30B_MAX=5
-I30B_OPENS_MAX=25
+I30B_OPENS_MAX=23
 if [ -f scripts/check_api_address.py ]; then
   I30B_OUT="$(python3 scripts/check_api_address.py --max "$I30B_MAX" --max-opens "$I30B_OPENS_MAX" 2>&1)"
   I30B_RC=$?

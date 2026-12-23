@@ -64,7 +64,7 @@ def test_the_answer_is_claude_codes_hook_output():
 def test_a_compaction_event_gets_no_output_at_all(event):
     """Claude Code puts whatever comes back at these two into the compaction or on the screen, {} too."""
     assert cc_hook_adapter.render(event, Answer(Said(user=("[AI Team OS] x",)))) is None
-    assert cc_hook_adapter.HookResponse(None, None, None).body == b""
+    assert cc_hook_adapter.HookResponse(None, event, Answer()).body == b""
 
 
 def test_context_past_the_hosts_limit_is_cut_at_a_line_and_says_so():

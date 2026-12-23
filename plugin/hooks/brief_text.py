@@ -30,7 +30,7 @@ MEMORY_HEADER = "=== 方向记忆（团队共享·所有派出 agent 继承） =
 
 # The brief's first two lines: what every session does with OS, whatever its role
 # (the Leader rules that hold for any session; the ones about dispatching come
-# with the first dispatch, workflow_reminder.py).
+# with the first dispatch, from the service).
 _PROTOCOL = (
     "协议：有可交接进展用 task_memo_add 回写任务；研究、设计、分析产出用 report_save 留存；"
     "同一方法失败 3 次换思路或上报；战术自己定，项目方向与重大架构请示用户。"

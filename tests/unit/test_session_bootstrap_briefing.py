@@ -130,7 +130,7 @@ def test_protocol_lines_carry_the_rules_every_session_keeps(monkeypatch):
     for rule in ("report_save", "同一方法失败 3 次换思路或上报", "战术自己定，项目方向与重大架构请示用户"):
         assert rule in protocol, rule
     assert "task_list_project" in on_demand and "/os-help" in on_demand
-    # The dispatch rules come with the first dispatch (workflow_reminder), not with the start.
+    # The dispatch rules come with the first dispatch (aiteam.api.cc_tool_guard), not with the start.
     for retired in ("Leader核心规则", "几次工具调用能做完的自己做", "/loop", "/api/system/rules"):
         assert retired not in out, retired
     assert "team_name" not in out

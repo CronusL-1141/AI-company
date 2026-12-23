@@ -1,0 +1,669 @@
+{
+ "recorded_from": {
+  "commit": "dd0ff4c9472e6cc15894d94bbd5ca46d6a007b81",
+  "script": "plugin/hooks/workflow_reminder.py"
+ },
+ "cases": {
+  "reminders_about_a_command": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 危险：检测到递归删除通配符命令，请确认操作目标"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 危险：检测到数据库破坏性操作（DROP/TRUNCATE），请确认"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 注意：检测到force push，可能覆盖远程历史"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 安全：过度开放的文件权限（chmod 777），建议使用更严格的权限"
+     }
+    },
+    {},
+    {}
+   ],
+   "claims": {
+    "<root>/main": {
+     "aaaaaaaa-1111-4111-8111-<hex>": {
+      "branch": "master",
+      "ts": "<ts>",
+      "host": {
+       "pid": "<pid>",
+       "start": "<start>"
+      },
+      "agent": ""
+     }
+    }
+   },
+   "notices": []
+  },
+  "secret_files": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝 git add 敏感文件 .env（命中 .env）：密钥与本地配置不进版本库。模板文件请用 .example/.sample/.template/.dist 后缀；确需提交请由用户本人手动执行，不要重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截这条 git add：含敏感文件 .env，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝 git add 敏感文件 config/server.pem（命中 .pem）：密钥与本地配置不进版本库。模板文件请用 .example/.sample/.template/.dist 后缀；确需提交请由用户本人手动执行，不要重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截这条 git add：含敏感文件 config/server.pem，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 安全：git add 的目标 credentials.json 像凭据文件，请确认它不含密钥且已在 .gitignore 中"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 注意：git add 的目标要到运行时才确定（$FILES），敏感文件拦截看不到真实文件名，请确认其中没有 .env、私钥或 .pem/.key 文件"
+     }
+    },
+    {},
+    {}
+   ],
+   "claims": {},
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_secret_add",
+     "key": "blocked_secret_add:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "",
+     "params": {
+      "file": ".env"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    },
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_secret_add",
+     "key": "blocked_secret_add:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "",
+     "params": {
+      "file": "config/server.pem"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "written_files": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 安全：检测到可能的硬编码密钥，建议使用环境变量"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 安全：检测到可能的硬编码密钥，建议使用环境变量"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 注意：.env文件不应提交到版本库，请确认.gitignore包含.env"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS提醒] 报告应通过 report_save 工具保存到数据库（直接写文件不会被系统追踪）。→ report_save(author=你的名字, topic=主题, content=markdown内容, report_type=research/design/analysis/meeting-minutes)"
+     }
+    },
+    {}
+   ],
+   "claims": {},
+   "notices": []
+  },
+  "removing_a_worktree_with_uncommitted_work": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝删除 worktree <root>/wt：存在未提交/未跟踪变更（M README.md）。先提交/推送备份，或 git branch <名字> <commit> 给它一个引用；确认要放弃这些改动需本人手动处理，不要重放这条被拦的命令。本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：git -C <root>/main worktree remove --force <root>/wt",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：…rktree_with_uncommitted_work/wt 有未保存的工作，删了找不回，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝删除 worktree <root>/wt：存在未提交/未跟踪变更（M README.md）。先提交/推送备份，或 git branch <名字> <commit> 给它一个引用；确认要放弃这些改动需本人手动处理，不要重放这条被拦的命令。本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：git -C <root>/main worktree remove --force <root>/wt",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：…rktree_with_uncommitted_work/wt 有未保存的工作，删了找不回，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝用 rm -rf 删除 worktree 目录 <root>/wt：存在未提交/未跟踪变更（M README.md）。先提交/推送备份，或 git branch <名字> <commit> 给它一个引用；确认要放弃这些改动需本人手动处理，不要重放这条被拦的命令。本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：rm -rf <root>/wt",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：…rktree_with_uncommitted_work/wt 有未保存的工作，删了找不回，命令未执行"
+     }
+    },
+    {},
+    {}
+   ],
+   "claims": {},
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_teardown",
+     "key": "blocked_teardown:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "unsaved",
+     "params": {
+      "target": "…rktree_with_uncommitted_work/wt"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "removing_a_clean_worktree": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 注意：worktree <root>/wt HEAD 附着在分支「worktree-scenario」上，移除 worktree 不会删除该分支；但该分支是这些 commit 的唯一引用（<hex>），之后再 git branch -d/-D worktree-scenario 就会真的丢掉它们"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 注意：worktree <root>/wt HEAD 附着在分支「worktree-scenario」上，移除 worktree 不会删除该分支；但该分支是这些 commit 的唯一引用（<hex>），之后再 git branch -d/-D worktree-scenario 就会真的丢掉它们"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": []
+  },
+  "removing_a_detached_worktree": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝删除 worktree <root>/wt：HEAD 处于游离状态（detached），有 commit 不被任何分支/远端/tag 引用（<hex>），移除后将无法找回。先提交/推送备份，或 git branch <名字> <commit> 给它一个引用；确认要放弃这些改动需本人手动处理，不要重放这条被拦的命令。本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：git -C <root>/main worktree remove --force <root>/wt",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：没能确认 …removing_a_detached_worktree/wt 可以安全删除，命令未执行"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_teardown",
+     "key": "blocked_teardown:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "unverified",
+     "params": {
+      "target": "…removing_a_detached_worktree/wt"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "deleting_branches": {
+   "answers": [
+    {},
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝强删分支 unmerged：有 commit 只能从这条引用到达（排除本次命令会删掉的全部引用后，无任何分支/远端/tag 引用：<hex>），删除后将无法找回。先合并或推送备份；确认要放弃这些改动需本人手动处理，不要重放这条被拦的命令。本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：git -C <root>/main branch -D unmerged",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：没能确认 unmerged 可以安全删除，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝强删分支 unmerged：有 commit 只能从这条引用到达（排除本次命令会删掉的全部引用后，无任何分支/远端/tag 引用：<hex>），删除后将无法找回。先合并或推送备份；确认要放弃这些改动需本人手动处理，不要重放这条被拦的命令。本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：git -C <root>/main branch -D unmerged",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：没能确认 unmerged 可以安全删除，命令未执行"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_teardown",
+     "key": "blocked_teardown:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "unverified",
+     "params": {
+      "target": "unmerged"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "teardowns_nobody_can_place": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝删除 worktree：操作数 $W（W 这一行里没有给它赋值，值来自环境或更早的命令），解析不出可用的 worktree 路径。改写：用字面路径或分支名；要用变量，就在同一行先写 W=<值>，用 ; 或换行与后面的命令分开（不要放在 &&、||、管道或 if/while/case 里）；for 循环的变量放在循环体里用，要在循环之后用，就把循环写在行首或 ; 之后。解析不出确定目标时一律按最坏情况处理（放行可能静默丢工作，拦下只是多一步人工确认）。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：没能确认 $W 可以安全删除，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 拒绝拆除 worktree 或分支：命令行里的括号或复合语法关键词不成对，拆除目标判不出，请写成单独一条简单命令。解析不出确定目标时一律按最坏情况处理（放行可能静默丢工作，拦下只是多一步人工确认）。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截删除：没能确认 unpaired 可以安全删除，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 注意：worktree <root>/wt HEAD 附着在分支「worktree-scenario」上，移除 worktree 不会删除该分支（commit 仍可从 worktree-scenario 到达）；要连分支一起清掉需另行 git branch -d/-D"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_teardown",
+     "key": "blocked_teardown:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "unverified",
+     "params": {
+      "target": "$W"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    },
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_teardown",
+     "key": "blocked_teardown:aaaaaaaa-1111-4111-8111-<hex>:<hex>",
+     "variant": "unverified",
+     "params": {
+      "target": "unpaired"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "committing_on_a_branch_of_ones_own": {
+   "answers": [
+    {},
+    {},
+    {}
+   ],
+   "claims": {
+    "<root>/main": {
+     "aaaaaaaa-1111-4111-8111-<hex>": {
+      "branch": "master",
+      "ts": "<ts>",
+      "host": {
+       "pid": "<pid>",
+       "start": "<start>"
+      },
+      "agent": ""
+     }
+    }
+   },
+   "notices": []
+  },
+  "committing_on_a_branch_another_session_holds": {
+   "answers": [
+    {},
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 分支所有权冲突：<root>/main 的分支「master」由会话 aaaaaaaa-1111-4111-8111-<hex>认领（记于 0 分钟前）。认领方还在：它的 Claude Code 进程 pid <pid> 没有退出。你正要把提交落到别人的分支上（2026-07-10 就是这样丢过代码）。请先 git worktree add 开自己的隔离工作区再提交。需要接手这条分支时，请让对方结束会话，或请用户处理。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截提交：分支 master 正被另一个会话使用，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 分支所有权冲突：<root>/main 的分支「master」由会话 aaaaaaaa-1111-4111-8111-<hex>认领（记于 0 分钟前）。认领方还在：它的 Claude Code 进程 pid <pid> 没有退出。你正要把提交落到别人的分支上（2026-07-10 就是这样丢过代码）。请先 git worktree add 开自己的隔离工作区再提交。需要接手这条分支时，请让对方结束会话，或请用户处理。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截提交：分支 master 正被另一个会话使用，命令未执行"
+     }
+    },
+    {}
+   ],
+   "claims": {
+    "<root>/main": {
+     "aaaaaaaa-1111-4111-8111-<hex>": {
+      "branch": "master",
+      "ts": "<ts>",
+      "host": {
+       "pid": "<pid>",
+       "start": "<start>"
+      },
+      "agent": ""
+     }
+    }
+   },
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_foreign_branch",
+     "key": "blocked_foreign_branch:bbbbbbbb-2222-4222-8222-<hex>:master",
+     "variant": "",
+     "params": {
+      "branch": "master"
+     },
+     "session_id": "bbbbbbbb-2222-4222-8222-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "committing_where_nobody_can_tell": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 目标仓库判不出，请改写成显式路径再提交：这条提交的仓库要到运行时才确定（$X），按会话目录判断会拿错仓库，分支归属无从核对。写成 cd /绝对路径 && git commit，或 git -C /绝对路径 commit（同一行里先写 W=/绝对路径 再用 \"$W\" 也认）。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截提交：没能确定提交会落在哪个仓库或分支，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 请把切分支和提交拆成两条命令：这条命令在提交之前切换了分支（git checkout/switch），提交会落在哪条分支要等切换真的发生才知道，分支归属无从核对。先单独运行切分支那条，再单独提交。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截提交：没能确定提交会落在哪个仓库或分支，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 目标仓库判不出，请改写成显式路径再提交：这条提交的仓库要到运行时才确定（命令行里的括号或复合语法关键词不成对），按会话目录判断会拿错仓库，分支归属无从核对。写成 cd /绝对路径 && git commit，或 git -C /绝对路径 commit（同一行里先写 W=/绝对路径 再用 \"$W\" 也认）。不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截提交：没能确定提交会落在哪个仓库或分支，命令未执行"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 分支所有权检查未能完成，未拦截：git 探测失败或超时（cwd=<root>），请自己 git rev-parse --abbrev-ref HEAD 确认当前分支。请自己确认没有别的会话在这条分支上干活，再决定要不要提交。"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_foreign_branch",
+     "key": "blocked_foreign_branch:aaaaaaaa-1111-4111-8111-<hex>:$X",
+     "variant": "unresolved",
+     "params": {
+      "branch": "$X"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    },
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_foreign_branch",
+     "key": "blocked_foreign_branch:aaaaaaaa-1111-4111-8111-<hex>:checkout",
+     "variant": "unresolved",
+     "params": {
+      "branch": "checkout"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    },
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_foreign_branch",
+     "key": "blocked_foreign_branch:aaaaaaaa-1111-4111-8111-<hex>:命令行里的括号或复合语法关键词不成对",
+     "variant": "unresolved",
+     "params": {
+      "branch": "命令行里的括号或复合语法关键词不成对"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "a_branch_switched_under_the_session": {
+   "answers": [
+    {
+     "systemMessage": "[AI Team OS] \u001b[33mmain 的分支已从 earlier 换成 master，可能有别的会话在用这个目录。对 Claude 说「查分支变更」\u001b[39m",
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 分支所有权警告：你在 <root>/main 首次提交时记录的分支是「earlier」，当前 HEAD 却是「master」。分支在你没留意时被换过（同一 checkout 被多方共用的典型征兆）。确认这就是你要提交的分支再继续；不是的话先 git checkout 回去。\nAI Team OS 刚在界面上向用户显示了以下提示（systemMessage 不进你的上下文，这里是原文）：[AI Team OS] main 的分支已从 earlier 换成 master，可能有别的会话在用这个目录。对 Claude 说「查分支变更」\n运行 git -C <仓库> reflog -n 10 和 git worktree list 查清是谁换的；不要自动切回；建议按多会话纪律另开独立的 worktree。\n用户问起或说出动作句时再处理，不必主动复述。"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[安全] 分支所有权警告：你在 <root>/main 首次提交时记录的分支是「earlier」，当前 HEAD 却是「master」。分支在你没留意时被换过（同一 checkout 被多方共用的典型征兆）。确认这就是你要提交的分支再继续；不是的话先 git checkout 回去。"
+     }
+    }
+   ],
+   "claims": {
+    "<root>/main": {
+     "aaaaaaaa-1111-4111-8111-<hex>": {
+      "branch": "earlier",
+      "ts": "<ts>",
+      "host": null,
+      "agent": ""
+     }
+    }
+   },
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "displayed": true,
+     "catalog_id": "branch_switched",
+     "key": "branch_switched:<hex>:earlier:master",
+     "variant": "",
+     "params": {
+      "repo": "main",
+      "ob": "earlier",
+      "nb": "master"
+     },
+     "session_id": "aaaaaaaa-1111-4111-8111-<hex>",
+     "event": "PreToolUse",
+     "language": "zh"
+    }
+   ]
+  },
+  "committing_on_a_branch_whose_holder_cannot_be_checked": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS BLOCK] 分支所有权冲突：<root>/main 的分支「master」由会话 aaaaaaaa-1111-4111-8111-<hex>认领（记于 2.0 小时前）。认领方是否还在无从核对（认领时没能核实它的 Claude Code 进程），认领有效到 <time>（本机时间）。你正要把提交落到别人的分支上（2026-07-10 就是这样丢过代码）。请先 git worktree add 开自己的隔离工作区再提交。只有确认对方已经不在（问用户），才运行下面这条命令释放它的认领（会留下记录），然后重新提交：\n<python> <hooks>/branch_claim.py release --checkout <root>/main --branch master --owner aaaaaaaa-1111-4111-8111-<hex> --by bbbbbbbb-2222-4222-8222-<hex>\n不要原样重放这条被拦的命令。",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "[AI Team OS] 已拦截提交：分支 master 正被另一个会话使用，命令未执行"
+     }
+    }
+   ],
+   "claims": {
+    "<root>/main": {
+     "aaaaaaaa-1111-4111-8111-<hex>": {
+      "branch": "master",
+      "ts": "<ts>",
+      "host": null,
+      "agent": ""
+     }
+    }
+   },
+   "notices": [
+    {
+     "uuid": "<hex>",
+     "kind": "local_notice",
+     "at": "<at>",
+     "ts": "<ts>",
+     "source": "workflow_reminder.py",
+     "catalog_id": "blocked_foreign_branch",
+     "key": "blocked_foreign_branch:bbbbbbbb-2222-4222-8222-<hex>:master",
+     "variant": "",
+     "params": {
+      "branch": "master"
+     },
+     "session_id": "bbbbbbbb-2222-4222-8222-<hex>",
+     "event": "PreToolUse",
+     "displayed": true,
+     "language": "zh"
+    }
+   ]
+  },
+  "dispatching": {
+   "answers": [
+    {},
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[AI Team OS] 本会话开始派工：几次工具调用能做完的自己做，多文件实施与长调试派给成员；派出后不空等，继续推进其他方向（最多 3 个）。并行派多个改代码的 agent 时，各建一个 .worktrees/<名字> 写进派工书。要持续盯产出可运行一次 /loop（每轮做什么见 <root>/home/work-account/loop.md）。"
+     }
+    },
+    {},
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS提醒] Workflow 运行已自动追踪成团队。仍需你做两件事：① task_create 把总任务上墙；② 在每个 workflow agent 的 prompt 里嵌回写指令（ToolSearch 加载 task_memo_add/report_save 后调用），否则内部产出不入 OS。模板见 skill /os-workflow。"
+     }
+    },
+    {},
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS提醒] Workflow 运行已自动追踪成团队。仍需你做两件事：① task_create 把总任务上墙；② 在每个 workflow agent 的 prompt 里嵌回写指令（ToolSearch 加载 task_memo_add/report_save 后调用），否则内部产出不入 OS。模板见 skill /os-workflow。"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": []
+  },
+  "a_named_agent_with_nothing_running": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS提醒] 当前无进行中任务。派 Agent 干活前先 task_create 把这件事上墙，否则产出无处记账。"
+     }
+    },
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS提醒] 当前无进行中任务。派 Agent 干活前先 task_create 把这件事上墙，否则产出无处记账。"
+     }
+    }
+   ],
+   "claims": {},
+   "notices": []
+  },
+  "a_named_agent_for_work_off_the_wall": {
+   "answers": [
+    {
+     "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "additionalContext": "[OS提醒] 此Agent工作未匹配到任务墙项（墙上有：用量平衡功能设计）。确认此工作已在任务墙登记？→ task_create 上墙"
+     }
+    },
+    {},
+    {}
+   ],
+   "claims": {},
+   "notices": []
+  }
+ }
+}

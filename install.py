@@ -207,10 +207,6 @@ PROCESS_HOOKS: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("SessionStart", "resume|fork", [
         ("session_bootstrap.py", "resume-tick", 5),
     ]),
-    # The guard: only the tools it can act on.
-    ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [
-        ("workflow_reminder.py", "PreToolUse", 5),
-    ]),
 ]
 
 # Every script the source install distributes, derived from the surface above so
@@ -227,9 +223,6 @@ HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "user_notice.py",  # the single exit for user-visible hook lines
     "hook_core.py",    # the one cleaner for quoted text injected into model context
     "hook_delivery.py",  # the one classified, ledgered POST to /api/hooks/event (I25)
-    "branch_claim.py",   # S5 branch claims: their store, liveness and release command
-    "teardown_guard.py",  # S4 teardown assessment: would tearing these targets down lose work
-    "shell_lexer.py",     # a Bash line as written, and which guards it is for (S3-S5, the watchdog)
     "managed_paths.py",   # the one link rule for every write and delete (design D8)
     "hook_versions.py",   # version folders, CURRENT, stubs: what the chain removal runs from beside itself
     "http_hooks.py",      # the hooks Claude Code posts to the service, and what keeps them from arriving
@@ -246,6 +239,9 @@ HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "permission_denied_recovery.py",
     "pre_compact_save.py",
     "deep_review_link.py",
+    # No longer registered either: the service judges tool calls (aiteam.api.cc_tool_guard). Sessions
+    # opened before the update still run it; it asks the service and prints the answer.
+    "workflow_reminder.py",
 )
 
 # Hooks that were retired from the manifest. Their runtime copies and settings.json
@@ -282,6 +278,7 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
 # a v1.19.0 desktop app.
 HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     *PROCESS_HOOKS,
+    ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [("workflow_reminder.py", "PreToolUse", 5)]),
     ("SubagentStart", "", [("inject_subagent_context.py", "", 10)]),
     ("UserPromptSubmit", "", [("context_tracker.py", "", 5), ("channel_unread.py", "leader-cc", 5),
                               ("agent_watermark.py", "user-prompt", 5)]),
@@ -310,10 +307,14 @@ RETIRED_COMMAND_FILES: tuple[str, ...] = (
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"
 
-# Files a plugin-synced flat chain carried besides the source install's own: the removal
-# entry, and a stale copy of the self-heal entry some machines still hold (W4). Only the
-# first switch to version folders reads this (design D7: the flat root is taken over by name).
-PLUGIN_CHAIN_FILES: tuple[str, ...] = ("uninstall_main_chain.py", "auto_install.py")
+# Files a flat chain held that this release does not install. Only the first switch to version
+# folders and the removal of a chain read this (design D7: the flat root is taken over by name).
+PLUGIN_CHAIN_FILES: tuple[str, ...] = (
+    # A chain the plugin synced: the removal entry, and a stale copy of the self-heal entry some machines hold (W4).
+    "uninstall_main_chain.py", "auto_install.py",
+    # A checkout between v1.17.1 and version folders: the guards, now the service's own (aiteam.services.tool_guard).
+    "branch_claim.py", "teardown_guard.py",
+)
 
 # Set when a step could not do its part (a registration file it may not or cannot write);
 # the run goes on with the rest and main() / the updater end with exit code 1.

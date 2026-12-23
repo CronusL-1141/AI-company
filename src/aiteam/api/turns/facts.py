@@ -43,8 +43,16 @@ class SubagentStart:
     teams: tuple[tuple[str, list[str]], ...] = ()  # (team, member names) of the session's teams
 
 
+class Refused(NamedTuple):
+    """A tool call that must not run."""
+
+    line: str         # why, as the user reads it; "" when it could not be had
+    explanation: str  # what the model is told
+
+
 class Answer(NamedTuple):
     said: Said = SILENT
+    refused: Refused | None = None  # a tool call about to run; nothing else is then said
     retry: bool | None = None  # a refused tool call: whether the model may repeat it
     # Awaited once the answer went out, with whether it reached the host: what was said is
     # on record only then, so that an answer nobody got is given again.

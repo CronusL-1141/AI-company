@@ -50,9 +50,6 @@ POSTED = {event for event, _matcher, _timeout in http_hooks.HTTP_HOOKS}
 SESSION = "6234d618-5148-4056-9fe2-c203dd62bcaf"
 SEARCHING = "asearching"
 WIDGET, REVIEW, REPORT = (f"{digit * 8}-dddd-eeee-ffff-{digit * 12}" for digit in "123")
-# The guard on PreToolUse has cases of its own.
-GUARD = "workflow_reminder.py"
-
 
 _MOMENT = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z?")
 _GENERATED_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -70,6 +67,7 @@ def heard(documents: list[dict], root: Path) -> dict:
         "user": lines(document["systemMessage"] for document in documents if "systemMessage" in document),
         "model": lines(part["additionalContext"] for part in specific if "additionalContext" in part),
         "retry": [part["retry"] for part in specific if "retry" in part],
+        "refused": lines(part["permissionDecisionReason"] for part in specific if "permissionDecision" in part),
     }
 
 
@@ -83,6 +81,8 @@ class Side:
         for folder in (self.project, self.transcript.parent, root / "home" / ".aiteam"):
             folder.mkdir(parents=True)
         self.transcript.write_text('{"type":"user","message":{"role":"user","content":"go"}}\n', encoding="utf-8")
+        # The first dispatch names it; without one here each side would find whatever its own code has beside it.
+        (self.config / "loop.md").write_text("看一遍产出", encoding="utf-8")
         (root / "home" / ".aiteam" / "wake_config.json").write_text('{"language_mode": "zh"}', encoding="utf-8")
         shutil.copy(database, root / "api.db")
         with sqlite3.connect(root / "api.db") as connection:
@@ -95,7 +95,8 @@ class Side:
             [sys.executable, str(self.hooks / script), *args], input=json.dumps(payload, ensure_ascii=False),
             capture_output=True, text=True, timeout=60, cwd=payload["cwd"],
             env={**self.api.env, "AITEAM_API_URL": api_url or self.api.url, "CLAUDE_CODE_ENTRYPOINT": "cli"})
-        assert done.returncode == 0, done.stderr
+        refused = '"permissionDecision": "deny"' in done.stdout
+        assert done.returncode == (2 if refused else 0), done.stderr
         if not done.stdout.strip():
             return {}
         try:
@@ -108,7 +109,7 @@ class Side:
         event, subject = payload["hook_event_name"], payload.get("tool_name") or payload.get("source") or ""
         run = [(script, arg) for name, matcher, entries in install.HOOK_SURFACE
                if name == event and re.fullmatch(matcher.replace("*", ".*") or ".*", subject)
-               for script, arg, _timeout in entries if script != GUARD]
+               for script, arg, _timeout in entries]
         run.sort(key=lambda entry: entry[0] != "send_event.py")  # a sub-agent's start is on record before it asks
         return heard([self.process(script, *filter(None, [arg]), payload=payload) for script, arg in run], self.root)
 
@@ -336,6 +337,11 @@ def turns(side: Side, deliver) -> dict[str, dict]:
     at(side, 921_000)
     said["context at 92%"] = event("UserPromptSubmit", prompt="再看一遍")
     dispatched(side)
+    said["secret file added"] = event("PreToolUse", tool_name="Bash", tool_use_id="toolu_secret",
+                                      tool_input={"command": "git add config/.env"})
+    for number in (1, 2):
+        said[f"dispatch {number}"] = event("PreToolUse", tool_name="Agent", tool_use_id=f"toolu_agent_{number}",
+                                           tool_input={"subagent_type": "builder", "prompt": "改完跑测试"})
     said["sub-agent with a task"] = event("SubagentStart", agent_id="abuilder1", agent_type="builder")
     said["sub-agent without one"] = event("SubagentStart", agent_id="aplain2", agent_type="审查员")
     denied = {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}, "tool_use_id": "toolu_denied"}
@@ -391,6 +397,8 @@ async def test_a_session_hears_the_same_from_the_service_as_from_its_own_process
     assert "codex-review" in text["unread mention"] or "未读" in text["unread mention"], text["unread mention"]
     assert "85.0%" in text["report, context at 85%"] and AGENT in text["report, context at 85%"]
     assert "CONTEXT CRITICAL" in text["context at 92%"]
+    assert new["secret file added"]["refused"] and "OS BLOCK" in text["secret file added"]
+    assert "本会话开始派工" in text["dispatch 1"] and "本会话开始派工" not in text["dispatch 2"]
     assert "第 3 条进展" in text["sub-agent with a task"] and "第 0 条进展" not in text["sub-agent with a task"]
     assert "尚未落库" not in text["sub-agent without one"] and "近期记录" not in text["sub-agent without one"]
     assert [new[step]["retry"] for step in ("passing denial", "same call denied again", "denied for good")] == [

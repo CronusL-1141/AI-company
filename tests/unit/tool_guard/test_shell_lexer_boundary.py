@@ -1,4 +1,4 @@
-"""shell_lexer's boundary (task a13520b9): the hook files use it through its public names alone, and it needs
+"""shell_lexer's boundary (task a13520b9): the guards use it through its public names alone, and it needs
 nothing of theirs. A name a caller reaches past __all__ for, or one with a leading underscore, is red here, and
 so is a public signature that names a private type."""
 
@@ -9,14 +9,12 @@ import pathlib
 
 import pytest
 
-from aiteam.hooks import workflow_reminder as wr
+from aiteam.services.tool_guard import shell_lexer as lx
+from aiteam.services.tool_guard import shell_names
 
-lx = wr._sibling("shell_lexer.py")
-
-_REPO = pathlib.Path(__file__).resolve().parents[3]
-_HOOK_DIRS = (_REPO / "src" / "aiteam" / "hooks", _REPO / "plugin" / "hooks")
 _MODULE = "shell_lexer"
-_LOADERS = frozenset({"_load_sibling", "_sibling"})
+_FILE = pathlib.Path(lx.__file__)
+_SRC = pathlib.Path(__file__).resolve().parents[3] / "src" / "aiteam"
 
 
 def _dotted(node: ast.AST) -> str:
@@ -30,35 +28,19 @@ def _dotted(node: ast.AST) -> str:
 
 
 def _is_module(dotted: str) -> bool:
-    """`shell_lexer` itself, bare or under its package (`aiteam.hooks.shell_lexer`)."""
+    """`shell_lexer` itself, bare or under its package (`aiteam.services.tool_guard.shell_lexer`)."""
     return dotted == _MODULE or dotted.endswith("." + _MODULE)
-
-
-def _loads_it(value: ast.AST | None) -> bool:
-    """`_load_sibling("shell_lexer.py")`, `_sibling(...)`, `wr._sibling(...)`, the file named by keyword too
-    (`filename="shell_lexer.py"`)."""
-    if not isinstance(value, ast.Call):
-        return False
-    loader = value.func.id if isinstance(value.func, ast.Name) else getattr(value.func, "attr", "")
-    named = [*value.args[:1], *(keyword.value for keyword in value.keywords)]
-    return loader in _LOADERS and any(isinstance(arg, ast.Constant) and arg.value == f"{_MODULE}.py"
-                                      for arg in named)
 
 
 def _module_names(tree: ast.Module) -> set[str]:
     """The dotted names a file reaches shell_lexer by: `import shell_lexer [as x]`, `import pkg.shell_lexer
-    [as x]`, `from . import shell_lexer [as x]`, `from pkg import shell_lexer [as x]`, `x = _load_sibling(
-    "shell_lexer.py")` (annotated or not)."""
+    [as x]`, `from . import shell_lexer [as x]`, `from pkg import shell_lexer [as x]`."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.asname or alias.name for alias in node.names if _is_module(alias.name))
         elif isinstance(node, ast.ImportFrom):
             names.update(alias.asname or alias.name for alias in node.names if alias.name == _MODULE)
-        elif isinstance(node, ast.Assign) and _loads_it(node.value):
-            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and _loads_it(node.value) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
     return names
 
 
@@ -71,8 +53,8 @@ def _names_used(source: str) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and _is_module(node.module):
             used.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.Attribute) and (_dotted(node.value) in modules or _loads_it(node.value)):
-            used.add(node.attr)  # off a name bound to it, or off the loading call itself
+        elif isinstance(node, ast.Attribute) and _dotted(node.value) in modules:
+            used.add(node.attr)
     return used
 
 
@@ -81,17 +63,16 @@ def _file_names_used(path: pathlib.Path) -> set[str]:
 
 
 def _callers() -> list[pathlib.Path]:
-    return [path for directory in _HOOK_DIRS for path in sorted(directory.glob("*.py"))
-            if path.name != f"{_MODULE}.py" and _file_names_used(path)]
+    return [path for path in sorted(_SRC.rglob("*.py")) if path != _FILE and _file_names_used(path)]
 
 
-def test_the_hook_reads_the_line_through_shell_lexer():
-    """Not vacuous: both copies of workflow_reminder are callers."""
-    assert {path.name for path in _callers()} >= {"workflow_reminder.py"}
-    assert len([path for path in _callers() if path.name == "workflow_reminder.py"]) == len(_HOOK_DIRS)
+def test_the_guards_read_the_line_through_shell_lexer():
+    """Not vacuous: the walk and every guard of a shell command are callers."""
+    assert {path.name for path in _callers()} >= {
+        "line_walk.py", "teardown_plan.py", "commit_guard.py", "secret_files.py", "judge.py"}
 
 
-@pytest.mark.parametrize("path", _callers(), ids=lambda path: f"{path.parent.parent.name}/{path.name}")
+@pytest.mark.parametrize("path", _callers(), ids=lambda path: path.name)
 def test_callers_use_its_public_names_alone(path):
     used = _file_names_used(path)
     private = sorted(name for name in used if name.startswith("_"))
@@ -104,19 +85,16 @@ def test_callers_use_its_public_names_alone(path):
 _PRIVATE_REACHES = [
     pytest.param("import shell_lexer as lx\nlx._Budget", id="bare-import"),
     pytest.param("import shell_lexer\nshell_lexer._Budget", id="bare-import-unaliased"),
-    pytest.param("import aiteam.hooks.shell_lexer as lx\nlx._Budget", id="package-import"),
-    pytest.param("import aiteam.hooks.shell_lexer\naiteam.hooks.shell_lexer._Budget", id="package-import-unaliased"),
+    pytest.param("import aiteam.services.tool_guard.shell_lexer as lx\nlx._Budget", id="package-import"),
+    pytest.param("import aiteam.services.tool_guard.shell_lexer\naiteam.services.tool_guard.shell_lexer._Budget",
+                 id="package-import-unaliased"),
     pytest.param("from . import shell_lexer as lx\nlx._Budget", id="relative-import"),
-    pytest.param("from aiteam.hooks import shell_lexer as lx\nlx._Budget", id="from-package-import"),
-    pytest.param("from aiteam.hooks import shell_lexer\nshell_lexer._Budget", id="from-package-import-unaliased"),
+    pytest.param("from aiteam.services.tool_guard import shell_lexer as lx\nlx._Budget", id="from-package-import"),
+    pytest.param("from aiteam.services.tool_guard import shell_lexer\nshell_lexer._Budget",
+                 id="from-package-import-unaliased"),
     pytest.param("from .shell_lexer import _Budget", id="relative-from-module"),
     pytest.param("from shell_lexer import _Budget", id="from-module"),
-    pytest.param("from aiteam.hooks.shell_lexer import _Budget", id="from-package-module"),
-    pytest.param('lx = _load_sibling("shell_lexer.py")\nlx._Budget', id="loader"),
-    pytest.param('lx: object = _load_sibling("shell_lexer.py")\nlx._Budget', id="annotated-loader"),
-    pytest.param('lx = wr._sibling("shell_lexer.py")\nlx._Budget', id="loader-of-another-module"),
-    pytest.param('lx = _load_sibling(filename="shell_lexer.py")\nlx._Budget', id="loader-by-keyword"),
-    pytest.param('_sibling("shell_lexer.py")._Budget', id="off-the-loading-call"),
+    pytest.param("from aiteam.services.tool_guard.shell_lexer import _Budget", id="from-package-module"),
 ]
 
 
@@ -131,7 +109,7 @@ def test_a_namesake_elsewhere_is_not_it():
 
 def _private_members() -> set[str]:
     """What shell_lexer's classes keep to themselves: their methods and attributes with one leading underscore."""
-    tree = ast.parse((_HOOK_DIRS[0] / f"{_MODULE}.py").read_text(encoding="utf-8"))
+    tree = ast.parse(_FILE.read_text(encoding="utf-8"))
     members: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name.startswith("_") and not node.name.startswith("__"):
@@ -148,7 +126,7 @@ def _members_touched(source: str) -> set[str]:
             and node.attr in own and _dotted(node.value) not in ("self", "cls")}
 
 
-@pytest.mark.parametrize("path", _callers(), ids=lambda path: f"{path.parent.parent.name}/{path.name}")
+@pytest.mark.parametrize("path", _callers(), ids=lambda path: path.name)
 def test_callers_touch_nothing_its_objects_keep_to_themselves(path):
     """What it hands out (Syntax, a Run, a Script) is used through what it offers: no caller reads the frames of
     the syntax, say, to tell a case pattern from a subshell itself."""
@@ -200,27 +178,25 @@ def _signature_annotations(where: str, function: ast.FunctionDef):
     yield f"{where} ->", _annotation_names(function.returns)
 
 
-@pytest.mark.parametrize("directory", _HOOK_DIRS, ids=lambda directory: directory.parent.name)
-def test_its_public_signatures_name_no_private_type(directory):
+def test_its_public_signatures_name_no_private_type():
     """What a caller is handed or hands in is public: a private type in a public signature (`reads(...,
     budget: "_Budget | None")`) is its internals leaking into the caller."""
-    tree = ast.parse((directory / f"{_MODULE}.py").read_text(encoding="utf-8"))
+    tree = ast.parse(_FILE.read_text(encoding="utf-8"))
     leaks = {where: sorted(name for name in names if name.startswith("_"))
              for where, names in _public_annotations(tree, set(lx.__all__))}
     assert not {where: names for where, names in leaks.items() if names}
 
 
 def test_it_imports_the_standard_library_alone():
-    """Loaded before the watchdog is armed (design §4.0): nothing of the hook, nothing that may hang."""
-    for directory in _HOOK_DIRS:
-        tree = ast.parse((directory / f"{_MODULE}.py").read_text(encoding="utf-8"))
-        imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
-                    for alias in node.names}
-        imported |= {node.module.split(".")[0] for node in ast.walk(tree)
-                     if isinstance(node, ast.ImportFrom) and node.module}
-        assert imported <= {"functools", "re", "typing"}, imported
+    """Reading a line touches nothing that may hang (design §4.0)."""
+    tree = ast.parse(_FILE.read_text(encoding="utf-8"))
+    imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
+                for alias in node.names}
+    imported |= {node.module.split(".")[0] for node in ast.walk(tree)
+                 if isinstance(node, ast.ImportFrom) and node.module}
+    assert imported <= {"functools", "re", "typing"}, imported
 
 
 def test_the_walks_variable_table_is_the_names_it_declares():
     """The reader asks the walk's names only what its own protocol says (shell_lexer.Names)."""
-    assert isinstance(wr._Names(), lx.Names)
+    assert isinstance(shell_names.Names(), lx.Names)

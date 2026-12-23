@@ -1,8 +1,8 @@
 """S4 worktree teardown guard (task 8fd94cd7): what the relaxation lets through and what it closes.
 
-Every case runs on real throwaway repositories. Blocks are driven through the
-hook's own local-guard entry (S3-S6), the way a PreToolUse call reaches them;
-probe counts are taken from the hook's own git runner. Batches follow the
+Every case runs on real throwaway repositories and through all the guards of a shell
+command (judge.Judging), the way a tool call reaches them; probe counts are taken from
+the one git runner they share (look.Look.git). Batches follow the
 design doc (docs/worktree-teardown-guard-design.md):
   A1 false allows closed      A2 messages say what and why   A3 timeouts say where the time went
   A4 probes merged            A5 a command the user can paste
@@ -10,21 +10,21 @@ design doc (docs/worktree-teardown-guard-design.md):
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
 import subprocess
-import sys
 import time
-from unittest.mock import patch
 
 import pytest
 from testlib import BACKGROUND_E2E_LINE, PATCH_AND_TEST_LINE
 
-from aiteam.hooks import workflow_reminder as wr
+from aiteam.services.tool_guard import commit_guard, judge, line_walk, look, teardown_guard, teardowns
+from aiteam.services.tool_guard import shell_lexer as lx
+from aiteam.services.tool_guard.verdicts import Limit, RefusedError
 
-lx = wr._sibling("shell_lexer.py")  # the line as written, the very module the hook reads it with
+from ._guarding import HOST, NO_HURRY, TOO_LATE, commit_targets, git_answered_by, judging, plan_teardowns, readings
+from ._guarding import guard as _guard
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -66,41 +66,22 @@ def _orphan_branch(repo, name: str) -> str:
     return sha
 
 
-class _ExitError(Exception):
-    pass
-
-
 def _commands(cmd: str, cwd) -> list:
-    """The simple commands of the line as its first reading walks them (_readings)."""
-    return wr._readings(cmd, str(cwd))[0].commands
+    """The simple commands of the line as its first reading walks them."""
+    return readings(cmd, cwd)[0].commands
 
 
-def _guard(cmd: str, cwd) -> tuple[bool, str, list[str]]:
-    """(blocked, the [OS BLOCK] text, advisories) for one Bash command at PreToolUse, all local guards on."""
-    event = {"tool_name": "Bash", "cwd": str(cwd), "hook_event_name": "PreToolUse",
-             "session_id": "s4-test", "tool_input": {"command": cmd}}
-    written: list[str] = []
+@pytest.fixture()
+def probes():
+    """The arguments of every git probe a guard starts, in order."""
+    calls: list[list[str]] = []
 
-    def _exit(code):
-        raise _ExitError(code)
+    def counted(args, cwd, real, **kwargs):
+        calls.append(list(args))
+        return real(args, cwd, **kwargs)
 
-    with patch.object(sys, "exit", side_effect=_exit), patch.object(sys.stderr, "write", side_effect=written.append):
-        try:
-            return False, "", wr._check_local_guards(event)
-        except _ExitError:
-            return True, " ".join(written), []
-
-
-class _CountingGit:
-    """The hook's own runner, counted."""
-
-    def __init__(self):
-        self.calls: list[list[str]] = []
-        self.real = wr._run_git_readonly
-
-    def __call__(self, args, cwd, **kwargs):
-        self.calls.append(list(args))
-        return self.real(args, cwd, **kwargs)
+    with git_answered_by(counted):
+        yield calls
 
 
 def _seconds(run, size: int) -> float:
@@ -251,21 +232,19 @@ class TestA2Messages:
 
 
 def test_a_timeout_names_the_load_and_every_probe(tmp_path):
-    from aiteam.hooks import teardown_guard as tg
-
     repo = _repo(tmp_path / "main")
     wt = _worktree(repo, ".worktrees/wt1", "wt1")
-    run = tg.Assessment(None, deadline=time.monotonic() + 60)
+    seen = look.Look(time.monotonic() + 60)
 
-    def spends_the_budget(args, cwd, **kwargs):
-        run.deadline = time.monotonic() - 1  # this probe took the rest of the budget
-        return wr._run_git_readonly(args, cwd, **kwargs)
+    def spends_the_budget(args, cwd, real, **kwargs):
+        answer = real(args, cwd, **kwargs)
+        seen.deadline = time.monotonic() - 1  # this probe took the rest of the budget
+        return answer
 
-    run._run = spends_the_budget
-    with pytest.raises(tg._BlockedError) as blocked:
-        run.teardowns([(str(wt), "删除 worktree")])
-    message = blocked.value.message
-    assert blocked.value.variant == "timeout"
+    with git_answered_by(spends_the_budget), pytest.raises(RefusedError) as refused:
+        teardown_guard.Assessment(seen, HOST, NO_HURRY).teardowns([(str(wt), "删除 worktree")])
+    message = refused.value.refusal.message
+    assert refused.value.refusal.variant == "timeout"
     assert "已完成的探测：rev-parse" in message and f"超时时正在评估：{wt}" in message
     assert "整机负载" in message and "核" in message
 
@@ -276,29 +255,25 @@ def test_a_timeout_names_the_load_and_every_probe(tmp_path):
 
 
 class TestA4ProbeEconomy:
-    def test_thirteen_merged_branches_take_three_probes(self, tmp_path, monkeypatch):
+    def test_thirteen_merged_branches_take_three_probes(self, tmp_path, probes):
         """13 branches cost 56 probes and ran past the budget on a loaded machine."""
         repo = _repo(tmp_path / "main")
         names = [f"b{i}" for i in range(13)]
         for name in names:
             _git(repo, "branch", name)
-        counting = _CountingGit()
-        monkeypatch.setattr(wr, "_run_git_readonly", counting)
         blocked, err, _ = _guard("git branch -D " + " ".join(names), repo)
         assert not blocked, err
-        assert len(counting.calls) <= 3, counting.calls
+        assert len(probes) <= 3, probes
 
-    def test_an_attached_clean_worktree_takes_three_blocking_probes(self, tmp_path, monkeypatch):
+    def test_an_attached_clean_worktree_takes_three_blocking_probes(self, tmp_path, probes):
         """Which worktree git takes the operand for, where its git state lives, its status; the note comes last."""
         repo = _repo(tmp_path / "main")
         wt = _worktree(repo, ".worktrees/wt1", "wt1")
-        counting = _CountingGit()
-        monkeypatch.setattr(wr, "_run_git_readonly", counting)
         blocked, err, notes = _guard(f"git worktree remove {wt}", repo)
         assert not blocked, err
-        first = [c[0] if c[0] != "--no-optional-locks" else c[1] for c in counting.calls[:3]]
-        assert first == ["worktree", "rev-parse", "status"], counting.calls
-        assert len(counting.calls) <= 5, counting.calls
+        first = [c[0] if c[0] != "--no-optional-locks" else c[1] for c in probes[:3]]
+        assert first == ["worktree", "rev-parse", "status"], probes
+        assert len(probes) <= 5, probes
         assert notes and "wt1" in notes[0]
 
     def test_one_orphan_among_many_is_still_named(self, tmp_path):
@@ -341,7 +316,7 @@ class TestA5PasteableCommand:
 
 def _plan(cmd: str, cwd) -> tuple[list[str], list[str], list[str]]:
     """(teardown directories and worktree operands, deleted refnames, undetermined reasons), nothing probed."""
-    plan = wr._plan_teardowns(cmd, str(cwd))
+    plan = plan_teardowns(cmd, cwd)
     targets = [t for t, _via in plan.teardowns] + [os.path.join(c, op) for c, op in plan.removals]
     return targets, [d[1] for d in plan.deletions], [reason for reason, _what in plan.undetermined]
 
@@ -428,15 +403,11 @@ class TestD5LiteralLoops:
         assert not blocked, err
 
     def test_s5_reads_the_commit_directory_through_the_loop(self, tmp_path):
-        from aiteam.hooks.workflow_reminder import _commit_targets
-
-        targets = _commit_targets(f"for d in {tmp_path}; do git -C $d commit -m x; done", "/base")
+        targets = commit_targets(f"for d in {tmp_path}; do git -C $d commit -m x; done", "/base")
         assert targets == [{"cwd": str(tmp_path), "unresolved": "", "after_switch": False}]
 
     def test_s5_still_sees_a_branch_switch_in_an_unrolled_body(self, tmp_path):
-        from aiteam.hooks.workflow_reminder import _commit_targets
-
-        targets = _commit_targets("for b in topic; do git checkout $b; done; git commit -m x", str(tmp_path))
+        targets = commit_targets("for b in topic; do git checkout $b; done; git commit -m x", str(tmp_path))
         assert targets[0]["after_switch"] is True
 
 
@@ -528,7 +499,7 @@ class TestD3LinksAndCollapsedDirectories:
         (wt / "data").mkdir()
         for i in range(6):
             (wt / "data" / f"l{i}").symlink_to(repo)
-        monkeypatch.setattr(wr._sibling("teardown_guard.py"), "_WALK_LIMIT", 5)
+        monkeypatch.setattr(teardown_guard, "_WALK_LIMIT", 5)
         blocked, err, _ = _guard(f"git worktree remove {wt}", repo)
         assert blocked and "data/" in err
 
@@ -590,9 +561,7 @@ class TestD1RepositoryManifest:
 
     @pytest.mark.parametrize("entry", [".", "*", "**", "**/", "../var", "/var", "var/*.db", "a/../var", "./var"])
     def test_entries_that_would_cover_too_much_are_refused(self, entry):
-        from aiteam.hooks import teardown_guard as tg
-
-        manifest = tg._parse_manifest([f"{entry}\n# note\n\nvar/cache\n**/out/\n"])
+        manifest = teardown_guard._parse_manifest([f"{entry}\n# note\n\nvar/cache\n**/out/\n"])
         assert manifest.refused == (entry,)
         assert manifest.exact == ("var/cache",) and manifest.anywhere == (("out",),)
 
@@ -634,14 +603,12 @@ def _with_remote(tmp_path):
 
 
 class TestD4PlainDeleteFastPath:
-    def test_attached_and_merged_takes_two_probes(self, tmp_path, monkeypatch):
+    def test_attached_and_merged_takes_two_probes(self, tmp_path, probes):
         repo = _repo(tmp_path / "main")
         _git(repo, "branch", "topic")
-        counting = _CountingGit()
-        monkeypatch.setattr(wr, "_run_git_readonly", counting)
         blocked, err, _ = _guard("git branch -d topic", repo)
         assert not blocked, err
-        assert [c[0] for c in counting.calls] == ["rev-parse", "symbolic-ref"], counting.calls
+        assert [c[0] for c in probes] == ["rev-parse", "symbolic-ref"], probes
         assert _deleted(repo, "-d", "topic")
 
     def test_attached_and_unmerged_passes_and_git_refuses_it(self, tmp_path):
@@ -769,16 +736,15 @@ class TestReview1Rework:
         blocked, err, _ = _guard("git worktree remove --force b/twin", repo)
         assert not blocked, err
 
-    def test_a_worktree_list_that_cannot_be_read_blocks(self, tmp_path, monkeypatch):
+    def test_a_worktree_list_that_cannot_be_read_blocks(self, tmp_path):
         repo = _repo(tmp_path / "main")
         _worktree(repo, ".worktrees/wt1", "wt1")
-        real = wr._run_git_readonly
 
-        def no_list(args, cwd, **kwargs):
-            return (wr._GIT_UNAVAILABLE, "") if args[:2] == ["worktree", "list"] else real(args, cwd, **kwargs)
+        def no_list(args, cwd, real, **kwargs):
+            return (look.DID_NOT_RUN, "") if args[:2] == ["worktree", "list"] else real(args, cwd, **kwargs)
 
-        monkeypatch.setattr(wr, "_run_git_readonly", no_list)
-        blocked, err, _ = _guard("git worktree remove wt1", repo)
+        with git_answered_by(no_list):
+            blocked, err, _ = _guard("git worktree remove wt1", repo)
         assert blocked and "无法" in err
 
     def test_refs_deleted_from_two_directories_of_one_repository_cannot_vouch_for_each_other(self, tmp_path):
@@ -843,33 +809,25 @@ class TestReview1Rework:
         assert refs == ["refs/heads/clean"] and not undetermined, (refs, undetermined)
 
     def test_s5_does_not_take_a_skipped_loop_for_the_commit_directory(self, tmp_path):
-        from aiteam.hooks.workflow_reminder import _commit_targets
-
         cmd = f'w=/elsewhere; true ||\nfor w in {tmp_path}; do :; done; git -C "$w" commit -m x'
-        assert _commit_targets(cmd, "/base")[0]["unresolved"]
+        assert commit_targets(cmd, "/base")[0]["unresolved"]
 
     def test_s5_reads_the_commit_directory_in_a_loop_body_after_and(self, tmp_path):
-        from aiteam.hooks.workflow_reminder import _commit_targets
-
-        targets = _commit_targets(f"cd /x && for d in {tmp_path}; do git -C $d commit -m x; done", "/base")
+        targets = commit_targets(f"cd /x && for d in {tmp_path}; do git -C $d commit -m x; done", "/base")
         assert targets == [{"cwd": str(tmp_path), "unresolved": "", "after_switch": False}]
 
     def test_s5_does_not_trust_printf_v(self, tmp_path):
-        from aiteam.hooks.workflow_reminder import _commit_targets
-
         cmd = f'W={tmp_path}; printf -v W %s /elsewhere; git -C "$W" commit -m x'
-        assert _commit_targets(cmd, "/base")[0]["unresolved"]
+        assert commit_targets(cmd, "/base")[0]["unresolved"]
 
     def test_a_walk_stops_reading_a_directory_at_the_limit(self, tmp_path, monkeypatch):
-        from aiteam.hooks import teardown_guard as tg
-
         big = tmp_path / "big"
         big.mkdir()
         for i in range(200):
             (big / f"f{i}").write_text("x")
-        monkeypatch.setattr(tg, "_WALK_LIMIT", 5)
+        monkeypatch.setattr(teardown_guard, "_WALK_LIMIT", 5)
         read = []
-        real_scandir = tg.os.scandir
+        real_scandir = teardown_guard.os.scandir
 
         class Counting:
             def __init__(self, path):
@@ -889,11 +847,11 @@ class TestReview1Rework:
             def close(self):
                 self.it.close()
 
-        monkeypatch.setattr(tg.os, "scandir", Counting)
-        assert tg._tally(str(big))[2] is True
+        monkeypatch.setattr(teardown_guard.os, "scandir", Counting)
+        assert teardown_guard._tally(str(big))[2] is True
         assert len(read) <= 6, len(read)
         read.clear()
-        holdings = tg._Holdings(str(tmp_path), lambda: tg._parse_manifest([]))
+        holdings = teardown_guard._Holdings(str(tmp_path), lambda: teardown_guard._parse_manifest([]))
         assert holdings._walk("big", ignored=True) == ["big"]
         assert len(read) <= 6, len(read)
 
@@ -931,14 +889,17 @@ class TestReview2Rework:
 
     def test_an_operand_git_may_read_but_the_guard_cannot_blocks(self, tmp_path):
         """A worktree operand the guard resolves to nothing, unless git would find nothing either."""
-        from aiteam.hooks import teardown_guard as tg
-
         repo = _repo(tmp_path / "main")
         _worktree(repo, ".worktrees/wt1", "wt1")
-        verdict = tg.assess([], [], removals=[(str(repo), ">/dev/null")], git=wr._run_git_readonly)
-        assert verdict["block"] and verdict["block"]["variant"] == "unverified", verdict
-        verdict = tg.assess([], [], removals=[(str(repo), "no-such-worktree")], git=wr._run_git_readonly)
-        assert verdict["block"] is None, verdict
+
+        def assess(operand: str) -> list[str]:
+            return teardown_guard.assess(look.Look(), [], [], removals=[(str(repo), operand)], host=HOST,
+                                         limit=NO_HURRY, why="")
+
+        with pytest.raises(RefusedError) as refused:
+            assess(">/dev/null")
+        assert refused.value.refusal.variant == "unverified"
+        assert assess("no-such-worktree") == []
 
     @pytest.mark.parametrize("cmd", [
         pytest.param('for w in clean; do IFS= read -r w <<< protected; git branch -D "$w"; done', id="prefixed-read"),
@@ -951,10 +912,8 @@ class TestReview2Rework:
         assert "refs/heads/clean" not in refs and undetermined, (refs, undetermined)
 
     def test_s5_knows_a_prefixed_read(self, tmp_path):
-        from aiteam.hooks.workflow_reminder import _commit_targets
-
         cmd = f'W={tmp_path}; IFS= read -r W <<< /elsewhere; git -C "$W" commit -m x'
-        assert _commit_targets(cmd, "/base")[0]["unresolved"]
+        assert commit_targets(cmd, "/base")[0]["unresolved"]
 
     def test_a_prefixed_cd_still_moves_the_directory(self, tmp_path):
         repo = _repo(tmp_path / "main")
@@ -992,12 +951,12 @@ class TestReview3Rework:
         "bisect start", "commit --amend -m x", "worktree add --detach ../w x", "pull --rebase",
     ])
     def test_every_head_mover_is_seen(self, tmp_path, mover):
-        plan = wr._plan_teardowns(f"git {mover}; git branch -d topic", str(tmp_path))
+        plan = plan_teardowns(f"git {mover}; git branch -d topic", tmp_path)
         assert plan.deletions[0][3] is False, plan.deletions
 
     @pytest.mark.parametrize("other", ["status", "checkout -- README.md", "log -1", "fetch"])
     def test_commands_that_leave_head_alone_keep_it(self, tmp_path, other):
-        plan = wr._plan_teardowns(f"git {other}; git branch -d topic", str(tmp_path))
+        plan = plan_teardowns(f"git {other}; git branch -d topic", tmp_path)
         assert plan.deletions[0][3] is True, plan.deletions
 
     # -- rule 2: one way to undo quotes and escapes; only ~ and ~/ expand --
@@ -1017,7 +976,7 @@ class TestReview3Rework:
         assert undetermined, undetermined
 
     def test_home_is_still_read(self, tmp_path):
-        plan = wr._plan_teardowns("git worktree remove ~/w", str(tmp_path))
+        plan = plan_teardowns("git worktree remove ~/w", tmp_path)
         assert plan.removals == [(str(tmp_path), os.path.expanduser("~/w"))] and not plan.undetermined
 
     # -- rule 3: one normalization of the command word --
@@ -1116,8 +1075,8 @@ class TestReview4Rework:
 
     def test_submodule_update_takes_the_fast_path_away_inside_submodules_only(self, tmp_path):
         (tmp_path / "sub").mkdir()
-        inside = wr._plan_teardowns(f"git submodule update --init; git -C {tmp_path}/sub branch -d x", str(tmp_path))
-        here = wr._plan_teardowns("git submodule update --init; git branch -d x", str(tmp_path))
+        inside = plan_teardowns(f"git submodule update --init; git -C {tmp_path}/sub branch -d x", tmp_path)
+        here = plan_teardowns("git submodule update --init; git branch -d x", tmp_path)
         assert inside.deletions[0][3] is False and here.deletions[0][3] is True
 
     # -- rule 3: a directory-changing wrapper moves every command, rm included --
@@ -1223,12 +1182,11 @@ class TestReview5Rework:
         for i in range(40):
             _fill(wt / "data" / f"d{i}", "a", "b")
         clock = [0.0]
-        tg_mod = wr._sibling("teardown_guard.py")
-        for module in (wr, tg_mod):
+        for module in (look, teardown_guard):
             monkeypatch.setattr(module, "os", _SlowOs(clock, 0.05))
+        for module in (look, judge):
             monkeypatch.setattr(module, "time", _FakeTime(clock))
-        monkeypatch.setattr(wr, "_hook_deadline", 3.5)
-        blocked, err, _ = _guard(f"git worktree remove {wt}", repo)
+        blocked, err, _ = _guard(f"git worktree remove {wt}", repo, Limit(host_s=5, answer_s=3.5))
         assert blocked and "超时" in err and "卡在" in err, err
         assert clock[0] <= 3.5 + 0.1, clock[0]
 
@@ -1238,7 +1196,7 @@ class TestReview5Rework:
                                        "submodule -q foreach x"])
     def test_options_before_the_action_word_are_skipped(self, tmp_path, mover):
         (tmp_path / "sub").mkdir()
-        plan = wr._plan_teardowns(f"git {mover}; git -C {tmp_path}/sub branch -d x", str(tmp_path))
+        plan = plan_teardowns(f"git {mover}; git -C {tmp_path}/sub branch -d x", tmp_path)
         assert plan.deletions[0][3] is False, plan.deletions
 
     def test_git_subcommand_reads_the_action_word(self):
@@ -1350,7 +1308,7 @@ class TestHugeLines:
 
         def took(cmd: str) -> float:
             started = time.perf_counter()
-            wr._plan_teardowns(cmd, str(tmp_path))
+            plan_teardowns(cmd, tmp_path)
             return time.perf_counter() - started
 
         base = min(took(plain) for _ in range(2))
@@ -1410,14 +1368,14 @@ class TestWhereACdLeavesTheShell:
         assert blocked and "未提交" in err and str(home / "wt") in err, err
 
     def test_s5_takes_a_bare_cd_home(self, tmp_path, home):
-        assert [c["cwd"] for c in wr._commit_targets("cd && git commit -m x", str(tmp_path))] == [str(home)]
+        assert [c["cwd"] for c in commit_targets("cd && git commit -m x", str(tmp_path))] == [str(home)]
 
     @pytest.mark.parametrize("wrapper", ["env", "env -i", "nohup", "exec"])
     def test_cd_run_as_an_external_program_leaves_the_shell_where_it_is(self, tmp_path, home, wrapper):
         """macOS has /usr/bin/cd: `env cd x` runs it in a child and the shell never moves."""
         blocked, err, _ = _guard(f"{wrapper} cd {tmp_path / 'elsewhere'}; rm -rf wt", home)
         assert blocked and "未提交" in err, err
-        targets = wr._commit_targets(f"{wrapper} cd {tmp_path / 'elsewhere'}; git commit -m x", str(home))
+        targets = commit_targets(f"{wrapper} cd {tmp_path / 'elsewhere'}; git commit -m x", str(home))
         assert targets == [{"cwd": str(home), "unresolved": "", "after_switch": False}]
 
     @pytest.mark.parametrize("wrapper", ["command", "command -p", "builtin", "time"])
@@ -1477,7 +1435,7 @@ class TestWhereACdLeavesTheShell:
         _dirty_worktree_at(base / "sub")
         blocked, err, _ = _guard('V=sub; cd "$V" && rm -rf wt', base)
         assert blocked and "未提交" in err and str(base / "sub" / "wt") in err, err
-        assert wr._commit_targets('V=sub; cd "$V" && git commit -m x', str(base))[0]["cwd"] == str(base / "sub")
+        assert commit_targets('V=sub; cd "$V" && git commit -m x', str(base))[0]["cwd"] == str(base / "sub")
 
     def test_a_known_value_that_is_not_there_cannot_place_a_git_command(self, tmp_path):
         repo = _repo(tmp_path / "main")
@@ -1491,7 +1449,7 @@ class TestWhereACdLeavesTheShell:
     ])
     def test_s5_still_blocks_where_the_place_is_unknown(self, tmp_path, cmd, token):
         repo = _repo(tmp_path / "main")
-        assert [c["unresolved"] for c in wr._commit_targets(cmd, str(repo))] == [token]
+        assert [c["unresolved"] for c in commit_targets(cmd, str(repo))] == [token]
         blocked, err, _ = _guard(cmd, repo)
         assert blocked and "目标仓库判不出" in err, err
 
@@ -1560,7 +1518,7 @@ class TestAPlaceThatCannotBeJudged:
         """`git init` there earlier in the same && chain: the commit lands in a repository nobody can have claimed."""
         repo = _repo(tmp_path / "main")
         cmd = make + ("fresh commit -m x" if make.endswith("-C ") else "git commit -m x")
-        assert wr._commit_targets(cmd, str(repo)) == []
+        assert commit_targets(cmd, str(repo)) == []
         blocked, err, _ = _guard(cmd, repo)
         assert not blocked, err
 
@@ -1581,7 +1539,7 @@ class TestAPlaceThatCannotBeJudged:
     def test_s5_judges_a_place_that_is_there_as_it_stands(self, tmp_path, cmd):
         repo = _repo(tmp_path / "main")
         (repo / "there").mkdir()
-        assert [c["cwd"] for c in wr._commit_targets(cmd, str(repo))] == [str(repo / "there")]
+        assert [c["cwd"] for c in commit_targets(cmd, str(repo))] == [str(repo / "there")]
         blocked, err, _ = _guard(cmd, repo)
         assert not blocked, err
 
@@ -1626,7 +1584,7 @@ class TestAPlaceThatCannotBeJudged:
     def test_s5_judges_a_new_place_by_the_repository_above_it(self, tmp_path, cmd):
         """git looks for the repository from the closest directory that is there: the commit lands in it."""
         repo = _repo(tmp_path / "main")
-        assert [(c["cwd"], c["unresolved"]) for c in wr._commit_targets(cmd, str(repo))] == [(str(repo), "")]
+        assert [(c["cwd"], c["unresolved"]) for c in commit_targets(cmd, str(repo))] == [(str(repo), "")]
 
     @pytest.mark.parametrize("sep", _SEPARATORS)
     @pytest.mark.parametrize("cmd", [
@@ -1657,10 +1615,8 @@ class TestAPlaceThatCannotBeJudged:
         pytest.param('echo "git commit" > note.txt', (), id="quoted-command"),
         pytest.param("ls -la", (), id="neither"),
     ])
-    def test_the_guards_due_are_read_from_command_words(self, tmp_path, cmd, due):
-        payload = {"tool_name": "Bash", "hook_event_name": "PreToolUse", "cwd": str(tmp_path),
-                   "tool_input": {"command": cmd}}
-        assert tuple(wr._guards_due(payload)) == due
+    def test_the_guards_due_are_read_from_command_words(self, cmd, due):
+        assert tuple(lx.guards_due(cmd)) == due
 
     def test_a_commit_where_the_place_is_there_is_still_judged(self, tmp_path):
         repo = _repo(tmp_path / "main")
@@ -1732,14 +1688,14 @@ class TestPlaceTable:
         """The row's command with `args`, read by the guard of that column alone: on a line both read (a shell line
         neither can read), S4 answers first, and S5's own conclusion is the row's other column."""
         repo, plain, toplevel = layout
-        other = "_check_commit_branch_ownership" if args == _S4_ARGS else "_check_worktree_teardown_guard"
-        monkeypatch.setattr(wr, other, lambda *_args: [])
+        if args == _S4_ARGS:
+            monkeypatch.setattr(commit_guard, "check", lambda *_args: ([], []))
+        else:
+            monkeypatch.setattr(teardowns, "check", lambda *_args: [])
         monkeypatch.setenv("HOME", str(plain))
         data = tmp_path / "data"
         data.mkdir()
         monkeypatch.setenv("AITEAM_DATA_DIR", str(data))
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-        monkeypatch.delenv("CLAUDE_PID", raising=False)
         claim = {"branch": "master", "ts": time.time() - 7200, "host": None, "agent": ""}
         (data / "branch-claims.json").write_text(json.dumps({"claims": {toplevel: {"agent-OTHER": claim}}}))
         cmd = template.replace("{repo}", str(repo)).replace("{plain}", str(plain)).replace("ARGS", args)
@@ -1811,12 +1767,12 @@ class TestReadingTable:
 
     @pytest.mark.parametrize(("template", "reading", "s4", "_s5"), _reading_table())
     def test_s4_in_one_reading(self, place_layout, monkeypatch, tmp_path, template, reading, s4, _s5):
-        monkeypatch.setattr(wr, "_READINGS", (_DIALECTS[reading],), raising=False)
+        monkeypatch.setattr(line_walk, "_READINGS", (_DIALECTS[reading],))
         _assert_s4(TestPlaceTable._run(place_layout, monkeypatch, tmp_path, template, _S4_ARGS), s4)
 
     @pytest.mark.parametrize(("template", "reading", "_s4", "s5"), _reading_table())
     def test_s5_in_one_reading(self, place_layout, monkeypatch, tmp_path, template, reading, _s4, s5):
-        monkeypatch.setattr(wr, "_READINGS", (_DIALECTS[reading],), raising=False)
+        monkeypatch.setattr(line_walk, "_READINGS", (_DIALECTS[reading],))
         _assert_s5(TestPlaceTable._run(place_layout, monkeypatch, tmp_path, template, _S5_ARGS), s5)
 
     @pytest.mark.parametrize(("template", "s4", "_s5"), _both_readings_table())
@@ -1850,7 +1806,6 @@ class TestOneReading:
     """Which guard reads a line comes from the command positions of the one linear reading (design §3.5),
     the same with the deadline gone: a word handed to another command is no command."""
 
-    @pytest.mark.parametrize("expired", [pytest.param(False, id="in-time"), pytest.param(True, id="deadline-gone")])
     @pytest.mark.parametrize(("cmd", "s4", "s5"), [
         pytest.param('git commit -m "fix the branch, rm the worktree"', False, True, id="words-in-a-message"),
         pytest.param('grep "rm" -r .', False, False, id="quoted-pattern"),
@@ -1868,11 +1823,8 @@ class TestOneReading:
         pytest.param("cat x.sh | bash", False, False, id="script-from-a-pipe"),
         pytest.param("git commit -m x && git branch -d topic", True, True, id="both"),
     ])
-    def test_the_guards_a_line_is_for(self, tmp_path, monkeypatch, cmd, s4, s5, expired):
-        if expired:
-            monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() - 1)
-        due = wr._guards_due({"tool_name": "Bash", "hook_event_name": "PreToolUse", "cwd": str(tmp_path),
-                              "tool_input": {"command": cmd}})
+    def test_the_guards_a_line_is_for(self, cmd, s4, s5):
+        due = lx.guards_due(cmd)
         assert ("S4" in due, "S5" in due) == (s4, s5), due
 
     def test_a_quoted_rm_pattern_in_a_dirty_worktree_tears_nothing_down(self, tmp_path):
@@ -1907,7 +1859,7 @@ class TestOneReading:
         assert "S4" not in lx.guards_due(f"{chain}git branch -D topic")
         blocked, err, _ = _guard(f"{chain}git branch -D topic", repo)
         assert not blocked, err
-        assert wr._commit_targets(f"{chain}git commit -m x", str(repo)) == []
+        assert commit_targets(f"{chain}git commit -m x", str(repo)) == []
 
     def test_a_here_string_is_no_heredoc(self, tmp_path):
         repo = _repo(tmp_path / "main")
@@ -1915,10 +1867,9 @@ class TestOneReading:
         blocked, err, _ = _guard("bash <<<EOF\nEOF\ngit branch -D topic", repo)
         assert blocked and "只能从这条引用到达" in err, err
 
-    def test_with_the_deadline_gone_a_commit_message_does_not_make_the_line_s4s(self, tmp_path, monkeypatch):
+    def test_with_the_deadline_gone_a_commit_message_does_not_make_the_line_s4s(self, tmp_path):
         repo = _repo(tmp_path / "main")
-        monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() - 1)
-        blocked, err, warnings = _guard('git commit -m "fix the branch, rm the worktree"', repo)
+        blocked, err, warnings = _guard('git commit -m "fix the branch, rm the worktree"', repo, TOO_LATE)
         assert not blocked and any("未能完成，未拦截" in w for w in warnings), (err, warnings)
 
 
@@ -1961,25 +1912,8 @@ class TestWordsAndHeredocs:
 
 
 # ---------------------------------------------------------------------------
-# Task a13520b9: files holding nothing, through the real hook file
+# Task a13520b9: files holding nothing
 # ---------------------------------------------------------------------------
-
-
-def _hook_script(cmd: str, cwd, home) -> tuple[int, str, str]:
-    """(exit code, the model's text, stderr) of the real hook file run as Claude Code runs it: a fresh
-    interpreter, the call on stdin, the event in argv, HOME and the data directory isolated."""
-    data = os.path.join(str(home), ".aiteam")
-    os.makedirs(data, exist_ok=True)
-    env = dict(os.environ, HOME=str(home), AITEAM_DATA_DIR=data, AITEAM_API_URL="http://127.0.0.1:9",
-               CLAUDE_CONFIG_DIR=os.path.join(str(home), ".claude"))
-    env.pop("CLAUDE_PLUGIN_ROOT", None)
-    body = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s4-script",
-            "hook_event_name": "PreToolUse", "cwd": str(cwd)}
-    proc = subprocess.run([sys.executable, wr.__file__, "PreToolUse"], input=json.dumps(body).encode(),
-                          capture_output=True, cwd=str(cwd), env=env, timeout=30)
-    out = proc.stdout.decode()
-    context = json.loads(out)["hookSpecificOutput"].get("additionalContext", "") if out.strip() else ""
-    return proc.returncode, context, proc.stderr.decode()
 
 
 class TestEmptyFiles:
@@ -1995,10 +1929,10 @@ class TestEmptyFiles:
         (wt / "notes.txt").touch()
         (wt / "new").mkdir()
         (wt / "new" / "a.txt").touch()
-        rc, context, err = _hook_script(f"git worktree remove --force {wt}", repo, tmp_path / "home")
-        assert rc == 0, err
+        blocked, err, notes = _guard(f"git worktree remove --force {wt}", repo)
+        assert not blocked, err
         for name in (".env", "data/cache.db", "notes.txt", "new/a.txt"):
-            assert f"{name}（空文件）" in context, context
+            assert f"{name}（空文件）" in "\n".join(notes), notes
         assert wt.is_dir()  # read only
 
     @pytest.mark.parametrize(("name", "says"), [
@@ -2011,8 +1945,8 @@ class TestEmptyFiles:
         wt = _worktree(repo, ".worktrees/wt1", "wt1")
         (wt / "empty.txt").touch()
         (wt / name).write_text("x")
-        rc, context, err = _hook_script(f"git worktree remove --force {wt}", repo, tmp_path / "home")
-        assert rc == 2 and says in err and name in err, (context, err)
+        blocked, err, notes = _guard(f"git worktree remove --force {wt}", repo)
+        assert blocked and says in err and name in err, err
 
     def test_an_empty_file_in_an_ignored_directory_beside_a_real_one(self, tmp_path):
         repo = _repo(tmp_path / "main")
@@ -2025,8 +1959,8 @@ class TestEmptyFiles:
         assert blocked and "data/rows.csv" in err and "data/empty.csv" not in err, err
 
 
-class TestSecondReviewThroughTheRealHook:
-    """The second review's two misses, through the real hook file: each ran the teardown unassessed."""
+class TestSecondReview:
+    """The second review's two misses: each ran the teardown unassessed."""
 
     @staticmethod
     def _dirty(tmp_path):
@@ -2040,15 +1974,15 @@ class TestSecondReviewThroughTheRealHook:
     ])
     def test_a_worktree_removal_whose_action_is_a_variable_is_assessed(self, tmp_path, cmd):
         repo, wt = self._dirty(tmp_path)
-        rc, context, err = _hook_script(cmd, repo, tmp_path / "home")
-        assert rc == 2 and "未提交/未跟踪变更" in err and "scratch.txt" in err, (context, err)
+        blocked, err, notes = _guard(cmd, repo)
+        assert blocked and "未提交/未跟踪变更" in err and "scratch.txt" in err, err
         assert (wt / "scratch.txt").is_file()
 
     def test_a_branch_deletion_whose_option_is_a_variable_is_assessed(self, tmp_path):
         repo = _repo(tmp_path / "main")
         sha = _orphan_branch(repo, "topic")
-        rc, context, err = _hook_script('A=-D; git branch "$A" topic', repo, tmp_path / "home")
-        assert rc == 2 and sha[:7] in err and "无法找回" in err, (context, err)
+        blocked, err, notes = _guard('A=-D; git branch "$A" topic', repo)
+        assert blocked and sha[:7] in err and "无法找回" in err, err
         assert _git(repo, "rev-parse", "topic") == sha
 
     @pytest.mark.parametrize("cmd", [
@@ -2060,24 +1994,24 @@ class TestSecondReviewThroughTheRealHook:
         """What hands rm its operands at runtime (xargs' upstream, find's words) is read the way an rm operand is
         (_container_in): `.worktrees` counts there as `.claude/worktrees` does."""
         repo, wt = self._dirty(tmp_path)
-        rc, context, err = _hook_script(cmd, repo, tmp_path / "home")
-        assert rc == 2 and "交给它的命令提到了 .worktrees" in err, (context, err)
+        blocked, err, notes = _guard(cmd, repo)
+        assert blocked and "交给它的命令提到了 .worktrees" in err, err
         assert (wt / "scratch.txt").is_file()
 
-    @pytest.mark.parametrize(("cmd", "rc"), [
-        pytest.param("printf '%s\\n' build | xargs rm -rf", 0, id="xargs-fed-elsewhere"),
-        pytest.param("cd .worktrees/dirty && printf '%s\\n' build | xargs rm -rf", 0,
+    @pytest.mark.parametrize(("cmd", "due_a_refusal"), [
+        pytest.param("printf '%s\\n' build | xargs rm -rf", False, id="xargs-fed-elsewhere"),
+        pytest.param("cd .worktrees/dirty && printf '%s\\n' build | xargs rm -rf", False,
                      id="xargs-fed-elsewhere-on-a-line-naming-dot-worktrees"),
-        pytest.param('ls .worktrees; rm -rf "$T"', 0, id="runtime-target-on-a-line-naming-dot-worktrees"),
-        pytest.param('ls .claude/worktrees; rm -rf "$T"', 2, id="runtime-target-on-a-line-naming-claude-worktrees"),
+        pytest.param('ls .worktrees; rm -rf "$T"', False, id="runtime-target-on-a-line-naming-dot-worktrees"),
+        pytest.param('ls .claude/worktrees; rm -rf "$T"', True, id="runtime-target-on-a-line-naming-claude-worktrees"),
     ])
-    def test_the_line_heuristic_stays_as_it_was(self, tmp_path, cmd, rc):
+    def test_the_line_heuristic_stays_as_it_was(self, tmp_path, cmd, due_a_refusal):
         """Only what feeds an executor's rm counts `.worktrees`; a line that merely names it does not, and
         `.claude/worktrees` named anywhere still does (design §3.4, D8: 21 days of real commands with
         `.worktrees` in the line heuristic added 11 blocks, all on scratch directories)."""
         repo, _wt = self._dirty(tmp_path)
-        got, context, err = _hook_script(cmd, repo, tmp_path / "home")
-        assert got == rc, (context, err)
+        blocked, err, _ = _guard(cmd, repo)
+        assert blocked is due_a_refusal, err
 
     # The third review: what xargs or find puts into rm's words is an operand only known at runtime whatever else
     # rm is given, so what feeds it is read even when its fixed operands can be. The fourth: only what they do
@@ -2099,8 +2033,8 @@ class TestSecondReviewThroughTheRealHook:
     ])
     def test_rm_handed_targets_beside_fixed_operands_blocks(self, tmp_path, cmd):
         repo, wt = self._dirty(tmp_path)
-        rc, context, err = _hook_script(cmd.format(scratch=tmp_path / "build"), repo, tmp_path / "home")
-        assert rc == 2 and "交给它的命令提到了 .worktrees" in err, (context, err)
+        blocked, err, notes = _guard(cmd.format(scratch=tmp_path / "build"), repo)
+        assert blocked and "交给它的命令提到了 .worktrees" in err, err
         assert (wt / "scratch.txt").is_file()
 
     @pytest.mark.parametrize("cluster", ["-eJ", "-iJ", "-lJ"])
@@ -2108,8 +2042,8 @@ class TestSecondReviewThroughTheRealHook:
         """The sixth review: GNU takes the J of `-eJ`, `-iJ`, `-lJ` as -e's, -i's, -l's own value; read as BSD's
         -J, it swallowed the next word, rm, and S4 never saw the removal."""
         repo, wt = self._dirty(tmp_path)
-        rc, context, err = _hook_script(f"xargs {cluster} rm -rf .worktrees/dirty", repo, tmp_path / "home")
-        assert rc == 2 and "未提交/未跟踪变更" in err, (context, err)
+        blocked, err, notes = _guard(f"xargs {cluster} rm -rf .worktrees/dirty", repo)
+        assert blocked and "未提交/未跟踪变更" in err, err
         assert (wt / "scratch.txt").is_file()
 
     @pytest.mark.parametrize("cmd", [
@@ -2122,8 +2056,8 @@ class TestSecondReviewThroughTheRealHook:
     def test_rm_handed_targets_from_elsewhere_passes(self, tmp_path, cmd):
         repo, wt = self._dirty(tmp_path)
         (wt / "node_modules" / ".cache" / "x").mkdir(parents=True)
-        rc, context, err = _hook_script(cmd.format(scratch=tmp_path / "build"), repo, tmp_path / "home")
-        assert rc == 0, (context, err)
+        blocked, err, notes = _guard(cmd.format(scratch=tmp_path / "build"), repo)
+        assert not blocked, err
 
 
 def _due_rows(guard: str, args: str) -> list:
@@ -2203,58 +2137,29 @@ _TEARDOWNS = [
 ]
 
 
-def _main_in_process(cmd: str, cwd, monkeypatch) -> tuple[int, str, str]:
-    """(exit code, stdout, stderr) of the hook's entry run in this process on one Bash line at PreToolUse: its
-    shared state, the API and its output kept apart."""
-    data = cwd / "data"
-    data.mkdir(exist_ok=True)
-    monkeypatch.setattr(wr, "_hook_deadline", None)  # restored at teardown whatever main() leaves
-    monkeypatch.setattr(wr, "_supervisor_state_file", lambda: str(data / "supervisor-state.json"))
-    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9")  # refused at once, never the real API
-    out, err = io.TextIOWrapper(io.BytesIO()), io.TextIOWrapper(io.BytesIO())
-    monkeypatch.setattr(sys, "stdout", out)
-    monkeypatch.setattr(sys, "stderr", err)
-    event = {"tool_name": "Bash", "session_id": "s4-main", "cwd": str(cwd), "hook_event_name": "PreToolUse",
-             "tool_input": {"command": cmd}}
-    code = 0
-    try:
-        wr.main(raw=json.dumps(event).encode())
-    except SystemExit as exc:
-        code = exc.code
-    out.seek(0)
-    err.seek(0)
-    return code, out.read(), err.read()
+def _unanswered(cmd: str, cwd):
+    """The answer given for a judgement that has not begun when its time is over."""
+    return judging(cmd, cwd).out_of_time()
 
 
-def _both_stages(cmd: str, cwd) -> tuple[dict, dict, int]:
-    """(what the main flow is told, what the watchdog judged, its exit code) for one Bash line: the main flow
-    asks once this file has loaded, the watchdog while it is still loading (design §4.0)."""
-    payload = {"tool_name": "Bash", "hook_event_name": "PreToolUse", "cwd": str(cwd), "tool_input": {"command": cmd}}
-    lx._due.cache_clear()  # each stage reads the line itself: one cached answer would make them agree by construction
-    after = wr._guards_due(payload)
-    lx._due.cache_clear()
-    dog = wr._Watchdog()  # its step says it is still loading: the main flow never told it what the line is for
-    dog.raw = json.dumps(payload).encode()
-    _out, _err, code = dog._answer()
-    return after, dog.due, code
-
-
-class TestOneQuestionBeforeAndAfterLoading:
-    """Which guards a line is for has one answer (shell_lexer.guards_due), asked by the main flow and by the
-    watchdog alike, the rest of the hook loaded or not (design §4.0, task a13520b9). One corpus feeds both."""
+class TestAnswerWhenTimeIsOver:
+    """A judgement that has come to nothing in time is answered for by what the line is (shell_lexer.guards_due,
+    design §4.0, task a13520b9): a teardown is refused, anything else goes on."""
 
     @pytest.mark.parametrize(("cmd", "s4"), [*_due_rows("S4", _S4_ARGS), *[pytest.param(*p.values, True, id=p.id)
                                                                           for p in _TEARDOWNS],
                                              *[pytest.param(*p.values, False, id=p.id) for p in _NOT_TEARDOWNS]])
-    def test_s4_is_due_alike_before_and_after_loading(self, tmp_path, cmd, s4):
-        after, before, code = _both_stages(cmd, tmp_path)
-        assert ("S4" in after) is s4, (cmd, after)
-        assert before == after and (code == 2) is s4, (cmd, before, code)
+    def test_only_a_teardown_is_refused(self, tmp_path, cmd, s4):
+        assert ("S4" in lx.guards_due(cmd)) is s4, cmd
+        refusal = _unanswered(cmd, tmp_path).refusal
+        assert (refusal is not None and refusal.variant == "timeout") is s4, (cmd, refusal)
 
     @pytest.mark.parametrize(("cmd", "_s5"), _due_rows("S5", _S5_ARGS))
-    def test_s5_is_due_alike_before_and_after_loading(self, tmp_path, cmd, _s5):
-        after, before, _code = _both_stages(cmd, tmp_path)
-        assert "S5" in after and before == after, (cmd, after, before)
+    def test_a_commit_goes_on_with_its_reminder(self, tmp_path, cmd, _s5):
+        due, judgement = lx.guards_due(cmd), _unanswered(cmd, tmp_path)
+        assert "S5" in due, cmd
+        if "S4" not in due:
+            assert judgement.refusal is None and "未能完成，未拦截" in judgement.advice[-1], (cmd, judgement)
 
     @pytest.mark.parametrize(("cmd", "says"), [
         pytest.param("git branch -D topic", "git branch 带删除参数（-D）", id="branch"),
@@ -2268,58 +2173,50 @@ class TestOneQuestionBeforeAndAfterLoading:
                      id="branch-option-from-a-variable"),
     ])
     def test_the_timeout_says_what_made_the_line_a_teardown(self, tmp_path, cmd, says):
-        payload = {"tool_name": "Bash", "hook_event_name": "PreToolUse", "cwd": str(tmp_path),
-                   "tool_input": {"command": cmd}}
-        dog = wr._Watchdog()
-        dog.raw = json.dumps(payload).encode()
-        _out, err, code = dog._answer()
-        assert code == 2 and "卡在：载入守卫代码" in err.decode() and f"判为拆除的依据：{says}。" in err.decode(), err
+        message = _unanswered(cmd, tmp_path).refusal.message
+        assert "卡在：开始评估之前" in message and f"判为拆除的依据：{says}。" in message, message
 
-    def test_a_timeout_while_the_line_is_read_says_what_made_it_a_teardown(self, tmp_path, monkeypatch):
+    def test_a_timeout_while_the_line_is_read_says_what_made_it_a_teardown(self, tmp_path):
         """The budget is gone before the walk's first step: S4 stops reading the line and says why it read it."""
         repo = _repo(tmp_path / "main")
         wt = _worktree(repo, ".worktrees/wt1", "wt1")
-        monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() - 1)
-        blocked, err, _ = _guard(f"git worktree remove {wt}", repo)
+        blocked, err, _ = _guard(f"git worktree remove {wt}", repo, TOO_LATE)
         assert blocked and "超时" in err and "（卡在：读命令行）" in err, err
         assert "判为拆除的依据：git worktree remove。" in err, err
 
     def test_a_reader_that_fails_leaves_the_words_on_the_line_to_decide(self, monkeypatch):
-        """A defect in reading the line: the guards whose words it names are due, before loading and after alike
-        (the watchdog used to let such a line through in silence)."""
+        """A defect in reading the line: the guards whose words it names are due."""
         def broken(*_args, **_kwargs):
             raise RecursionError("reading too deep")
 
         monkeypatch.setattr(lx, "_line_parts", broken)  # the one cut of a line, whoever reads it
         cmd = "git branch -D topic"
-        after, before, code = _both_stages(cmd, "/tmp")
         lx._due.cache_clear()
-        assert after == before == {"S4": "读这一行时出错（RecursionError），按行里的词算"}, (after, before)
-        assert code == 2
+        assert lx.guards_due(cmd) == {"S4": "读这一行时出错（RecursionError），按行里的词算"}
+        assert _unanswered(cmd, "/tmp").refusal is not None
+        lx._due.cache_clear()
         assert lx.guards_due("ls -la") == {}  # no guard's words: nothing to read, nothing to fail
 
-    @pytest.mark.parametrize(("cmd", "code", "says"), [
-        pytest.param("git branch -D topic", 2, "拒绝本次 worktree/分支拆除：读这条命令时出错（RecursionError）",
+    @pytest.mark.parametrize(("cmd", "refused", "says"), [
+        pytest.param("git branch -D topic", True, "拒绝本次 worktree/分支拆除：读这条命令时出错（RecursionError）",
                      id="s4-blocks"),
-        pytest.param("git commit -m done", 0, "分支所有权检查未能完成，未拦截：读命令行时出错（RecursionError）",
+        pytest.param("git commit -m done", False, "分支所有权检查未能完成，未拦截：读命令行时出错（RecursionError）",
                      id="s5-says-it-did-not-finish"),
     ])
-    def test_the_main_flow_answers_a_reader_that_fails_as_the_watchdog_does(self, tmp_path, monkeypatch, cmd, code,
-                                                                            says):
-        """The same defect once the hook has loaded: each guard read the line again for its plan and let the
-        error out, the hook died with a traceback, and the call it was asked about ran (a hook that fails lets
-        it through). Each answers as the watchdog does when time runs out: S4 blocks, S5 says it did not finish."""
+    def test_a_reader_that_fails_is_answered_as_time_running_out_is(self, tmp_path, monkeypatch, cmd, refused, says):
+        """The error must not get out of the judgement: a hook that fails lets its tool call run. S4 refuses,
+        S5 says it did not finish."""
         def broken(*_args, **_kwargs):
             raise RecursionError("reading too deep")
 
         monkeypatch.setattr(lx, "_line_parts", broken)
         lx._due.cache_clear()
-        got, out, err = _main_in_process(cmd, tmp_path, monkeypatch)
+        blocked, err, notes = _guard(cmd, tmp_path)
         lx._due.cache_clear()
-        assert got == code and says in out + err, (got, out, err)
+        assert blocked is refused and says in err + "\n".join(notes), (err, notes)
 
     def test_a_line_over_the_cap_is_due_by_its_words_unread(self, monkeypatch):
-        """Past MAX_LINE the line is not read, so no crafted line costs the watchdog its margin (design §4.0)."""
+        """Past MAX_LINE the line is not read, so no crafted line costs the answer its margin (design §4.0)."""
         monkeypatch.setattr(lx, "_parts", lambda *_args, **_kwargs: pytest.fail("read a line over the cap"))
         lx._due.cache_clear()
         cmd = "cat <<'EOF'\n" + "x" * lx.MAX_LINE + "\nEOF\ngit commit -m done"
@@ -2334,7 +2231,7 @@ class TestOneQuestionBeforeAndAfterLoading:
     def test_a_line_nested_up_to_the_cap_costs_a_few_plain_readings(self, opening, closing):
         """Nested arithmetic once recursed to the interpreter's limit, rescanning what was left at every level
         (53 s on the development machine), and a shell handed its line through a substitution read each level
-        twice over, again at every level below (41 s): what the watchdog asks once time is out must fit its
+        twice over, again at every level below (41 s): what is asked once time is out must fit the answer's
         margin (design §4.0). Measured against one reading of a plain line as long, so it holds on any machine."""
         levels = (lx.MAX_LINE - 100) // (len(opening) + len(closing))
         nested = "rm -rf x; " + opening * levels + "y" + closing * levels
@@ -2360,7 +2257,7 @@ class TestOneQuestionBeforeAndAfterLoading:
     ])
     def test_a_crafted_line_up_to_the_cap_costs_a_few_plain_readings(self, crafted):
         """What is read before a judgment is charged (the whole line, its heredocs written out as the words they
-        become, each command of it) must not cost the watchdog its margin either (design §4.0)."""
+        become, each command of it) must not cost the answer its margin either (design §4.0)."""
         line = crafted((lx.MAX_LINE - 200) // 2)
         plain = "rm -rf x; echo " + "a" * (len(line) - 15)
 
@@ -2375,10 +2272,8 @@ class TestOneQuestionBeforeAndAfterLoading:
         lx._due.cache_clear()
 
     def test_a_line_no_guard_reads_is_neither_walked_nor_assessed(self, tmp_path, monkeypatch):
-        """No reading for S4 or S5 (S3 reads every Bash line on its own), and no assessment module asked for."""
-        walked, loaded = [], []
-        real_readings, real_sibling = wr._line_readings, wr._sibling
-        monkeypatch.setattr(wr, "_line_readings", lambda cmd, cwd: walked.append(cmd) or real_readings(cmd, cwd))
-        monkeypatch.setattr(wr, "_sibling", lambda name: loaded.append(name) or real_sibling(name))
+        """No reading for S4 or S5 (S3 reads every shell command on its own), and nothing assessed."""
+        monkeypatch.setattr(line_walk, "_read_each_way", lambda *_args: pytest.fail("walked a line no guard reads"))
+        monkeypatch.setattr(teardown_guard, "assess", lambda *_args, **_kwargs: pytest.fail("assessed it"))
         blocked, err, _ = _guard(BACKGROUND_E2E_LINE, tmp_path)
-        assert not blocked and walked == [] and "teardown_guard.py" not in loaded, (err, walked, loaded)
+        assert not blocked, err

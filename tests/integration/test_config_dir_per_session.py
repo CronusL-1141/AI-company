@@ -173,3 +173,18 @@ def test_a_session_starts_notices_are_judged_in_its_own_folder(machine, monkeypa
     _hook(machine, profile_a, "session_bootstrap.py",
           {"session_id": SESSIONS["a"][0], "source": "startup", "cwd": str(machine.tmp)})
     assert len(stale_notices()) == 1
+
+
+def test_a_refused_call_is_explained_in_the_language_of_the_sessions_own_folder(machine, monkeypatch):
+    """settings.json per posted event: the modules that word the answer read the folder the request is bound to."""
+    profiles, _project_id = _two_sessions(machine, monkeypatch)
+    lines = {}
+    for name, language in (("a", "chinese"), ("b", "english")):
+        (profiles[name] / "settings.json").write_text(json.dumps({"language": language}), encoding="utf-8")
+        session_id, _pid = SESSIONS[name]
+        answer = machine.client.post("/api/hooks/cc", json={
+            "session_id": session_id, "hook_event_name": "PreToolUse", "cwd": str(machine.tmp),
+            "transcript_path": str(profiles[name] / "projects" / _slug(machine.tmp) / f"{session_id}.jsonl"),
+            "tool_name": "Bash", "tool_use_id": f"toolu_{name}", "tool_input": {"command": "git add .env"}}).json()
+        lines[name] = answer["hookSpecificOutput"]["permissionDecisionReason"]
+    assert not lines["a"].isascii() and lines["b"].isascii(), lines

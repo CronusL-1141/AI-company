@@ -58,7 +58,7 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
   是 Codex 面（注册面由 `surface.py` 单一真相源渲染出 `hooks.json` 与 `hook-trust.lock`，
   I15/I17）。两个 harness 的事件名、工具名形态与授信模型都不同，合表只会让每一次 Codex
   改动都落到一个 CC 分发文件上。
-- **CC 只有会话启动与守卫起进程**。其余 15 种事件注册成 `type: "http"`，
+- **CC 只有会话启动起进程**。其余 15 种事件注册成 `type: "http"`，
   Claude Code 把原始载荷直接 POST 到 `/api/hooks/cc`，响应体就是该事件的 hook 输出。
   归一、裁剪与渲染在 `api/cc_hook_adapter.py`，两件原先各起一个进程的后续（子 agent 水位、
   deep review 关联）在 `api/cc_tool_followups.py`；要落库的事件之后仍走同一个 `HookTranslator`。
@@ -75,7 +75,9 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
     `plugin/hooks/hooks.json` 里没有这些项：插件用户由自愈写入，两处都登记会各跑一次。
   - 每项都带一个 `command` 字段，写的是它顶替的旧命令：Claude Code 不读它，旧版安装器
     靠它认出并清掉这些项，回退时不会留下多余的注册。
-  - 守卫与会话启动仍是进程 hook。
+  - 工具执行之前的守卫与提醒在 `services/tool_guard/` 判定，只有一份，入参是显式事实，不认任何宿主的
+    字段名；`api/cc_tool_guard.py` 把 CC 的载荷变成这些事实，把结论写成回答。判定与记录同时进行，
+    超过时限由服务替它回答：明写的拆除命令拒绝，其他放行。服务连不上时不拦任何命令。
 - **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
   事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。
   - v1.19.0 桌面版自己更新时，执行更新的是旧程序：它照旧把每个事件登记成一个进程，照常送达。

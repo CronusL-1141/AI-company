@@ -28,7 +28,17 @@ from aiteam.api.routes.context import ContextResolveResponse
 from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload
 from aiteam.types import Task, TaskStatus
 
-from ._notice_fakes import PLUGIN_HOOKS, REFUSED_URL, FakeApi, data_dir, hook_env, output, owed_starts, run_hook
+from ._notice_fakes import (
+    PLUGIN_HOOKS,
+    REFUSED_URL,
+    FakeApi,
+    data_dir,
+    hook_env,
+    output,
+    owed_starts,
+    run_hook,
+    tool_answer,
+)
 
 PROJECT = "p-slim"
 MEMORIES = [
@@ -122,17 +132,11 @@ def _pre_compact(home: Path, wall: Wall, session: str = "s1", event: str = "PreC
         assert result.stdout == "", "neither event prints anything"
 
 
-def _dispatch_payload(home: Path, session: str = "s1", **extra) -> dict:
-    return {"session_id": session, "cwd": str(home), "tool_name": "Agent", "hook_event_name": "PreToolUse",
-            "tool_input": {"model": "opus", "description": "d", "prompt": "do it",
-                           "subagent_type": "general-purpose"}, **extra}
-
-
-def _dispatch(home: Path, wall: Wall, session: str = "s1", env: dict | None = None, **extra) -> str:
-    result = run_hook("workflow_reminder.py", _dispatch_payload(home, session, **extra),
-                      env or _env(home, wall), "PreToolUse", cwd=home)
-    assert result.returncode == 0, result.stderr
-    return _context(output(result.stdout))
+def _dispatch(home: Path, session: str = "s1", **extra) -> str:
+    return _context(tool_answer(
+        {"session_id": session, "cwd": str(home), "tool_name": "Agent", "hook_event_name": "PreToolUse",
+         "tool_input": {"model": "opus", "description": "d", "prompt": "do it", "subagent_type": "general-purpose"},
+         **extra}, home))
 
 
 def _closed_stdout(script: str, payload: dict, env: dict, *args: str, cwd: Path) -> int:
@@ -372,38 +376,35 @@ def test_a_resume_short_of_the_memories_brings_them_alone(home, wall):
 # §6.7 -------------------------------------------------------------------------
 def test_the_dispatch_hint_comes_with_the_first_dispatch_of_each_context(home, wall):
     _start(home, wall, "startup")
-    first = _dispatch(home, wall)
+    first = _dispatch(home)
     assert HINT in first and "/loop" in first and "派出后不空等" in first
-    assert HINT not in _dispatch(home, wall)
+    assert HINT not in _dispatch(home)
     _start(home, wall, "resume")
-    assert HINT not in _dispatch(home, wall), "a resume keeps the context the hint is in"
+    assert HINT not in _dispatch(home), "a resume keeps the context the hint is in"
     _pre_compact(home, wall)
     _start(home, wall, "compact")
-    assert HINT in _dispatch(home, wall), "the compaction took the hint away"
-    assert HINT not in _dispatch(home, wall)
+    assert HINT in _dispatch(home), "the compaction took the hint away"
+    assert HINT not in _dispatch(home)
     _start(home, wall, "clear")
-    assert HINT in _dispatch(home, wall), "/clear starts a new context"
+    assert HINT in _dispatch(home), "/clear starts a new context"
 
 
 def test_a_subagents_own_dispatch_leaves_the_hint_to_the_session(home, wall):
     _start(home, wall, "startup")
-    assert HINT not in _dispatch(home, wall, agent_id="sub-1")
-    assert HINT in _dispatch(home, wall)
-
-
-def test_a_hint_that_never_reached_the_host_is_given_back(home, wall):
-    _start(home, wall, "startup")
-    _closed_stdout("workflow_reminder.py", _dispatch_payload(home), _env(home, wall), "PreToolUse", cwd=home)
-    assert HINT in _dispatch(home, wall)
+    assert HINT not in _dispatch(home, agent_id="sub-1")
+    assert HINT in _dispatch(home)
 
 
 def test_the_loop_prompt_path_is_cleaned_before_it_is_quoted(home, wall, tmp_path):
     plugin = tmp_path / "plug\u202ein\u200broot"
-    (plugin / "loop.md").parent.mkdir(parents=True)
+    plugin.mkdir()
     (plugin / "loop.md").write_text("maintenance", encoding="utf-8")
-    env = _env(home, wall, CLAUDE_PLUGIN_ROOT=str(plugin))
+    registry = home / ".claude" / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir()
+    registry.write_text(json.dumps({"plugins": {"ai-team-os@ai-team-os": [{"installPath": str(plugin)}]}}),
+                        encoding="utf-8")
     _start(home, wall, "startup")
-    hint = _dispatch(home, wall, env=env)
+    hint = _dispatch(home)
     assert HINT in hint and "/loop（每轮做什么见 " in hint and "loop.md" in hint
     assert "\u202e" not in hint and "\u200b" not in hint
 

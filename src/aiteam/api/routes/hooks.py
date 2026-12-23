@@ -12,22 +12,33 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aiteam.api import background_jobs, cc_config_scope, cc_hook_adapter, cc_tool_followups, cc_turns, hook_ingest
+from aiteam.api import (
+    background_jobs,
+    cc_config_scope,
+    cc_hook_adapter,
+    cc_tool_followups,
+    cc_tool_guard,
+    cc_turns,
+    hook_ingest,
+)
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.contract import declared_answer
 from aiteam.api.deps import get_hook_translator, get_repository
 from aiteam.api.hook_copies import HookEntry
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
-from aiteam.api.middleware import note_hook_ingest
+from aiteam.api.middleware import database_slot, note_hook_ingest
 from aiteam.api.turns import denial
 from aiteam.api.turns.facts import Answer
 from aiteam.clock import utc_now
+from aiteam.hooks import workflow_reminder
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.tool_guard.verdicts import Limit
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.text_safety import clean_text
@@ -214,10 +225,61 @@ async def receive_claude_code_hook(
     ``aiteam.api.turns``, after the event is on record. Whatever goes wrong is logged and counted
     ("failed" in ``GET /api/hooks/ingest-stats``), and the answer is still an empty
     object: an error status would only put a red line in the user's session.
+
+    A tool about to run is judged first and foremost (``cc_tool_guard``): see ``_before_a_tool``.
     """
     payload = await _raw_payload(request)
     if payload is None:
-        return cc_hook_adapter.HookResponse(request, {}, None)
+        return cc_hook_adapter.HookResponse(request, "", Answer())
+    event_name, answer = payload["hook_event_name"], Answer()
+    if event_name == cc_tool_guard.EVENT:
+        answer = await _before_a_tool(payload, request, translator)
+    else:
+        with _counted("database"):
+            async with database_slot(request):
+                answer = await _received(payload, request, translator, repo)
+    return cc_hook_adapter.HookResponse(request, event_name, answer)
+
+
+# How long an answer about a tool waits for the event to be on record, from its arrival. The
+# next event of the call then finds it there; a database that is slower is not waited for.
+_RECORD_WAIT_S = 4.0
+_recording: set[asyncio.Task[None]] = set()
+
+
+async def _before_a_tool(payload: dict, request: Request, translator: HookTranslator) -> Answer:
+    """Judge the tool call and record it, side by side: a busy database must not hold up the judgement."""
+    loop = asyncio.get_running_loop()
+    arrived = loop.time()
+    folder = await hook_ingest.folder_of(payload)
+    answer = Answer()
+    with cc_config_scope.bound(folder):
+        recording = asyncio.create_task(_record(payload, request, translator, folder))
+        _recording.add(recording)  # it may outlive this request, and the loop keeps no hold of it
+        recording.add_done_callback(_recording.discard)
+        with _counted("tool guard"):
+            answer = await cc_tool_guard.answer(payload, request.app)
+    await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+    return answer
+
+
+async def _record(payload: dict, request: Request, translator: HookTranslator, folder: Path | None) -> None:
+    with _counted(payload["hook_event_name"]):
+        async with database_slot(request):
+            await _take(payload, translator, folder)
+
+
+async def _take(payload: dict, translator: HookTranslator, folder: Path | None) -> dict | None:
+    """Handle the payload as the event the forwarding script used to send; None when there is nothing to record."""
+    event = await asyncio.to_thread(cc_hook_adapter.normalize, payload)
+    if event is None:
+        return None
+    data = HookEventPayload.model_validate(event).event()
+    return await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
+
+
+async def _received(payload: dict, request: Request, translator: HookTranslator, repo: StorageRepository) -> Answer:
+    """Record an event that is not about a tool to come, and say what there is to say about it."""
     event_name = payload["hook_event_name"]
     folder = await hook_ingest.folder_of(payload)
     answer, taken = Answer(), None
@@ -226,9 +288,8 @@ async def receive_claude_code_hook(
             if event_name in cc_turns.UNRECORDED:
                 await cc_config_scope.keep(payload.get("session_id"),
                                            cc_config_scope.folder_of_transcript(payload.get("transcript_path")))
-            elif (event := await asyncio.to_thread(cc_hook_adapter.normalize, payload)) is not None:
-                data = HookEventPayload.model_validate(event).event()
-                taken = await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
+            else:
+                taken = await _take(payload, translator, folder)
         if taken is not hook_ingest.COPY:
             with _counted(f"{event_name} answer"):
                 answer = await cc_turns.answer(payload, await request.body(), folder, repo)
@@ -237,7 +298,25 @@ async def receive_claude_code_hook(
                     answer = Answer(await cc_tool_followups.watermark(payload))
                 with _counted("deep review link"):
                     await cc_tool_followups.link_deep_review(payload, request.app)
-    return cc_hook_adapter.HookResponse(request, cc_hook_adapter.render(event_name, answer), answer.sent)
+    return answer
+
+
+@router.post("/cc/guard", **declared_answer(ClaudeHookOutput))
+async def judge_tool_call(
+    request: Request,
+    answer_within: float = Query(workflow_reminder.ANSWER_S, gt=0, le=workflow_reminder.ANSWER_S),
+) -> cc_hook_adapter.HookResponse:
+    """Judge a tool call for a session that still runs the guard as a process (``hooks/workflow_reminder.py``).
+
+    The raw payload in, the hook's output back, as ``/api/hooks/cc`` answers it; nothing is
+    recorded, that session's own forwarding script sends the event. Kept for one release.
+    """
+    payload = await _raw_payload(request)
+    answer = Answer()
+    if payload is not None:
+        with _counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
+            answer = await cc_tool_guard.answer(payload, request.app, Limit(workflow_reminder.HOST_S, answer_within))
+    return cc_hook_adapter.HookResponse(request, cc_tool_guard.EVENT, answer)
 
 
 async def _raw_payload(request: Request) -> dict | None:

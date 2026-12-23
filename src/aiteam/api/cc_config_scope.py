@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import urllib.parse
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
@@ -56,10 +57,15 @@ from pathlib import Path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from aiteam.clock import utc_now
+from aiteam.hooks import hook_core
 from aiteam.paths import bind_cc_config_dir, unbind_cc_config_dir
 from aiteam.storage.cc_session_config_dirs import CcSessionConfigDirStore
 
 logger = logging.getLogger(__name__)
+
+# The hook modules the API uses (user_notice, agent_watermark) find hook_core under the name it has
+# beside them as scripts; one they loaded for themselves would not know what is bound here.
+sys.modules["hook_core"] = hook_core
 
 HEADER = "X-CC-Config-Dir"
 SESSION_HEADER = "X-CC-Session-Id"

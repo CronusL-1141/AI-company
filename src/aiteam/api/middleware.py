@@ -14,6 +14,8 @@ import logging
 import math
 import re
 import time
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import ClientDisconnect, Request
@@ -23,7 +25,7 @@ from aiteam.api.guardrails import LONE_SURROGATE_DETAIL, check_dict
 from aiteam.api.request_ledger import request_ledger
 from aiteam.clock import utc_now
 from aiteam.diagnostics import record_event
-from aiteam.hooks import http_hooks
+from aiteam.hooks import http_hooks, workflow_reminder
 from aiteam.surrogates import has_lone_surrogate
 
 logger = logging.getLogger(__name__)
@@ -55,7 +57,8 @@ _MAX_RAW_HOOK_BYTES = 16 * 1024 * 1024
 # 早已只标记不拦（用户 2026-09-23 裁定，任务墙 d3e0d6bb）；标记一直没有读者，扫描连同
 # 第二次解析请求体一起去掉（架构优化第 3 批，任务 c1ab91a7）。上限见 _body_limit。
 # 方法与路径都精确匹配：GET/PUT/PATCH、/api/hooks/eventx、/api/hooks/diagnose_denial 不在内。
-_UNSCANNED_ROUTES = frozenset({("POST", "/api/hooks/event"), ("POST", http_hooks.PATH)})
+_UNSCANNED_ROUTES = frozenset(
+    {("POST", "/api/hooks/event"), ("POST", http_hooks.PATH), ("POST", workflow_reminder.PATH)})
 
 # Routes the hooks, or Claude Code for them, POST to. A lone surrogate in their body is replaced by U+FFFD in
 # the request model (aiteam.types.SurrogateTolerantBody; the consent route, which has
@@ -66,6 +69,7 @@ HOOK_SOURCED_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     ("POST", re.compile(pattern)) for pattern in (
         r"/api/hooks/event",
         re.escape(http_hooks.PATH),
+        re.escape(workflow_reminder.PATH),
         r"/api/hooks/diagnose_denial",
         r"/api/notices/pending",
         r"/api/notices/consent",
@@ -168,12 +172,48 @@ _slow_hook_log = _SlowHookLog()
 
 
 def _is_hook_ingest(request: Request) -> bool:
-    """One of the two entries hook events arrive at; the same two whose bodies are not scanned."""
-    return (request.method, request.url.path) in _UNSCANNED_ROUTES
+    """One of the two entries hook events arrive at."""
+    return request.method == "POST" and request.url.path in ("/api/hooks/event", http_hooks.PATH)
 
 
 def _is_raw_hook(request: Request) -> bool:
-    return (request.method, request.url.path) == ("POST", http_hooks.PATH)
+    """Claude Code's payload, posted by itself or handed on by the script it replaced: whole, and never refused."""
+    return request.method == "POST" and request.url.path in (http_hooks.PATH, workflow_reminder.PATH)
+
+
+class DatabaseSlot:
+    """A hook request's turn at the database, which its route takes around the work that needs one.
+
+    A tool call is judged without the database, so the judgement must not wait in line
+    for it. ``taken`` runs each time a turn is obtained; ``waited`` is the time spent in line.
+    """
+
+    def __init__(self, semaphore: asyncio.Semaphore, timeout: float, taken: Callable[[float], Awaitable[None]]):
+        self._semaphore, self._timeout, self._taken = semaphore, timeout, taken
+        self.waited = 0.0
+
+    async def __aenter__(self) -> None:
+        queued = time.monotonic()
+        try:
+            async with asyncio.timeout(self._timeout):
+                await self._semaphore.acquire()
+        except TimeoutError:
+            raise TimeoutError(f"{self._timeout}s in the request queue") from None
+        finally:
+            self.waited += time.monotonic() - queued
+        try:
+            await self._taken(self.waited)
+        except BaseException:
+            self._semaphore.release()
+            raise
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._semaphore.release()
+
+
+def database_slot(request: Request) -> AbstractAsyncContextManager[None]:
+    """The turn :class:`SQLiteConcurrencyMiddleware` left for this request's route to take."""
+    return getattr(request.state, "database_slot", None) or nullcontext()
 
 
 def _body_limit(request: Request) -> int:
@@ -298,6 +338,12 @@ class InputGuardrailMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _add_server_timing(response: Response, queued: float, handled: float) -> None:
+    timing = f"queue;dur={queued * 1000:.3f}, handler;dur={handled * 1000:.3f}"
+    existing = response.headers.get("Server-Timing")
+    response.headers["Server-Timing"] = f"{existing}, {timing}" if existing else timing
+
+
 class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
     """Limit concurrent requests that access SQLite.
 
@@ -343,8 +389,8 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
         if path == "/mcp" or path.startswith("/mcp/") or path == "/api/sync/ops":
             return await call_next(request)
 
-        # Skip other non-DB paths.
-        if path in _SKIP_PATHS or path.startswith("/assets"):
+        # Skip other non-DB paths. A tool call handed on to be judged is only that: nothing is recorded.
+        if path in _SKIP_PATHS or path.startswith("/assets") or path == workflow_reminder.PATH:
             return await call_next(request)
 
         is_hook = _is_hook_ingest(request)
@@ -359,6 +405,8 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
             early, body_read = await self._preread_body(request)
             if early is not None:
                 return early
+            if _is_raw_hook(request):
+                return await self._leave_the_turn_to_the_route(request, body_read, call_next)
 
         queued = time.monotonic()
         normal_acquired = False
@@ -374,8 +422,6 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
                     await self._semaphore.acquire()
                     total_acquired = True
             except TimeoutError:
-                if _is_raw_hook(request):
-                    return _drop_raw_hook("failed", f"{self._queue_timeout}s in the request queue")
                 logger.warning(
                     "Request queue timeout (%ss): %s %s",
                     self._queue_timeout, request.method, request.url.path,
@@ -392,12 +438,7 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
             if body_read and await request.is_disconnected():
                 self._note_client_gone(request, start - queued)
             response = await call_next(request)
-            timing = (
-                f"queue;dur={(start - queued) * 1000:.3f}, "
-                f"handler;dur={(time.monotonic() - start) * 1000:.3f}"
-            )
-            existing = response.headers.get("Server-Timing")
-            response.headers["Server-Timing"] = f"{existing}, {timing}" if existing else timing
+            _add_server_timing(response, start - queued, time.monotonic() - start)
             return response
         finally:
             if total_acquired:
@@ -417,6 +458,23 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
                         "Slow request (%.1fs): %s %s",
                         elapsed, request.method, request.url.path,
                     )
+
+    async def _leave_the_turn_to_the_route(self, request: Request, body_read: bool, call_next) -> Response:
+        """Pass an event Claude Code posted on at once; its route takes the :class:`DatabaseSlot`."""
+
+        async def taken(waited: float) -> None:
+            if body_read and await request.is_disconnected():
+                self._note_client_gone(request, waited)
+
+        slot = request.state.database_slot = DatabaseSlot(self._semaphore, self._queue_timeout, taken)
+        start = time.monotonic()
+        try:
+            response = await call_next(request)
+            _add_server_timing(response, slot.waited, time.monotonic() - start - slot.waited)
+            return response
+        finally:
+            total = time.monotonic() - start
+            _slow_hook_log.observe(total, slot.waited, total - slot.waited, request.url.path)
 
     @staticmethod
     async def _preread_body(request: Request) -> tuple[Response | None, bool]:

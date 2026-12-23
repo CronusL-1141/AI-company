@@ -18,7 +18,7 @@ database before reading, so the assertions cross the persistence boundary:
   reachable prompt brings the briefing the start owed and imports the lines
   into the ledger, including when the start races the API's own startup;
 * the prompt exit passes its reader, so a channel mention shows up;
-* a block rendered locally without HTTP reaches the ledger on the next fetch;
+* a block the service rendered into the local notice log reaches the ledger on the next fetch;
 * a pending decision is said once per context (startup, compaction, /clear), an
   earlier context's display does not settle a later one, and a resume saving its
   brief record never takes back a compaction that opened between its read and write;

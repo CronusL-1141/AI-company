@@ -67,10 +67,11 @@ def _parse_int(value: object) -> int | None:
 
 @dataclass(frozen=True)
 class SessionRecord:
-    """一条 CC 会话登记。``procStart`` 刻意不解析 —— 它是 UTC 渲染的字符串，
-    和 ``ps -o lstart=`` 的本地时间差一个时区，直接比对必然假性不符
+    """一条 CC 会话登记。``proc_start`` 是 ``procStart`` 原文，刻意不解析 —— 它是 UTC 渲染的
+    字符串，和 ``ps -o lstart=`` 的本地时间差一个时区，直接比对必然假性不符
     （实测同一进程：注册表 "Mon Jul 27 01:49:50"，ps "Mon Jul 27 09:49:50"）。
-    需要开始时间请用 ``started_at``（由纪元毫秒解析，与 ps 对得上）。"""
+    需要开始时间请用 ``started_at``（由纪元毫秒解析，与 ps 对得上）；核对进程身份用
+    ``tool_guard.branch_claim.runs_since``，它让 ps 也按 UTC 回答。"""
 
     pid: int
     session_id: str
@@ -88,6 +89,7 @@ class SessionRecord:
     # the record has none (hosts older than the inbox, or a value that is not an integer).
     messaging_socket_path: str = ""
     peer_protocol: int | None = None
+    proc_start: str = ""
 
     @property
     def is_background(self) -> bool:
@@ -167,6 +169,7 @@ def read_sessions_checked() -> tuple[list[SessionRecord], bool]:
                 status_updated_at=_parse_ts(data.get("statusUpdatedAt")),
                 messaging_socket_path=str(data.get("messagingSocketPath") or ""),
                 peer_protocol=_parse_int(data.get("peerProtocol")),
+                proc_start=str(data.get("procStart") or ""),
             )
         )
     return records, whole

@@ -33,13 +33,15 @@ PATH = "/api/hooks/cc"
 MIN_CC_VERSION = (2, 1, 63)  # the first release with http hooks
 MIN_CC_VERSION_TEXT = ".".join(map(str, MIN_CC_VERSION))
 
-# (event, matcher, timeout in seconds); matcher "" means no matcher key. What must answer
-# without the service stays a process (install.PROCESS_HOOKS).
+# (event, matcher, timeout in seconds); matcher "" means no matcher key. Everything but a
+# session's start is here; that stays a process (install.PROCESS_HOOKS).
 HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
     ("UserPromptSubmit", "", 10),  # its answer carries text into the turn, as the next one's does
     ("SubagentStart", "", 10),
     ("SubagentStop", "", 5),
-    ("PreToolUse", "*", 5),
+    # The guards answer here (aiteam.api.cc_tool_guard), and their time limit is counted from
+    # this one: enough for git to look a teardown over on a machine under heavy load.
+    ("PreToolUse", "*", 10),
     ("PostToolUse", "*", 5),
     # A failed or interrupted tool call gets this instead of PostToolUse.
     ("PostToolUseFailure", "*", 5),
@@ -61,6 +63,7 @@ REPLACED_SCRIPT = "send_event.py"
 _ALSO_REPLACED: dict[str, tuple[str, ...]] = {
     "UserPromptSubmit": ("context_tracker.py", "channel_unread.py", "agent_watermark.py"),
     "SubagentStart": ("inject_subagent_context.py",),
+    "PreToolUse": ("workflow_reminder.py",),
     "PostToolUse": ("agent_watermark.py", "deep_review_link.py"),
     "PermissionDenied": ("permission_denied_recovery.py",),
     "PreCompact": ("pre_compact_save.py",),

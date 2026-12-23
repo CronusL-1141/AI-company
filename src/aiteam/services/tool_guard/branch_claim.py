@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Branch claims (S5): which session is committing on which branch of which checkout.
 
 Why (2026-07-10 incident): two Claude Code sessions shared one checkout, one
@@ -8,44 +7,50 @@ checkout claims the branch HEAD is on; while that session is still there, a
 commit by any other session onto that branch is blocked.
 
 "Still there" (maintainer rulings of 2026-11-28, task 3adfedf9):
-  * A claim names the Claude Code process the session ran in (pid and start
-    time), recorded only when Claude Code's own session registry says that
-    process runs that session. The claim holds while that process runs, with no
-    expiry; once `ps` says the pid is gone or names a process started at another
-    time, it has lapsed. A crash or a reboot needs no end event.
+  * A claim names the host process the session runs in (pid and start time),
+    recorded only when the host's own session registry says that process runs that
+    session. The claim holds while that process runs, with no expiry; once `ps` says
+    the pid is gone or names a process started at another time, it has lapsed. A
+    crash or a reboot needs no end event.
   * A claim whose process could not be verified holds for ACTIVE_TTL after it
     was last recorded. It may hold too long; it never lets a live owner go early.
   * The owner is the session: its subagents commit in its name and never block
-    one another. A claim is also its owner's when it names the very process this
-    hook runs under (a /clear starts a new session in the same process).
+    one another. A claim is also its owner's when it names the very process the
+    committing session runs in (a /clear starts a new session in the same process).
 
 The store is branch-claims.json in the OS data directory, written by two parties
-only: check() at PreToolUse and the release command. A write is a compare-and-
-swap without a lock (runtime lock files are ruled out): read the file and its
+only: check() before a commit, in the service, and the release command. A write is a
+compare-and-swap without a lock file (ruled out at run time): read the file and its
 identity, decide, write a temp file, replace only if the file is still the one
-read; otherwise read again and decide again. A decision to block writes nothing.
+read; otherwise read again and decide again. A decision to block writes nothing. The
+service's own writers take turns at the check and the replace (_REPLACING), so no two
+of them can both pass it.
 
-Accepted residual risk (ruling C): two writers that both pass the identity check
-in the instant between its stat and the other's replace both replace, and the
-later file wins whole. The first writer's change is lost though its caller was
-told it went through: two first claims on one branch may both be let through
-(one claim survives, the other side is blocked on its next commit), a claim on
-another branch of the same checkout may vanish (re-recorded on that session's
-next commit), and a release reported as done may be undone (the release record
-goes with it; the blocked session meets the claim again).
+Accepted residual risk (ruling C): the release command and the service can still
+both pass the identity check in the instant between its stat and the other's replace;
+the later file then wins whole. A release reported as done may be undone (the release
+record goes with it; the blocked session meets the claim again), or a claim recorded
+in that instant vanish (re-recorded on that session's next commit).
 
 Entry points:
-  check() - workflow_reminder at PreToolUse, given the branch each commit lands on
-  main()  - `python3 branch_claim.py list | release ...`
+  check() - commit_guard, given the branch each commit lands on
+  main()  - `python3 -m aiteam.services.tool_guard.branch_claim list | release ...`
 """
 
+from __future__ import annotations
+
 import calendar
-import importlib.util
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from aiteam.clock import utc_now
+from aiteam.paths import os_data_dir
 
 STORE_FILE = "branch-claims.json"
 ACTIVE_TTL = 24 * 3600           # an unverifiable claim holds this long after it was last recorded
@@ -53,8 +58,8 @@ PRUNE_TTL = 7 * 24 * 3600        # a record this old goes on the next write, unl
 START_TOLERANCE_S = 2            # ps start times are whole seconds, and procps derives them from uptime
 RELEASED_KEEP = 200              # release records kept in the store
 _WRITE_ATTEMPTS = 8
-_WRITE_MARGIN_S = 0.1            # what a write still needs, kept back from the hook's deadline
-_CLI_PS_TIMEOUT_S = 10.0         # the command line has no hook deadline; this only stops a hung ps
+_WRITE_MARGIN_S = 0.1            # what a write still needs, kept back from the deadline
+_CLI_PS_TIMEOUT_S = 10.0         # the command line has no deadline; this only stops a hung ps
 
 # Claim states. ALIVE / UNKNOWN hold the branch; GONE / EXPIRED do not.
 # TIMEOUT and NO_ANSWER are what ps left open: out of time, or no usable answer.
@@ -62,21 +67,23 @@ ALIVE, UNKNOWN, GONE, EXPIRED, TIMEOUT, NO_ANSWER = "alive", "unknown", "gone", 
 HOLDING = frozenset({ALIVE, UNKNOWN, NO_ANSWER})  # an unanswered ps never lets a branch go
 
 
-def _core():
-    """The shared hook core next to this file (the only place OS paths are spelled)."""
-    module = sys.modules.get("hook_core")
-    if module is None:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_core.py")
-        spec = importlib.util.spec_from_file_location("hook_core", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules["hook_core"] = module
-    return module
+_REPLACING = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Committer:
+    """The session about to commit, as its host reports it."""
+
+    session: str
+    agent: str = ""  # the subagent, when it is one that commits
+    # The host process this session runs in, {"pid", "start"}, by the host's own registry; None when
+    # that cannot be told. Asked only when there is a branch to judge: it takes a `ps`.
+    find_process: Callable[[Processes], dict | None] = lambda procs: None
 
 
 def _store_path() -> str:
     """FileNotFoundError when there is no data directory: it is never created here."""
-    return str(_core().os_data_dir() / STORE_FILE)
+    return str(os_data_dir() / STORE_FILE)
 
 
 # ── Processes ────────────────────────────────────────────────────────────────
@@ -91,7 +98,7 @@ def parse_start(text: object) -> float | None:
 
 
 class Processes:
-    """`ps` lookups for one run, cached per pid; under a hook, bounded by its shared deadline alone."""
+    """`ps` lookups for one run, cached per pid, bounded by the deadline alone when there is one."""
 
     def __init__(self, deadline: float | None = None):
         self.deadline = deadline
@@ -133,27 +140,12 @@ def _same_process(a: object, b: object) -> bool:
             and abs(a["start"] - b["start"]) <= START_TOLERANCE_S)
 
 
-def own_process(procs: Processes) -> dict | None:
-    """{"pid", "start"} of the Claude Code process this hook runs under (CLAUDE_PID), or None."""
-    declared = os.environ.get("CLAUDE_PID", "")
-    if not declared.isdigit():
+def runs_since(procs: Processes, pid: int, recorded_start: object) -> dict | None:
+    """{"pid", "start"} when process `pid` runs and started when the host's registry says; else None."""
+    started, recorded = procs.start(pid), parse_start(recorded_start)
+    if not isinstance(started, float) or recorded is None or abs(started - recorded) > START_TOLERANCE_S:
         return None
-    started = procs.start(int(declared))
-    return {"pid": int(declared), "start": started} if isinstance(started, float) else None
-
-
-def registered(proc: dict, session: str) -> bool:
-    """Does Claude Code's session registry say process `proc` runs `session`? (pid, id and start)"""
-    try:
-        with open(_core().cc_config_dir() / "sessions" / f"{proc['pid']}.json", encoding="utf-8") as f:
-            entry = json.load(f)
-    except (OSError, ValueError):
-        return False
-    if not isinstance(entry, dict):
-        return False
-    started = parse_start(entry.get("procStart"))
-    return (entry.get("pid") == proc["pid"] and entry.get("sessionId") == session
-            and started is not None and abs(started - proc["start"]) <= START_TOLERANCE_S)
+    return {"pid": pid, "start": started}
 
 
 def _ts(rec: dict) -> float:
@@ -204,26 +196,27 @@ def read_store() -> tuple[dict, tuple[int, int, int] | None]:
 
 def _replace_if_unchanged(path: str, data: dict, expect: tuple[int, int, int] | None) -> bool:
     """Write `data` to `path` only if the file there is still `expect` (None: still absent)."""
-    tmp = f"{path}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.{time.monotonic_ns()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
-        try:
-            current = _identity(os.stat(path))
-        except FileNotFoundError:
-            current = None
-        if current != expect:
-            os.unlink(tmp)
-            return False
-        os.replace(tmp, path)
+        with _REPLACING:
+            try:
+                current = _identity(os.stat(path))
+            except FileNotFoundError:
+                current = None
+            if current == expect:
+                os.replace(tmp, path)
+                return True
+        os.unlink(tmp)
+        return False
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
-    return True
 
 
 def _prune(store: dict, now: float, procs: Processes) -> None:
@@ -237,14 +230,14 @@ def _prune(store: dict, now: float, procs: Processes) -> None:
             del store["claims"][root]
 
 
-# ── PreToolUse ───────────────────────────────────────────────────────────────
+# ── Before a commit ──────────────────────────────────────────────────────────
 
 
 def _verdict() -> dict:
     return {"block": "", "branch": "", "warnings": [], "unfinished": [], "switches": []}
 
 
-def check(session: str, agent: str, targets: list[tuple[str, str]], deadline: float | None = None) -> dict:
+def check(committer: Committer, targets: list[tuple[str, str]], deadline: float | None = None) -> dict:
     """May this session commit on these (checkout root, branch) targets? Records its claims.
 
     Returns {"block": message or "", "branch", "warnings", "unfinished": reasons the
@@ -252,15 +245,14 @@ def check(session: str, agent: str, targets: list[tuple[str, str]], deadline: fl
     (root, recorded branch, current branch) of branches switched under the session}.
     """
     procs = Processes(deadline)
-    me = own_process(procs)
-    host = me if me is not None and registered(me, session) else None
+    process = committer.find_process(procs)
     verdict = _verdict()
     try:
         path = _store_path()
         for _attempt in range(_WRITE_ATTEMPTS):
             store, identity = read_store()
             before = json.dumps(store, sort_keys=True)
-            verdict = _judge(store, session, agent, me, host, targets, procs, time.time())
+            verdict = _judge(store, committer, process, targets, procs, time.time())
             if verdict["block"] or verdict["unfinished"] or json.dumps(store, sort_keys=True) == before:
                 return verdict
             _prune(store, time.time(), procs)
@@ -276,13 +268,13 @@ def check(session: str, agent: str, targets: list[tuple[str, str]], deadline: fl
     return verdict
 
 
-def _judge(store: dict, session: str, agent: str, me: dict | None, host: dict | None,
-           targets: list[tuple[str, str]], procs: Processes, now: float) -> dict:
+def _judge(store: dict, committer: Committer, process: dict | None, targets: list[tuple[str, str]],
+           procs: Processes, now: float) -> dict:
     """Decide on a fresh read, editing `store` in place; blocking returns before any edit is kept."""
-    verdict = _verdict()
+    verdict, session = _verdict(), committer.session
     for root, branch in targets:
         held = store["claims"].get(root, {})
-        mine = {sid for sid, rec in held.items() if sid == session or _same_process(rec.get("host"), me)}
+        mine = {sid for sid, rec in held.items() if sid == session or _same_process(rec.get("host"), process)}
         lapsed = []
         for sid, rec in held.items():
             if sid in mine or rec.get("branch") != branch:
@@ -301,14 +293,14 @@ def _judge(store: dict, session: str, agent: str, me: dict | None, host: dict | 
                 del held[sid]
         here = {sid for sid in mine if held[sid].get("branch") == branch}
         if session in here:
-            _refresh_own(held[session], host, now)
+            _refresh_own(held[session], process, now)
         elif not here and mine:
             recorded = str(held[session if session in mine else min(mine)].get("branch") or "")
             verdict["warnings"].append(_switched_note(root, recorded, branch))
             verdict["switches"].append((root, recorded, branch))
         elif not here:
-            store["claims"].setdefault(root, held)[session] = {"branch": branch, "ts": now, "host": host,
-                                                               "agent": agent}
+            store["claims"].setdefault(root, held)[session] = {"branch": branch, "ts": now, "host": process,
+                                                               "agent": committer.agent}
     return verdict
 
 
@@ -342,7 +334,7 @@ def release_command(checkout: str, branch: str, owner: str, by: str = "") -> str
     """The exact `release` line for one claim, runnable as printed (POSIX quoting)."""
     import shlex
 
-    argv = [sys.executable, os.path.abspath(__file__), "release",
+    argv = [sys.executable, "-P", "-m", "aiteam.services.tool_guard.branch_claim", "release",
             "--checkout", checkout, "--branch", branch, "--owner", owner]
     if by:
         argv += ["--by", by]
@@ -420,7 +412,6 @@ def _release(args, procs: Processes) -> int:
     does not exist, whose process has left, or that has expired blocks no one: it is
     reported as void and nothing is written (the next write that is due prunes it).
     """
-    from datetime import datetime
 
     checkout = args.checkout  # made absolute by main()
     path = _store_path()
@@ -446,7 +437,7 @@ def _release(args, procs: Processes) -> int:
         if not held:
             store["claims"].pop(root, None)
         store["released"] = [*store["released"], {
-            "at": datetime.now().astimezone().isoformat(timespec="seconds"), "checkout": root,
+            "at": utc_now().astimezone().isoformat(timespec="seconds"), "checkout": root,
             "branch": args.branch, "owner": args.owner, "status": state, "claim": rec, "reason": args.reason,
             "by": args.by, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
             "claude_pid": os.environ.get("CLAUDE_PID", ""), "uid": getattr(os, "getuid", lambda: -1)(),

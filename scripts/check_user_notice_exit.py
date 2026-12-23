@@ -17,7 +17,7 @@ Checks the CC hook directories and ``plugin/harness/codex/hooks/*.py``:
    in ``user_notice.py``.
 2. The user-facing words below appear only in ``user_notice.py``.
 3. Exceptions live in ``ALLOWED`` with a written reason (empty today).
-4. Every sibling module a distributed hook loads (``user_notice.py``) is copied
+4. Every sibling module a file of the installed chain loads (``user_notice.py``) is copied
    by the source installer (``install.py`` PROCESS_HOOK_SCRIPTS + HOOK_SUPPORT_MODULES):
    a hook copied without it silently loses every user line.
 
@@ -52,7 +52,12 @@ USER_FACING = (
 # (path relative to the repo root, literal) -> why this hook may carry it.
 ALLOWED: dict[tuple[str, str], str] = {}
 
-_SIBLING_REF = re.compile(r"""["']([A-Za-z_][\w-]*\.py)["']|^\s*(?:from|import)\s+([A-Za-z_]\w*)""", re.M)
+# "name.py", an import, or a name given to the hooks' own loaders.
+_SIBLING_REF = re.compile(
+    r"""["']([A-Za-z_][\w-]*\.py)["']"""
+    r"""|(?:^\s*(?:from|import)\s+|\b_(?:sibling|load|load_sibling)\(["'])([A-Za-z_]\w*)""", re.M)
+# Named by hook_versions, which reads it only where an installer runs: in the tree it installs from.
+_WRITTEN_AS_STUBS = "entry_stub.py"
 
 
 def _load_installer(root: Path):
@@ -83,11 +88,11 @@ def check(root: Path) -> tuple[list[str], str]:
                         )
 
     installer = _load_installer(root)
-    distributed = set(installer.PROCESS_HOOK_SCRIPTS)
-    shipped = distributed | set(getattr(installer, "HOOK_SUPPORT_MODULES", ()))
+    support = set(installer.HOOK_SUPPORT_MODULES)
+    shipped = set(installer.PROCESS_HOOK_SCRIPTS) | support
     plugin_dir = root / "plugin" / "hooks"
-    siblings = {path.name for path in plugin_dir.glob("*.py")}
-    for name in sorted(distributed):
+    siblings = {path.name for path in plugin_dir.glob("*.py")} - {_WRITTEN_AS_STUBS}
+    for name in sorted(shipped):
         path = plugin_dir / name
         if not path.is_file():
             continue
@@ -100,7 +105,7 @@ def check(root: Path) -> tuple[list[str], str]:
                 )
 
     summary = (f"{scanned} hook scripts free of user-facing literals; "
-               f"{len(shipped) - len(distributed)} support module(s) shipped with the source install")
+               f"{len(support)} support module(s) shipped with the source install")
     return sorted(set(problems)), summary
 
 
