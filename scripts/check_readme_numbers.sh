@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# README / INSTALL 数字机检 — 双语文档的关键数字与代码实测对齐，漂移即红。
+# README / INSTALL / docs 指南数字机检 — 双语文档的关键数字与代码实测对齐，漂移即红。
+# README 的细节 2026-12 移到 docs/ 的六份指南（任务 d8fe3f0b）：下面的声明写在 README、指南
+# 或 plugin/README.md 哪一份里都核；分组表与 default 成员必须在 docs/mcp-tools，模板数与
+# 最小权限数必须在 docs/technical-reference，删掉就报锚点丢失。
 # 背景: 2026-07 审计发现 18 页/631+ 测试/30+ 生态工具三处数字腐烂，全部源于手工维护。
 #
 # 宽松设计防误报——只锚定四类高价值声明，普通措辞变化不误伤：
@@ -21,7 +24,7 @@
 #      必须紧跟冒号），所以条数只数主编号。这不是巧合而是约定：新增子编号一律沿用字母
 #      后缀写法，新增主编号一律尾部追加且保持连续，否则 README 的数字与"最大编号"就会
 #      对不上，读的人无从判断中间是不是掉了一条。
-#      散文里不带数字地提到 invariants（README:222 / :872 / :900 一类）不会被误伤：
+#      散文里不带数字地提到 invariants不会被误伤：
 #      正则要求紧邻的数字捕获组。
 #   ⑦ 规则数: "N rules" / "N 条规则" = GET /api/system/rules 的两张表（自动执行 +
 #      建议类）条数之和（硬等式，带 "+" 的写法同样按等式核）。此前 README 写 "48+"
@@ -33,12 +36,12 @@
 #   ⑨ 双语 INSTALL：完整 MCP 工具集数量 = 真实注册总数；每份必须有唯一声明锚点。
 #      分组/只读档是配置子集，不作为完整工具集总数的真相源。
 #   ⑩ Agent 模板数: "N agent templates" / "N 个 Agent 模板"（可带 "Claude Code"）
-#      = plugin/agents/*.md 文件数（硬等式），双语 README、plugin/README.md 与 plugin.json 的 description
-#      逐份核，每份至少一处。此前
+#      = plugin/agents/*.md 文件数（硬等式），各份文档写了就核；docs/technical-reference 双语、plugin/README.md 与
+#      plugin.json 的 description 每份至少一处。此前
 #      模板数没有任何机检，「25」在双语 README 里写了 12 处，模板集改版时全靠人找。
 #   ⑪ 声明最小权限的模板数: "M of the N agent templates declare least privilege" /
 #      "N 个 Agent 模板中有 M 个声明最小权限" 的 M = frontmatter 带 disallowedTools 的
-#      分发模板数（硬等式），双语 README 各至少一处。旧句子点名列模板，改版后名单与数字一起烂。
+#      分发模板数（硬等式），docs/technical-reference 双语各至少一处。旧句子点名列模板，改版后名单与数字一起烂。
 #
 # 用法: bash scripts/check_readme_numbers.sh   （仓库根目录执行；CI 与本地通用）
 # 退出码: 0=全过, 1=有漂移
@@ -120,16 +123,34 @@ RE_INVARIANTS = re.compile(r'(\d[\d,]*)\**\s*machine-checked\s*invariants'
 RE_RULES = re.compile(r'(\d[\d,]*)\+?\**\s*rules\b|(\d[\d,]*)\+?\**\s*条规则')
 
 fails = []
-for path in ('README.md', 'README.zh-CN.md'):
-    lines = open(path, encoding='utf-8').read().splitlines()
+# README 只留首屏与安装，细节在 docs/ 的六份指南里（任务 d8fe3f0b）；数字写在哪一份都要对。
+READMES = ('README.md', 'README.zh-CN.md')
+GUIDES = tuple(f'docs/{name}{ext}' for name in
+               ('installation', 'features', 'dashboard', 'usage', 'mcp-tools', 'technical-reference')
+               for ext in ('.md', '.zh-CN.md'))
+MCP_GUIDES = ('docs/mcp-tools.md', 'docs/mcp-tools.zh-CN.md')
+REFERENCES = ('docs/technical-reference.md', 'docs/technical-reference.zh-CN.md')
+
+
+def read_lines(path):
+    """文档逐行；缺了哪一份就报哪一份，不静默跳过。"""
+    try:
+        return open(path, encoding='utf-8').read().splitlines()
+    except OSError as exc:
+        fails.append(f'{path}: 读不到，里面的数字无法核对（{exc.strerror}）')
+        return []
+
+
+for path in READMES:
     # ① 版本声明
-    ann = [l for l in lines if l.lstrip().startswith('> ⚡')]
+    ann = [l for l in read_lines(path) if l.lstrip().startswith('> ⚡')]
     if not ann:
         fails.append(f'{path}: 找不到 announcement 行（"> ⚡" 开头）——无法核对版本声明')
     elif not any(f'v{version}' in l for l in ann):
         fails.append(f'{path}: announcement 行版本声明 ≠ 代码版本 v{version}'
                      f'（src/aiteam/__init__.py）——发版后请同步 README 顶部引用块')
-    for i, line in enumerate(lines, 1):
+for path in (*READMES, *GUIDES, 'plugin/README.md'):
+    for i, line in enumerate(read_lines(path), 1):
         # ② MCP 工具数（行内前缀含 ecosystem/生态 → 按 ecosystem 单独数校验）
         for m in RE_MCP.finditer(line):
             n = int(m.group(1).replace(',', ''))
@@ -249,8 +270,8 @@ for path in ('INSTALL.md', 'INSTALL.zh-CN.md'):
         fails.append(f'{path}:{number}: 安装工具数声明 "{claims[0].group(0).strip()}" ≠ '
                      f'完整 MCP 工具集注册总数 {len(all_names)}')
 
-for path in ('README.md', 'README.zh-CN.md'):
-    lines = open(path, encoding='utf-8').read().splitlines()
+for path in (*READMES, *GUIDES):
+    lines = read_lines(path)
     table_counts = {}
     table_defaults = set()
     in_table = False
@@ -292,12 +313,13 @@ for path in ('README.md', 'README.zh-CN.md'):
                     break
                 listed.update(re.findall(r'\b([a-z_]+)\.py\b', nested))
             listed.discard('__init__')
-            if (listed or path == 'README.md') and listed != module_names:
+            if (listed or path == REFERENCES[0]) and listed != module_names:
                 fails.append(f'{path}:{number}: toolset module file list differs from registry; '
                              f'missing={sorted(module_names - listed)}, extra={sorted(listed - module_names)}')
-    if not table_found or table_counts != dict(group_counts):
+    # 分组表与 default 成员只在 MCP 工具那一份里写，那一份缺了就是锚点丢失；别处写了也得对。
+    if (table_found or path in MCP_GUIDES) and table_counts != dict(group_counts):
         fails.append(f'{path}: toolset table differs from registered counts {dict(sorted(group_counts.items()))}')
-    if not profile_found or table_defaults != DEFAULT_TOOLSETS:
+    if path in MCP_GUIDES and (not profile_found or table_defaults != DEFAULT_TOOLSETS):
         fails.append(f'{path}: toolset default markers/members are missing or differ from registry')
 
 # ⑩ ⑪ Agent 模板数与声明最小权限的模板数，真相源是 plugin/agents 本身（生产解析器读 frontmatter）。
@@ -310,11 +332,11 @@ RE_TEMPLATES = re.compile(r'(\d[\d,]*)\**\s*(?:Claude Code\s+)?[Aa]gent\s+templa
                           r'|(\d[\d,]*)\**\s*个\s*(?:Claude Code\s*)?Agent\s*模板')
 RE_RESTRICTED = re.compile(r'(\d+)\**\s*of the\s*\**\d+\**\s*agent templates declare least privilege'
                            r'|中有\s*\**(\d+)\**\s*个声明最小权限')
-# Each document carries its own claims: one README's anchor does not cover another that lost its own.
-TEMPLATE_DOCS = {'README.md': True, 'README.zh-CN.md': True, 'plugin/README.md': False}  # doc: has least-privilege line
-for path, wants_restricted in TEMPLATE_DOCS.items():
+# Each document carries its own claims: one document's anchor does not cover another that lost its own.
+MUST_COUNT_TEMPLATES = (*REFERENCES, 'plugin/README.md')
+for path in (*READMES, *GUIDES, 'plugin/README.md'):
     template_claims = restricted_claims = 0
-    for number, line in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
+    for number, line in enumerate(read_lines(path), 1):
         for m in RE_TEMPLATES.finditer(line):
             template_claims += 1
             n = int((m.group(1) or m.group(2)).replace(',', ''))
@@ -327,9 +349,9 @@ for path, wants_restricted in TEMPLATE_DOCS.items():
             if n != restricted_count:
                 fails.append(f'{path}:{number}: 声明最小权限的模板数 "{m.group(0).strip()}" ≠ '
                              f'带 disallowedTools 的分发模板实测 {restricted_count}')
-    if template_claims == 0:
+    if path in MUST_COUNT_TEMPLATES and template_claims == 0:
         fails.append(f'{path}: 找不到 "N agent templates" / "N 个 Agent 模板" 声明——模板数锚点丢失')
-    if wants_restricted and restricted_claims == 0:
+    if path in REFERENCES and restricted_claims == 0:
         fails.append(f'{path}: 找不到最小权限模板数声明（"M of the N agent templates declare least privilege"'
                      f' / "N 个 Agent 模板中有 M 个声明最小权限"）——锚点丢失')
 
@@ -345,13 +367,13 @@ for m in desc_claims:
 if fails:
     for f in fails:
         print(f'❌ {f}')
-    print(f'\n结论: ❌ README / INSTALL 数字漂移 {len(fails)} 处——请按实测值更新双语文档')
+    print(f'\n结论: ❌ README / INSTALL / 指南数字漂移 {len(fails)} 处——请按实测值更新双语文档')
     sys.exit(1)
 
 skip = '' if tests is not None else '（⚠️ pytest 不可用，测试数校验已跳过，CI 兜底）'
 skip_rest = '' if rest is not None else '（⚠️ 应用导入失败，REST 端点校验已跳过，CI 兜底）'
 skip_rules = '' if rules is not None else '（⚠️ 规则表导入失败，规则数校验已跳过，CI 兜底）'
-print(f'✅ README / INSTALL 数字机检通过（双语）: 版本 v{version} · MCP 工具 {mcp_total}（生态 {mcp_eco}）'
+print(f'✅ README / INSTALL / 指南数字机检通过（双语）: 版本 v{version} · MCP 工具 {mcp_total}（生态 {mcp_eco}）'
       f' · 页面 {pages} · REST 端点 {rest if rest is not None else "?"}{skip_rest}'
       f' · 机检不变量 {invariants} · 规则 {rules if rules is not None else "?"}{skip_rules}'
       f' · 测试声明 ≤ {tests if tests is not None else "?"}{skip}'

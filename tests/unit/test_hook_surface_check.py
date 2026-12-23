@@ -134,7 +134,8 @@ def hook_repo(tmp_path, monkeypatch):
     """Run main against shipped registration sources in an isolated checkout."""
     for directory in (*HOOK_DIRECTORIES, "plugin/.claude-plugin"):
         shutil.copytree(ROOT / directory, tmp_path / directory, ignore=shutil.ignore_patterns("__pycache__"))
-    for filename in ("install.py", "README.md", "README.zh-CN.md", "plugin/harness/codex/surface.py"):
+    for filename in ("install.py", *checker._COUNTED_DOCS, "plugin/harness/codex/surface.py"):
+        (tmp_path / filename).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / filename, tmp_path / filename)
     monkeypatch.setattr(checker, "ROOT", tmp_path)
     return tmp_path

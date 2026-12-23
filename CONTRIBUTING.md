@@ -17,7 +17,9 @@ Python >= 3.11 (3.12 recommended). The Dashboard needs Node >= 20: `cd dashboard
 ```bash
 python3 -m pytest tests/              # full unit/integration suite
 python3 -m pytest tests/ -n auto --dist loadfile   # the same suite in parallel, workers sized to the machine
-bash scripts/check_invariants.sh      # machine-checked release invariants (I1-I14)
+bash scripts/check_invariants.sh      # machine-checked release invariants
+bash scripts/preflight.sh             # lint, frontend regression tests, unit tests and invariants in one go
+(cd dashboard && npx --no-install tsc -b --noEmit)   # TypeScript check; CI runs it, preflight does not
 cd dashboard && npx eslint src        # frontend lint
 ```
 
@@ -36,5 +38,7 @@ More context on these and other deliberate decisions lives in `CLAUDE.md` and `d
 
 - Target `master`, keep the diff focused on one concern.
 - Add or update tests for behavior changes; the hook suite (`tests/test_workflow_reminder.py`) uses real temporary git repos rather than mocks - follow that pattern.
-- Numbers in the README (tool counts, test counts) are machine-checked against measurements. Update them only with a fresh measurement, never from memory.
+- Preflight skips a check whose lint or frontend dependencies are missing, so read its output; a successful exit alone does not prove that every check ran.
+- Keep the README short: the first screen, the install steps and links. Details go into the guides in `docs/`. English is the original; each guide and the README have a Chinese mirror to update in the same change.
+- Numbers in the README and the guides (tool counts, page counts) are machine-checked against measurements. Update them only with a fresh measurement, never from memory.
 - Clear commit messages in English or Chinese are both fine.

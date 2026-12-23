@@ -4,7 +4,7 @@
 
 桌面安装包自带 Python，请按[桌面安装指南](desktop/install.zh-CN.md)操作。
 
-Codex 适配器请按 [README 方式 C](README.zh-CN.md#方式-ccodex-适配器生命周期) 操作。下文用于配置 Claude Code 的源码或插件安装。
+Codex 适配器请按 [安装指南的方式 C](docs/installation.zh-CN.md#方式-ccodex-适配器生命周期) 操作。下文用于配置 Claude Code 的源码或插件安装。
 
 共有**两条受支持的安装路线**：
 
@@ -161,7 +161,7 @@ python3 install.py --update
 
 只有核实运行中的是同一安装按需启动的旧版服务，且没有会话在工作，源码更新器才会换版，并在原地址核对实际运行版本。会话忙时继续使用原服务。工作结束后如果 API 仍是旧版，可重开 Claude Code 会话重试，也可运行 `aiteam service restart`。本机 API 无法响应 MCP 时也可使用这条命令。已暂停的按需服务用 `aiteam service start` 恢复。如果已加载的 macOS 同步中心还在用旧命令，更新器会提示在同步中心运行 `python3 scripts/install_center_launchd.py --apply` 显式迁移。
 
-不同安装可以共用同一个 API，前提是接口兼容。如果提示发现旧启动入口，按提示命令更新，或移除已不用的安装。详见[共享 API 与更新](README.zh-CN.md#共享-api-与更新)。
+不同安装可以共用同一个 API，前提是接口兼容。如果提示发现旧启动入口，按提示命令更新，或移除已不用的安装。详见[共享 API 与更新](docs/installation.zh-CN.md#共享-api-与更新)。
 
 ## 卸载
 

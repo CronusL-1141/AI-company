@@ -17,14 +17,14 @@ how the user installed it — the 2026-07-27 audit found the source path missing
 four whole events (TaskCreated / UserPromptSubmit / PermissionDenied / PreCompact)
 and registering PreToolUse hooks under the wrong matcher. This check pins them
 together on (event, matcher, script, arg, timeout) and additionally pins the
-bilingual README hook counts to the manifest. Retirement is part of the surface
+hook counts of the bilingual READMEs and guides to the manifest. Retirement is part of the surface
 too: both install paths carry a retired-script list, and the two must agree.
 
 Every Python file in each hook directory must also be accounted for by that
 directory's own registration source or an explicit, reasoned exception below.
 Codex uses its independent surface.py, never the CC registration table.
 
-README coverage is deliberately exhaustive: the first version of this check only
+Document coverage is deliberately exhaustive: the first version of this check only
 pinned the "Hook System (N scripts across M Lifecycle Events)" section heading,
 so the same event count restated in the feature list and in the directory tree
 drifted unnoticed (v1.10.3 shipped with three stale "12 lifecycle events" copies
@@ -266,12 +266,16 @@ def _describe(entry: tuple) -> str:
     return f"{event} [{shown_matcher}] → {script}{shown_arg} (timeout={timeout})"
 
 
+# The hook section lives in the technical reference; every other guide and both READMEs may restate a count.
 _HEADLINE_RE = {
-    "README.md": re.compile(r"Hook System \((\d+) scripts? across (\d+) Lifecycle Events"),
-    "README.zh-CN.md": re.compile(r"Hook 系统（(\d+) 个脚本 / (\d+) 个生命周期事件"),
+    "docs/technical-reference.md": re.compile(r"Hook System \((\d+) scripts? across (\d+) Lifecycle Events"),
+    "docs/technical-reference.zh-CN.md": re.compile(r"Hook 系统（(\d+) 个脚本 / (\d+) 个生命周期事件"),
 }
 
-# Every other place either README states a lifecycle-event count. A bare
+_COUNTED_DOCS = ("README.md", "README.zh-CN.md", "plugin/README.md", "docs/features.md", "docs/features.zh-CN.md",
+                 *_HEADLINE_RE)
+
+# Every other place these documents state a lifecycle-event count. A bare
 # "lifecycle event" with no number in front (e.g. "Record sub-Agent lifecycle
 # event") is prose, not a claim, and must not be matched.
 _EVENT_ANCHOR_RE = (
@@ -299,11 +303,12 @@ def scan_event_anchors(text: str, event_count: int, name: str) -> list[str]:
 
 
 def _readme_counts(script_count: int, event_count: int) -> list[str]:
-    """Pin every bilingual README hook count to the manifest."""
+    """Pin every hook count in the bilingual READMEs and guides to the manifest."""
     failures: list[str] = []
+    for name in _COUNTED_DOCS:
+        failures.extend(scan_event_anchors((ROOT / name).read_text(encoding="utf-8"), event_count, name))
     for name, pattern in _HEADLINE_RE.items():
-        text = (ROOT / name).read_text(encoding="utf-8")
-        match = pattern.search(text)
+        match = pattern.search((ROOT / name).read_text(encoding="utf-8"))
         if not match:
             failures.append(f"{name}: 找不到 Hook 系统标题行——无法核对脚本/事件数")
         else:
@@ -313,7 +318,6 @@ def _readme_counts(script_count: int, event_count: int) -> list[str]:
                     f"{name}: 声明 {scripts} 脚本 / {events} 事件 ≠ 清单实测 "
                     f"{script_count} 脚本 / {event_count} 事件（plugin/hooks/hooks.json）"
                 )
-        failures.extend(scan_event_anchors(text, event_count, name))
     return failures
 
 
@@ -395,7 +399,7 @@ def main() -> int:
         f"✅ hook 注册面一致: {len(events)} 事件（其中 {len(http_hooks.HTTP_HOOKS)} 项由宿主直接投递）/ "
         f"{len(scripts)} 脚本 · "
         f"install.py 与 hooks.json 逐条对齐（事件/matcher/参数/timeout）· 两条安装路径退役清单一致 · "
-        f"双语 README 与 plugin.json 数字相符 · CC/Codex 三处目录无孤儿 Python 文件"
+        f"双语 README、指南与 plugin.json 数字相符 · CC/Codex 三处目录无孤儿 Python 文件"
     )
     return 0
 

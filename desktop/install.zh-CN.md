@@ -2,7 +2,7 @@
 
 [English](install.md) · [发行下载](https://github.com/CronusL-1141/AI-company/releases)
 
-请先看发行说明中实际通过验收的系统。桌面正式版应同时列出五份安装包、`desktop-candidate.json` 和 `SHA256SUMS`。验证期间产物均为候选包。未提供桌面安装包的版本可继续按[原安装路径](../README.zh-CN.md#选择安装路径)使用。
+请先看发行说明中实际通过验收的系统。桌面正式版应同时列出五份安装包、`desktop-candidate.json` 和 `SHA256SUMS`。验证期间产物均为候选包。未提供桌面安装包的版本可继续按[原安装路径](../docs/installation.zh-CN.md#选择安装路径)使用。
 
 ## 选安装包
 

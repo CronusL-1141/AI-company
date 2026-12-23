@@ -279,9 +279,9 @@ fi
 # ── I6: README 数字机检（事故: 2026-07 审计发现 18 页/631+ 测试/30+ 生态工具三处数字腐烂，全部源于手工维护）──
 I6_OUT="$(bash scripts/check_readme_numbers.sh 2>&1)"
 if [ $? -eq 0 ]; then
-  ok I6 "README 数字与实测一致（版本/MCP 工具/页面/REST 端点/规则/测试/Agent 模板，双语）"
+  ok I6 "README 与指南数字和实测一致（版本/MCP 工具/页面/REST 端点/规则/测试/Agent 模板，双语）"
 else
-  fail I6 "README 数字漂移 —— 双语 README 与代码实测不符:
+  fail I6 "README / 指南数字漂移 —— 双语文档与代码实测不符:
 $I6_OUT"
 fi
 
@@ -965,15 +965,15 @@ else
   fail I29 "scripts/check_english_dashes.py 缺失 —— Dashboard 英文标点失去机检"
 fi
 
-# ── I29b: 英文 README 与 CHANGELOG 不使用 em dash 标点（任务 070c1677）。
-#        README.md 全文；CHANGELOG.md 只查 1.18.2 段之前的部分：1.18.2 及更早的段保持已发布
+# ── I29b: 英文 README、docs/ 英文指南与 CHANGELOG 不使用 em dash 标点（任务 070c1677、d8fe3f0b）。
+#        README.md 与六份指南全文；CHANGELOG.md 只查 1.18.2 段之前的部分：1.18.2 及更早的段保持已发布
 #        的原文，发版核对会逐字节对照 GitHub Release 正文。中文版不在本项范围。──
 if [ -f scripts/check_english_dashes.py ]; then
   I29B_OUT="$(python3 scripts/check_english_dashes.py docs 2>&1)"
   if [ $? -eq 0 ]; then
     ok I29b "英文文档标点（${I29B_OUT}）"
   else
-    fail I29b "英文 README 或 CHANGELOG 出现 em dash 标点，或检查范围不可读:
+    fail I29b "英文 README、指南或 CHANGELOG 出现 em dash 标点，或检查范围不可读:
 $I29B_OUT"
   fi
 else

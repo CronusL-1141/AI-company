@@ -5,7 +5,7 @@ If you are a human reading this, see the main [README.md](README.md) instead.
 
 For a desktop installer, see the [desktop installation guide](desktop/install.md). The app includes its own Python runtime.
 
-For the Codex adapter, see [README Option C](README.md#option-c-codex-adapter-lifecycle). The steps below configure a Claude Code source or plugin installation.
+For the Codex adapter, see [Option C in the installation guide](docs/installation.md#option-c-codex-adapter-lifecycle). The steps below configure a Claude Code source or plugin installation.
 
 There are **two supported install tracks**:
 
@@ -166,7 +166,7 @@ python3 install.py --update
 
 The source updater reloads a verified older on-demand service from that same installation only when no sessions are working. It checks the running version at the original address afterward. Busy sessions keep using the existing process. If the service is still on the old version after work finishes, open a new Claude Code session to retry, or run `aiteam service restart`. This command also works when the local API cannot answer MCP. Resume a paused on-demand service with `aiteam service start`. If a loaded macOS sync center uses the old command, the updater asks you to migrate it on the center with `python3 scripts/install_center_launchd.py --apply`.
 
-Different installations can share the same API when their interfaces are compatible. If a notice identifies a legacy launcher, update that installation using the command it shows or remove the unused installation. See [Shared API and updates](README.md#shared-api-and-updates).
+Different installations can share the same API when their interfaces are compatible. If a notice identifies a legacy launcher, update that installation using the command it shows or remove the unused installation. See [Shared API and updates](docs/installation.md#shared-api-and-updates).
 
 ## Uninstalling
 

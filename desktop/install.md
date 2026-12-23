@@ -2,7 +2,7 @@
 
 [简体中文](install.zh-CN.md) · [Release downloads](https://github.com/CronusL-1141/AI-company/releases)
 
-Desktop builds are candidates until a release lists all five installers, `desktop-candidate.json` and `SHA256SUMS`. Use the release notes to check the operating systems that passed native testing. For releases without desktop installers, use the [existing installation paths](../README.md#choose-an-installation-path).
+Desktop builds are candidates until a release lists all five installers, `desktop-candidate.json` and `SHA256SUMS`. Use the release notes to check the operating systems that passed native testing. For releases without desktop installers, use the [existing installation paths](../docs/installation.md#choose-an-installation-path).
 
 ## Pick the download
 

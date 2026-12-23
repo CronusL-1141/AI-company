@@ -24,9 +24,22 @@ Thumbs.db
 .env.local
 
 # Internal documents (keep local, not for public repo)
-# Only docs/screenshots/ is tracked for README images
 docs/*
+# Images for the README and the guides
 !docs/screenshots/
+# 面向用户的六份指南（README 的细节都在这里，中英各一份；任务 d8fe3f0b）
+!docs/installation.md
+!docs/installation.zh-CN.md
+!docs/features.md
+!docs/features.zh-CN.md
+!docs/dashboard.md
+!docs/dashboard.zh-CN.md
+!docs/usage.md
+!docs/usage.zh-CN.md
+!docs/mcp-tools.md
+!docs/mcp-tools.zh-CN.md
+!docs/technical-reference.md
+!docs/technical-reference.zh-CN.md
 # docs/architecture.md is referenced by CLAUDE.md — keep it in the repo
 !docs/architecture.md
 # 任务墙摘要（digest）口径与五个入口的唯一规格来源，代码与测试都指回它

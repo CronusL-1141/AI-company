@@ -32,6 +32,9 @@ RULES = len(_AUTOMATED_RULES) + len(_ADVISORY_RULES)
 
 
 CHECKER = "scripts/check_readme_numbers.sh"
+GUIDES = tuple(f"docs/{name}{ext}" for name in
+               ("installation", "features", "dashboard", "usage", "mcp-tools", "technical-reference")
+               for ext in (".md", ".zh-CN.md"))
 # The files the checker reads, copied so a test can plant drift in them.
 _CHECKED = (
     CHECKER,
@@ -44,6 +47,7 @@ _CHECKED = (
     "README.zh-CN.md",
     "INSTALL.md",
     "INSTALL.zh-CN.md",
+    *GUIDES,
 )
 
 
@@ -145,6 +149,7 @@ def test_the_whole_checker_fails_on_a_drifted_rule_count(scratch_repo):
         pytest.param("README.md", f"- Rule system: {RULES}+ rules", id="en-plus-on-exact"),
         pytest.param("README.zh-CN.md", f"- 规则体系：{RULES + 10}+ 条规则", id="zh-inflated-plus"),
         pytest.param("README.zh-CN.md", f"| 规则 | 四层防线（{RULES - 1} 条规则）|", id="zh-stale"),
+        pytest.param("docs/features.md", f"- Rule system: {RULES - 1} rules", id="guide-stale"),
     ],
 )
 def test_drifted_rule_count_fails(scratch_repo, measured, name, line):
@@ -170,18 +175,24 @@ def test_top5_mentions_are_not_rule_count_claims(scratch_repo, measured, name, l
 @pytest.mark.parametrize(
     ("name", "original", "replacement"),
     [
-        pytest.param("README.md", " = 30 tools", " = 29 tools", id="en-default-count"),
-        pytest.param("README.zh-CN.md", " = 30 工具", " = 29 工具", id="zh-default-count"),
-        pytest.param("README.md", "| task * | 9 |", "| task * | 8 |", id="en-task-count"),
-        pytest.param("README.zh-CN.md", "| analytics | 4 |", "| analytics | 3 |", id="zh-analytics-count"),
+        pytest.param("docs/mcp-tools.md", " = 30 tools", " = 29 tools", id="en-default-count"),
+        pytest.param("docs/mcp-tools.zh-CN.md", " = 30 工具", " = 29 工具", id="zh-default-count"),
+        pytest.param("docs/mcp-tools.md", "| task * | 9 |", "| task * | 8 |", id="en-task-count"),
+        pytest.param("docs/mcp-tools.zh-CN.md", "| analytics | 4 |", "| analytics | 3 |", id="zh-analytics-count"),
         pytest.param(
-            "README.md", "task,team,memory,infra,reports,notices", "task,team,memory,infra,reports",
+            "docs/mcp-tools.md", "task,team,memory,infra,reports,notices", "task,team,memory,infra,reports",
             id="default-member-missing",
         ),
-        pytest.param("README.zh-CN.md", "| notices * |", "| notices |", id="default-marker-missing"),
-        pytest.param("README.md", "ecosystem.py, external_exec.py,", "ecosystem.py,", id="module-file-missing"),
-        pytest.param("README.md", "19 capability-domain toolsets", "20 capability-domain toolsets", id="group-total"),
-        pytest.param("README.zh-CN.md", "20 个工具模块", "19 个工具模块", id="module-total"),
+        pytest.param("docs/mcp-tools.zh-CN.md", "| notices * |", "| notices |", id="default-marker-missing"),
+        pytest.param(
+            "docs/technical-reference.md", "ecosystem.py, external_exec.py,", "ecosystem.py,", id="module-file-missing",
+        ),
+        pytest.param(
+            "docs/mcp-tools.md", "19 capability-domain toolsets", "20 capability-domain toolsets", id="group-total",
+        ),
+        pytest.param(
+            "docs/technical-reference.zh-CN.md", "20 个工具模块", "19 个工具模块", id="module-total",
+        ),
     ],
 )
 def test_toolset_detail_drift_fails(scratch_repo, measured, name, original, replacement):
@@ -197,7 +208,7 @@ def test_toolset_detail_drift_fails(scratch_repo, measured, name, original, repl
 
 @pytest.mark.parametrize("doc, claim, label", [
     ("plugin/README.md", "8 agent templates", "plugin/README.md"),
-    ("README.zh-CN.md", "8 个 Agent 模板中有 7 个声明最小权限", "README.zh-CN.md"),
+    ("docs/technical-reference.zh-CN.md", "8 个 Agent 模板中有 7 个声明最小权限", "docs/technical-reference.zh-CN.md"),
 ], ids=["template-count-missing-in-plugin-readme", "least-privilege-missing-in-zh"])
 def test_each_document_carries_its_own_template_claims(scratch_repo, measured, doc, claim, label):
     """One document's claim must not cover for another document that lost its own."""

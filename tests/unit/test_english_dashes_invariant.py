@@ -11,7 +11,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = "scripts/check_english_dashes.py"
-SOURCES = ("dashboard/src/i18n/en.ts", "README.md", "CHANGELOG.md")
+GUIDES = tuple(f"docs/{name}.md" for name in
+               ("installation", "features", "dashboard", "usage", "mcp-tools", "technical-reference"))
+SOURCES = ("dashboard/src/i18n/en.ts", "README.md", "CHANGELOG.md", *GUIDES)
 
 
 @pytest.fixture()
@@ -78,12 +80,13 @@ def test_unavailable_source_fails(scratch: Path, missing: bool):
     assert run(scratch, "dashboard").returncode == 1
 
 
-def test_em_dash_anywhere_in_the_readme_fails(scratch: Path):
-    with (scratch / "README.md").open("a", encoding="utf-8") as stream:
-        stream.write("\nThe tail of the README \u2014 regression.\n")
+@pytest.mark.parametrize("name", ["README.md", *GUIDES])
+def test_em_dash_anywhere_in_the_readme_or_a_guide_fails(scratch: Path, name: str):
+    with (scratch / name).open("a", encoding="utf-8") as stream:
+        stream.write("\nThe tail of the document \u2014 regression.\n")
     result = run(scratch, "docs")
     assert result.returncode == 1
-    assert "README.md:" in result.stdout and "regression" in result.stdout
+    assert f"{name}:" in result.stdout and "regression" in result.stdout
 
 
 def test_em_dash_in_a_current_changelog_section_fails(scratch: Path):
@@ -100,7 +103,7 @@ def test_published_changelog_sections_keep_their_text(scratch: Path):
     assert result.returncode == 0, result.stdout
 
 
-@pytest.mark.parametrize("change", ["no-frozen-section", "nothing-above-it", "missing-readme"])
+@pytest.mark.parametrize("change", ["no-frozen-section", "nothing-above-it", "missing-readme", "missing-guide"])
 def test_unscoped_docs_fail(scratch: Path, change: str):
     changelog = scratch / "CHANGELOG.md"
     text = changelog.read_text(encoding="utf-8")
@@ -109,5 +112,5 @@ def test_unscoped_docs_fail(scratch: Path, change: str):
     elif change == "nothing-above-it":
         changelog.write_text("# Changelog\n\n" + text[text.index("## [1.18.2]"):], encoding="utf-8")
     else:
-        (scratch / "README.md").unlink()
+        (scratch / ("README.md" if change == "missing-readme" else GUIDES[0])).unlink()
     assert run(scratch, "docs").returncode == 1
