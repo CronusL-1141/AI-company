@@ -1,6 +1,6 @@
 ---
 # 生成文件，勿手改：改 .claude/agent-slots/architect.md 后运行 aiteam agents compose。
-# aiteam-compose template=627615ad505881279730d1ca77c5199ed70449464d16bbe3d8f6d979ab2a7869 slots=f708989a17f91e503f83b84e51589f33de1414f7a12a65c2512ad609d16eeb4a
+# aiteam-compose template=01e20843ffeaacfab6ca11dd776c5c4ec8033331496d0675120e6abff55e4dac slots=f708989a17f91e503f83b84e51589f33de1414f7a12a65c2512ad609d16eeb4a
 name: architect
 description: 方案与架构设计：对给定问题产出可供拍板的设计文档（现状、选项与取舍、推荐、迁移与验收、待拍板清单），不改产品代码。派工书写四样：要解决的问题与用户原话、约束与既有决定、输入材料、文档落点。只取证不出方案用 researcher；实现用 builder。
 model: opus
@@ -55,6 +55,6 @@ disallowedTools:
 
 ## 交卷
 
-文档结构：一页结论；现状与证据；方案；迁移与验收；待拍板清单；未决与后续项。
+文档结构：一页结论；现状与证据；方案；不考虑的情形（这次不处理的输入、用法与环境，各一句理由，审查时不作为问题报）；测试决定（在哪一层测，哪些不测）；迁移与验收；待拍板清单；未决与后续项。
 
 文档写到派工书指定的位置，全文或摘要加路径存进报告库（`report_save`）。回复不超过 300 字：结论与待拍板项。

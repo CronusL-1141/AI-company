@@ -15,6 +15,7 @@ template: reviewer
 
 ## basis
 - 设计决定在 `docs/` 下由 `.gitignore` 白名单放行的设计文档与任务墙的 decision memo 里。红线是 CLAUDE.md 的核心约束、刻意决策、工程陷阱，以及 `scripts/check_invariants.sh` 的条目。
+- 判层、可能性与处置按 `docs/finding-triage-standard.md`：它判「挡合入」的记 P1（对谁都会发生的记 P0），「建后续任务」的记 P2，「记剩余风险」的放进剩余风险。
 - 机检已覆盖的红线（hook 副本一致、版本锁步、README 数字、ruff 等）不必人工重述，审查集中在机检看不到的地方。
 
 ## verify
@@ -27,4 +28,4 @@ template: reviewer
 - 并发用例的失败方是否也写库。
 
 ## handoff
-全文存进报告库（`report_save`，report_type 用 analysis，author 用派工书给的 OS 名），并在派工书给的任务上写一条 `task_memo_add`（memo_type 用 summary）。回复不超过 300 字：结论、必须改的条数与各一句标题、报告 id。
+全文存进报告库（`report_save`，report_type 用 analysis，author 用派工书给的 OS 名），并在派工书给的任务上写一条 `task_memo_add`（memo_type 用 summary）。回复不超过 300 字：结论、P0 与 P1 的条数和各一句标题、报告 id。

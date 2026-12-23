@@ -112,7 +112,7 @@ def test_renaming_a_slot_needs_an_alias(tree) -> None:
 
 def test_shared_code_health_section_must_stay_identical(tree) -> None:
     plugin, check, gen = tree
-    _edit(plugin / "agent-templates" / "reviewer.md", "- 五条：重复代码", "- 五条：重复的代码")
+    _edit(plugin / "agent-templates" / "reviewer.md", "  - 重复代码：", "  - 重复的代码：")
     gen.regenerate_shipped()
     assert any("不逐字相同" in p for p in check.check_dist())
 
