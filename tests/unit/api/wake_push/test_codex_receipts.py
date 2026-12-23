@@ -253,9 +253,14 @@ async def test_channel_ack_after_interrupted_submission_leaves_other_target_pend
     sent = await wake.send([first_name, other_name], channel="team:wake")
     assert sent.status_code == 201, sent.text
     message = sent.json()["data"]
-    await wake.settled()
-    before = (await _inventory(wake, message_id=message["id"]))["items"]
-    assert {row["thread_id"]: row["state"] for row in before} == {first: "submitting", other: "queued"}
+    async def states():
+        return {row["thread_id"]: row["state"]
+                for row in (await _inventory(wake, message_id=message["id"]))["items"]}
+
+    # The first delivery's cancel ends the push job; the other may still be writing its row.
+    async with asyncio.timeout(UNHURRIED_S):
+        while await states() != {first: "submitting", other: "queued"}:
+            await asyncio.sleep(0.01)
 
     await wake.read_as("codex", first, tool="channel_read_ack",
                        reader=first_name, last_read_at=message["created_at"])
