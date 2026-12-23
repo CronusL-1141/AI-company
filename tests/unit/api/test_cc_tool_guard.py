@@ -12,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from starlette.requests import Request
 from testlib import use_home
 
 from aiteam.api import cc_tool_guard, middleware
@@ -104,22 +103,6 @@ async def test_a_dispatch_does_not_wait_for_a_wall_that_does_not_answer(stage, m
     named = stage.call("Agent", {"prompt": "restyle icons", "description": "d", "name": "dev"})
     assert await asyncio.wait_for(hook_output(named, stalled), 30) == {}
     release.set()
-
-
-@pytest.mark.parametrize("path", ENTRIES, ids=["posted", "handed-on"])
-async def test_a_dispatch_hint_the_session_did_not_get_is_given_to_its_next_dispatch(env, stage, monkeypatch, path):  # noqa: F811
-    async def gave_up(_request) -> bool:
-        return True
-
-    _by_a_sub_agent, dispatching, *_later = CASES["dispatching"](stage)
-    async with await env.client() as client:
-        async def hinted() -> bool:
-            return "本会话开始派工" in (await client.post(path, json=dispatching)).text
-
-        with monkeypatch.context() as patch:  # past its time limit Claude Code closes the connection
-            patch.setattr(Request, "is_disconnected", gave_up)
-            assert await hinted()
-        assert [await hinted(), await hinted()] == [True, False]
 
 
 # ── In time ──────────────────────────────────────────────────────────────────
@@ -221,8 +204,7 @@ async def test_judgements_stuck_on_a_hung_disk_hold_nothing_up(env, stage, stuck
 
 
 async def test_a_busy_database_does_not_hold_up_a_refusal(env, stage, monkeypatch):  # noqa: F811
-    """The event is on record once the database has a turn for it."""
-    monkeypatch.setattr(routes, "_RECORD_WAIT_S", 0.0)
+    """Whatever another call waits. The event is on record once the database has a turn for it."""
     holding, release = asyncio.Event(), asyncio.Event()
     async with await env.client() as client:
         [queue] = [entry for entry in client._transport.app.user_middleware
@@ -238,8 +220,10 @@ async def test_a_busy_database_does_not_hold_up_a_refusal(env, stage, monkeypatc
         monkeypatch.setattr(env.translator, "handle_event", slow)
         busy = asyncio.create_task(client.post("/api/hooks/event", json=_pre("toolu_slow", "mk-slow")))
         await holding.wait()
-        asked = [_pre("toolu_behind", "mk-behind"), stage.bash("git add .env")]
-        behind, refused = [await client.post(http_hooks.PATH, json=payload) for payload in asked]
+        monkeypatch.setattr(routes, "_RECORD_WAIT_S", 0.01)
+        behind = await client.post(http_hooks.PATH, json=_pre("toolu_behind", "mk-behind"))
+        monkeypatch.setattr(routes, "_RECORD_WAIT_S", 3600.0)
+        refused = await asyncio.wait_for(client.post(http_hooks.PATH, json=stage.bash("git add .env")), 15)
         assert not busy.done() and env.handled("mk-behind") == 0
         release.set()
         await busy

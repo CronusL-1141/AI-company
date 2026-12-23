@@ -9,6 +9,7 @@ address the installer's registration names.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -17,15 +18,18 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
 from testlib import script_module
 
 import install
-from aiteam.hooks import http_hooks
+from aiteam.hooks import http_hooks, workflow_reminder
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import EcosystemDeepReview, EcosystemRepoProfile
@@ -115,6 +119,7 @@ class Side:
 
     def by_claude_code(self, payload: dict) -> dict:
         """The raw payload, posted to the address of the event's registered http hook."""
+        recorded = self.tool_calls()
         [handler] = [handler for event, _matcher, [handler] in http_hooks.entries(self.api.url, lambda *_: "")
                      if event == payload["hook_event_name"]]
         request = urllib.request.Request(handler["url"], data=json.dumps(payload).encode("utf-8"),
@@ -127,7 +132,10 @@ class Side:
             pytest.fail(f"{error}\n{Path(self.api.log.name).read_text(encoding='utf-8')[-3000:]}")
         # Claude Code shows the user, or gives the compaction, whatever comes back at these two.
         assert bool(answer) == (payload["hook_event_name"] not in ("PreCompact", "PostCompact"))
-        return heard([json.loads(answer)] if answer else [], self.root)
+        said = heard([json.loads(answer)] if answer else [], self.root)
+        if said["refused"]:  # a refusal does not wait for its event to be on record
+            self.wait_until(lambda: self.tool_calls() > recorded, "the refused call was not recorded")
+        return said
 
     def deliver(self, payload: dict) -> dict:
         """As sessions opened now get it: a process only where one is still registered."""
@@ -142,6 +150,17 @@ class Side:
             self.api.proc.send_signal(signal.SIGTERM)
             self.api.proc.wait(timeout=30)
         self.api.log.close()
+
+    def tool_calls(self) -> int:
+        [(count,)] = self.rows("select count(*) from agent_activities")
+        return count
+
+    def wait_until(self, happened: Callable[[], bool], otherwise: str) -> None:
+        deadline = time.monotonic() + 60
+        while not happened():
+            assert time.monotonic() < deadline, (
+                otherwise, Path(self.api.log.name).read_text(encoding="utf-8")[-3000:])
+            time.sleep(0.01)
 
     def rows(self, query: str) -> list[tuple]:
         with sqlite3.connect(f"file:{self.root / 'api.db'}?mode=ro", uri=True) as connection:
@@ -429,6 +448,19 @@ cc_hook_adapter.HookResponse.__call__ = _die
 """
 
 
+def heard_in(side: Side, name: str, **fields: object) -> str:
+    """All that Claude Code hears at this event."""
+    answer = side.by_claude_code({**common(side), "hook_event_name": name, **fields})
+    return "\n".join(answer["user"] + answer["model"])
+
+
+def two_minutes_pass_for_the_notices(side: Side) -> None:
+    """One given and not confirmed counts as on its way for a minute (services/notices/delivery.INFLIGHT)."""
+    with sqlite3.connect(side.root / "api.db", timeout=30) as connection:
+        connection.execute("update notice_deliveries set claimed_at = "
+                           "strftime('%Y-%m-%d %H:%M:%f000', claimed_at, '-2 minutes') where emitted_at is null")
+
+
 def dies_at(side: Side, name: str, **fields: object) -> None:
     """The service is killed at this event, comes back, and two minutes have passed."""
     side.restart(DIES_ANSWERING)
@@ -437,9 +469,7 @@ def dies_at(side: Side, name: str, **fields: object) -> None:
     with pytest.raises((ConnectionError, urllib.error.URLError)):
         urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30)
     assert side.api.proc.wait(timeout=30) == 9
-    with sqlite3.connect(side.root / "api.db") as connection:
-        connection.execute("update notice_deliveries set claimed_at = "
-                           "strftime('%Y-%m-%d %H:%M:%f000', claimed_at, '-2 minutes') where emitted_at is null")
+    two_minutes_pass_for_the_notices(side)
     for path in (side.root / "home" / ".aiteam" / "brief-state").glob("*.json"):
         record = json.loads(path.read_text(encoding="utf-8"))
         if record.get("busy"):
@@ -450,10 +480,7 @@ def dies_at(side: Side, name: str, **fields: object) -> None:
 
 def test_what_the_service_was_about_to_say_when_it_was_killed_is_said_after_it_is_back(side) -> None:
     one = side("only")
-
-    def event(name: str, **fields: object) -> str:
-        answer = one.by_claude_code({**common(one), "hook_event_name": name, **fields})
-        return "\n".join(answer["user"] + answer["model"])
+    event = partial(heard_in, one)
 
     def unread() -> int:
         [(project,)] = one.rows("select id from projects")
@@ -476,3 +503,78 @@ def test_what_the_service_was_about_to_say_when_it_was_killed_is_said_after_it_i
     kept = kept_files(one, "compact-events.jsonl")
     assert len(kept["compact-events.jsonl"]) == 1 and [record["gen"] for record in kept["brief-state"]] == [2]
     assert "注释用英文" in event("UserPromptSubmit", prompt="压缩之后")
+
+
+# --------------------------------------------------------------------------- the client leaves before the answer is out
+
+
+# With an answer ready that its client is not to read, wait until that one has closed the connection;
+# then write it out as ever.
+WAITS_UNTIL_THE_CLIENT_LEFT = """
+from pathlib import Path
+from aiteam.api import cc_hook_adapter, middleware
+
+_answer, _handle = cc_hook_adapter.HookResponse.__call__, middleware.SQLiteConcurrencyMiddleware.__call__
+
+
+async def _late(self, scope, receive, send):
+    if "from_the_connection" in scope:
+        Path("answer-ready").touch()
+        while (await scope["from_the_connection"]())["type"] != "http.disconnect":
+            pass
+    await _answer(self, scope, receive, send)
+
+
+async def _whole(self, scope, receive, send):
+    if not Path("client-leaves").exists() or not scope.get("path", "").startswith("/api/hooks/cc"):
+        return await _handle(self, scope, receive, send)
+    await _handle(self, {**scope, "from_the_connection": receive}, receive, send)
+    Path("handled").touch()
+
+
+cc_hook_adapter.HookResponse.__call__ = _late
+middleware.SQLiteConcurrencyMiddleware.__call__ = _whole
+"""
+
+
+def nobody_reads(side: Side, path: str, name: str, **fields: object) -> None:
+    """The event is posted to ``path`` and its client, past its time limit, closes the connection."""
+    leaves, ready, handled = (side.root / file for file in ("client-leaves", "answer-ready", "handled"))
+    leaves.touch()
+    client = http.client.HTTPConnection("127.0.0.1", side.api.port, timeout=60)
+    client.request("POST", path, json.dumps({**common(side), "hook_event_name": name, **fields}).encode(),
+                   {"Content-Type": "application/json"})
+    side.wait_until(ready.exists, "no answer")
+    client.close()
+    side.wait_until(handled.exists, "the answer was not finished")
+    for file in (leaves, ready, handled):
+        file.unlink()
+
+
+@pytest.mark.parametrize("read_before, says, comes", [
+    pytest.param(0, "注释用英文", [True, False, False], id="the-owed-brief"),
+    pytest.param(1, "codex-review", [False, True, False], id="the-unread-mention"),  # once its giving counts as lost
+])
+def test_what_nobody_read_of_a_prompts_answer_is_said_again_once(side, read_before, says, comes) -> None:
+    one = side("only")
+    one.restart(WAITS_UNTIL_THE_CLIENT_LEFT)
+    starts_without_the_service(one)
+    for _ in range(read_before):
+        assert says not in heard_in(one, "UserPromptSubmit", prompt="继续")
+    nobody_reads(one, http_hooks.PATH, "UserPromptSubmit", prompt="继续")
+    told = [says in heard_in(one, "UserPromptSubmit", prompt="继续")]
+    two_minutes_pass_for_the_notices(one)
+    told += [says in heard_in(one, "UserPromptSubmit", prompt="继续") for _ in range(2)]
+    assert told == comes
+
+
+def test_the_dispatch_hint_nobody_read_comes_with_the_next_dispatch_and_only_that_one(side) -> None:
+    one = side("only")
+    one.restart(WAITS_UNTIL_THE_CLIENT_LEFT)
+    starts_without_the_service(one)
+    heard_in(one, "UserPromptSubmit", prompt="开工")  # the hint comes after the brief
+    dispatch = {"tool_name": "Agent", "tool_input": {"subagent_type": "builder", "prompt": "改完跑测试"}}
+    for path in (http_hooks.PATH, workflow_reminder.PATH):
+        nobody_reads(one, path, "PreToolUse", **dispatch, tool_use_id="toolu_unread")
+    told = [heard_in(one, "PreToolUse", **dispatch, tool_use_id=f"toolu_{number}") for number in (1, 2)]
+    assert ["本会话开始派工" in said for said in told] == [True, False]

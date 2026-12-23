@@ -126,6 +126,7 @@ OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的
   3. codex 不读 CC 设置；cc 没设 language 时也走这一步：用 hook 传来的系统首选语言。
   4. 都没有时用英文。
 - hook 本地渲染（拦截行和 API 不可达时的几条）用 `user_notice.resolve_language_local(host, cwd)`，它按同一规则直接读文件：`wake_config.json` 的 `language_mode`，CC 设置文件，macOS 用 plistlib 读 `~/Library/Preferences/.GlobalPreferences.plist` 的 AppleLanguages（与 API 同法，不再起 `defaults` 子进程），最后是 `LC_ALL`/`LC_MESSAGES`/`LANGUAGE`/`LANG`。有单测钉住它与 `language.py` 在同一组输入下结果相同。
+- Claude Code 的工具事件与每轮事件由服务回答（拦截行、分支提示、水位提示），也走 `language.py`：第 3 步的系统首选语言是会话启动脚本存下的那份（`session_facts.language`），不是服务自己的。
 - 用户行与 model_note 用同一种语言。
 
 ## 5. 组件与接口
@@ -547,6 +548,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 类别 done，绿；宿主 cc；local（auto_install 输出）；出过即清除。
 - 自愈：auto_install 的提前返回条件，从「版本不落后且主链已注册」改为同时要求「主链副本与 `<plugin_root>/hooks` 逐字节一致」；不一致就刷新。这属于插件自己的安装更新流程，不越 07-27 的边界。插件模式下 skills、agents、commands 由 CC 直接从插件目录加载，没有副本。
 - 刷新失败时写 install-state 的 `sync_failed`，由 E11 的 `plugin_sync_failed` 变体接手（批次 B 与检测器一起做）。
+- 用户的 `settings.json` 是链接时，`http` 项写进插件自己的 `hooks.json`，要到下一个会话才有。这一次刚写进去的，不说「即刻生效」，改出 E03 的「{ver} 已装好，重启 Claude Code 后生效」，不带给模型的说明（那段讲的是 OS 工具还不在工具列表里，这里不是这种情形）。
 - key：`installed_copy_synced:<sha8(差异清单)>`
 - zh：`[AI Team OS] 已自动同步 {n} 个落后的 hook 副本，即刻生效`（56 列）
 - en：`[AI Team OS] Synced {n} outdated hook copies. They take effect now`（66 列）

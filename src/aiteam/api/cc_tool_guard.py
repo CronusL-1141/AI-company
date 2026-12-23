@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from aiteam.api import session_registry
+from aiteam.api.language import session_language
 from aiteam.api.turns.facts import Answer, Refused
 from aiteam.hooks import hook_core, http_hooks, user_notice
 from aiteam.hooks.agent_watermark import Said
@@ -153,14 +154,15 @@ async def _asked(app: Any, method: str, path: str, headers: dict[str, str], body
 
 def _notice(payload: dict, entry: str, params: dict, key: str, variant: str = "",
             entrypoint: str = "") -> user_notice.LocalNotice | None:
-    """A notice entry rendered for the payload's session; coloured only for the ``cli`` entrypoint."""
+    """A notice entry rendered in the session's language; coloured only for the ``cli`` entrypoint."""
     item = user_notice.prepare_local(entry, params, host="cc", session_id=_text(payload, "session_id"),
                                      cwd=_text(payload, "cwd"), event=EVENT, key=key, variant=variant)
     if item is None:
         return None
-    line = user_notice.render_local(entry, item.fields["params"], host="cc", language=item.fields["language"],
-                                    variant=variant, entrypoint=entrypoint)[0]
-    return item._replace(line=line, fields={**item.fields, "source": _NOTICE_SOURCE})
+    language = session_language(payload)  # prepare_local only knows the environment it runs in: the service's
+    line, note = user_notice.render_local(entry, item.fields["params"], host="cc", language=language,
+                                          variant=variant, entrypoint=entrypoint)
+    return item._replace(line=line, note=note, fields={**item.fields, "language": language, "source": _NOTICE_SOURCE})
 
 
 def _refusal_line(payload: dict, refusal: Refusal) -> str:

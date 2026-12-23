@@ -32,7 +32,7 @@ from aiteam.api.contract import declared_answer
 from aiteam.api.deps import get_hook_translator, get_repository
 from aiteam.api.hook_copies import HookEntry
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
-from aiteam.api.middleware import database_slot, note_hook_ingest
+from aiteam.api.middleware import database_slot, note_hook_ingest, when_out
 from aiteam.api.turns import denial
 from aiteam.api.turns.facts import Answer
 from aiteam.clock import utc_now
@@ -230,7 +230,7 @@ async def receive_claude_code_hook(
     """
     payload = await _raw_payload(request)
     if payload is None:
-        return cc_hook_adapter.HookResponse(request, "", Answer())
+        return _answered(request, "", Answer())
     event_name, answer = payload["hook_event_name"], Answer()
     if event_name == cc_tool_guard.EVENT:
         answer = await _before_a_tool(payload, request, translator)
@@ -238,11 +238,17 @@ async def receive_claude_code_hook(
         with _counted("database"):
             async with database_slot(request):
                 answer = await _received(payload, request, translator, repo)
-    return cc_hook_adapter.HookResponse(request, event_name, answer)
+    return _answered(request, event_name, answer)
 
 
-# How long an answer about a tool waits for the event to be on record, from its arrival. The
-# next event of the call then finds it there; a database that is slower is not waited for.
+def _answered(request: Request, event: str, answer: Answer) -> cc_hook_adapter.HookResponse:
+    """The answer as Claude Code reads it; ``answer.sent`` hears whether it got there."""
+    when_out(request, answer.sent)
+    return cc_hook_adapter.HookResponse(event, answer)
+
+
+# How long an answer that lets a tool run waits for the event to be on record, from its arrival.
+# The next event of the call then finds it there; a database that is slower is not waited for.
 _RECORD_WAIT_S = 4.0
 _recording: set[asyncio.Task[None]] = set()
 
@@ -259,7 +265,8 @@ async def _before_a_tool(payload: dict, request: Request, translator: HookTransl
         recording.add_done_callback(_recording.discard)
         with _counted("tool guard"):
             answer = await cc_tool_guard.answer(payload, request.app)
-    await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+    if answer.refused is None:
+        await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
     return answer
 
 
@@ -316,7 +323,7 @@ async def judge_tool_call(
     if payload is not None:
         with _counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
             answer = await cc_tool_guard.answer(payload, request.app, Limit(workflow_reminder.HOST_S, answer_within))
-    return cc_hook_adapter.HookResponse(request, cc_tool_guard.EVENT, answer)
+    return _answered(request, cc_tool_guard.EVENT, answer)
 
 
 async def _raw_payload(request: Request) -> dict | None:

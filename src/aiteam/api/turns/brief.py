@@ -28,7 +28,8 @@ class Material(NamedTuple):
 
 async def direction_memories(repo: StorageRepository, project_id: str, folder: str) -> list[dict]:
     """The entries a session in ``folder`` works under: its project's, or that folder's own, and the global ones."""
-    found = await repo.list_direction_memories(project_id=project_id or dir_bucket_scope_id(folder) or None)
+    scope = project_id or await asyncio.to_thread(dir_bucket_scope_id, folder)
+    found = await repo.list_direction_memories(project_id=scope or None)
     return [memory.model_dump(mode="json") for memory in found]
 
 

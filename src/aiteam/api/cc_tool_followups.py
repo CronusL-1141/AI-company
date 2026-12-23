@@ -24,8 +24,7 @@ async def watermark(payload: dict) -> agent_watermark.Said:
     Reads the end of the sub-agent's transcript, hence the thread; the session's config
     folder is bound there too, for its language setting.
     """
-    return await asyncio.to_thread(
-        agent_watermark.on_post_tool, payload, lambda said: session_language(said.get("cwd")))
+    return await asyncio.to_thread(agent_watermark.on_post_tool, payload, session_language)
 
 
 async def link_deep_review(payload: dict, app: Any) -> None:

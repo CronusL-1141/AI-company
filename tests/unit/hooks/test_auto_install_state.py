@@ -282,6 +282,22 @@ def test_an_outdated_copy_is_resynced_and_reported(ai, monkeypatch, capsys):
     assert (runtime / "session_bootstrap.py").read_bytes() == ai._hook_versions().stub_bytes()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")
+def test_hooks_that_went_into_the_plugin_itself_are_said_to_wait_for_a_restart(ai, monkeypatch, capsys, tmp_path):
+    """The user's linked settings.json is not written. Claude Code read the plugin's hooks before this start."""
+    _versions(ai, monkeypatch, installed="1.14.0")
+    (tmp_path / "dotfiles.json").write_text('{"theme": "dark"}', encoding="utf-8")
+    (ai.test_home / ".claude" / "settings.json").symlink_to(tmp_path / "dotfiles.json")
+    lines = []
+    for session in ("s1", "s2"):
+        _rebuild_plugin(ai, text=f"# rebuilt for {session}\n")
+        _next_run(ai, session)
+        ai.main()
+        lines.append(_line(capsys))
+    assert lines == ["[AI Team OS] v1.14.0 已装好，重启 Claude Code 后生效",
+                     "[AI Team OS] 已自动同步 1 个落后的 hook 副本，即刻生效"]
+
+
 @pytest.mark.parametrize("evidence", ["owner-record", "install-path-before-owner-records",
                                       "older-main-chain-record"])
 def test_a_source_install_keeps_its_own_copies(ai, monkeypatch, capsys, evidence):

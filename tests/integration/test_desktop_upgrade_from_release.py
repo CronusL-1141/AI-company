@@ -270,7 +270,10 @@ def by_processes(desktop: Desktop, service: Service, session: list[tuple[str, st
 
 
 def by_claude_code(desktop: Desktop, service: Service, session: list[tuple[str, str, dict]]) -> bool:
-    """Every event arrives once, posted by Claude Code; the service links the review itself."""
+    """Every event arrives once, posted by Claude Code within the time this release gives it; the service links
+    the review itself."""
+    assert {(event, matcher, handler["timeout"]) for event, matcher, handler in session
+            if handler["type"] == "http"} == set(http_hooks.HTTP_HOOKS)
     forwarded = {event for event, _matcher, handler in session if handler["type"] == "command"
                  and "send_event.py" in handler["command"]}
     assert forwarded == {"SessionStart"}

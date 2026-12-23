@@ -20,6 +20,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from aiteam.api.guardrails import LONE_SURROGATE_DETAIL, check_dict
 from aiteam.api.request_ledger import request_ledger
@@ -216,6 +217,49 @@ def database_slot(request: Request) -> AbstractAsyncContextManager[None]:
     return getattr(request.state, "database_slot", None) or nullcontext()
 
 
+Sent = Callable[[bool], Awaitable[None]]
+
+
+def when_out(request: Request, sent: Sent | None) -> None:
+    """Have ``sent`` told, once the answer to a hook is written, whether its client was still connected."""
+    request.state.answer_sent = sent
+
+
+def _telling_when_out(request: Request, response: Response) -> ASGIApp:
+    """``response``, keeping what the route promised with :func:`when_out`."""
+    sent = getattr(request.state, "answer_sent", None)
+    return response if sent is None else _WrittenOut(request, response, sent)
+
+
+class _WrittenOut:
+    """A response that tells ``sent`` whether a client was there to read it.
+
+    For the outermost layer that streams responses, the one that writes to the connection:
+    what the layers inside it send is taken over by the next one, client or no client.
+    """
+
+    def __init__(self, request: Request, response: Response, sent: Sent) -> None:
+        self._request, self._response, self._sent = request, response, sent
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        reached = False
+
+        async def written(message: Message) -> None:
+            nonlocal reached
+            # An empty part says nothing: the client has the whole answer by then, and may have closed.
+            connected = not await self._request.is_disconnected() if message.get("body") else reached
+            await send(message)
+            reached = connected
+
+        try:
+            await self._response(scope, receive, written)
+        finally:
+            try:
+                await self._sent(reached)
+            except Exception:  # noqa: BLE001 - the answer is out; what it said is then given again
+                logger.exception("hook answer: what was said could not be recorded")
+
+
 def _body_limit(request: Request) -> int:
     return _MAX_RAW_HOOK_BYTES if _is_raw_hook(request) else _MAX_BODY_BYTES
 
@@ -389,9 +433,13 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
         if path == "/mcp" or path.startswith("/mcp/") or path == "/api/sync/ops":
             return await call_next(request)
 
-        # Skip other non-DB paths. A tool call handed on to be judged is only that: nothing is recorded.
-        if path in _SKIP_PATHS or path.startswith("/assets") or path == workflow_reminder.PATH:
+        # Skip other non-DB paths.
+        if path in _SKIP_PATHS or path.startswith("/assets"):
             return await call_next(request)
+        # A tool call handed on to be judged is only that: nothing is recorded.
+        if path == workflow_reminder.PATH:
+            when_out(request, None)  # nobody yet: the route says who, in the state it shares with this request
+            return _telling_when_out(request, await call_next(request))
 
         is_hook = _is_hook_ingest(request)
         body_read = False
@@ -471,7 +519,7 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
             _add_server_timing(response, slot.waited, time.monotonic() - start - slot.waited)
-            return response
+            return _telling_when_out(request, response)
         finally:
             total = time.monotonic() - start
             _slow_hook_log.observe(total, slot.waited, total - slot.waited, request.url.path)

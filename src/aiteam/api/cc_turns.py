@@ -57,7 +57,7 @@ def _prompt(payload: dict) -> tuple[Session, Prompt]:
     session, known = _session(payload)
     usage = context_tracker.read_last_usage(Path(session.transcript)) if session.transcript else None
     hint = context_tracker.hint(usage[0], known.context_size or context_tracker.DEFAULT_CONTEXT_SIZE) if usage else ""
-    deliveries = agent_watermark.on_user_prompt(payload, lambda said: session_language(said.get("cwd")))
+    deliveries = agent_watermark.on_user_prompt(payload, session_language)
     # A plugin still being installed is not one that was removed.
     orphaned = (not user_notice.install_in_progress(user_notice.read_install_state())
                 and chain_orphan.orphaned(hook_core, paths.cc_config_dir(), paths.os_data_dir()))
@@ -93,7 +93,7 @@ async def _on_compaction(payload: dict, raw: bytes, _repo: StorageRepository) ->
     if session_id := _text(payload, "session_id"):
         await asyncio.to_thread(user_notice.compaction, "cc", session_id, event)
     if event == user_notice.PRE_COMPACT:
-        await asyncio.to_thread(pre_compact_save.trace, paths.os_data_dir(), payload, len(raw.decode()))
+        await asyncio.to_thread(lambda: pre_compact_save.trace(paths.os_data_dir(), payload, len(raw.decode())))
     return Answer()
 
 

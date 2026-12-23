@@ -785,3 +785,56 @@ def test_connecting_says_when_claude_code_will_not_deliver(profile, monkeypatch)
     for phase in ("prepare", "commit"):
         result = execute(profile, "connect", phase, "connect")
     assert http_hooks.USER_LINES["sandbox"]["zh"].format(host="127.0.0.1") in result.message
+
+
+@pytest.mark.parametrize("ending", ["disconnect", "detach"])
+def test_a_released_time_limit_moves_with_the_release_and_the_users_own_stays(profile, tmp_path, monkeypatch, ending):
+    from aiteam.hooks import http_hooks
+
+    # Given a source install of a release that gave each process 5 seconds; the user gave one 61.
+    _source, _chain, python = source_install(profile, tmp_path, monkeypatch)
+    write(profile.global_config, {"mcpServers": {SERVER: {
+        "command": str(python), "args": ["-m", "aiteam.mcp.server"]}}})
+    original = {"hooks": {event: [{"matcher": "*", "hooks": [
+        {"type": "command", "command": install.hook_command("send_event.py", event, python=python),
+         "timeout": timeout}]}] for event, timeout in (("PreToolUse", 5), ("PostToolUse", 61))}}
+    write(profile.root / "settings.json", original)
+
+    def limits(target):
+        return {event: handler["timeout"] for event, handler in handlers(target) if handler["type"] == "http"}
+
+    # When the desktop app of that release takes it over, then of this one, and is updated.
+    transact(process_build(profile, "older"), "connect", "take-over")
+    transact(profile, "connect", "update")
+    table = {event: timeout for event, _matcher, timeout in http_hooks.HTTP_HOOKS}
+    assert table["PreToolUse"] != 5
+    assert limits(profile) == {**table, "PostToolUse": 61}
+    newer = another_build(profile, "newer")
+    transact(newer, "connect", "again")
+    assert limits(newer) == {**table, "PostToolUse": 61}
+    # Then leaving puts back what the source install had, or nothing.
+    transact(newer, ending, "leave")
+    assert (read(profile.root / "settings.json") == original if ending == "disconnect"
+            else not (profile.root / "settings.json").exists() or not handlers(newer))
+
+
+@pytest.mark.parametrize("event", [None, "UserPromptSubmit", "SubagentStart", "PreToolUse", "PostToolUse",
+                                   "PermissionDenied", "PreCompact", "PostCompact"])
+def test_a_source_install_of_this_release_is_taken_over_and_comes_back(profile, tmp_path, monkeypatch, event):
+    # Given what the source installer of this release really registers, whole or (event) down to one entry.
+    _source, _chain, python = source_install(profile, tmp_path, monkeypatch)
+    write(profile.global_config, {"mcpServers": {SERVER: {
+        "command": str(python), "args": ["-m", "aiteam.mcp.server"]}}})
+    settings = profile.root / "settings.json"
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "executable", str(python))  # the interpreter that install runs on
+        assert install.register_settings()
+    original = read(settings)
+    if event is not None:
+        original = {"hooks": {event: original["hooks"][event]}}
+        write(settings, original)
+    # When the desktop app takes it over, then the events are posted once; leaving puts it back.
+    transact(profile, "connect", "take-over")
+    assert_posted_once(profile)
+    transact(profile, "disconnect", "leave")
+    assert read(settings) == original

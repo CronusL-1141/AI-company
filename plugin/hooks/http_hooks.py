@@ -34,7 +34,9 @@ MIN_CC_VERSION = (2, 1, 63)  # the first release with http hooks
 MIN_CC_VERSION_TEXT = ".".join(map(str, MIN_CC_VERSION))
 
 # (event, matcher, timeout in seconds); matcher "" means no matcher key. Everything but a
-# session's start is here; that stays a process (install.PROCESS_HOOKS).
+# session's start is here; that stays a process (install.PROCESS_HOOKS). The desktop app tells
+# a timeout the user chose from a released one by this table and install.HOOK_SURFACE
+# (claude_chain._released_timeouts): one changed here must stay known there.
 HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
     ("UserPromptSubmit", "", 10),  # its answer carries text into the turn, as the next one's does
     ("SubagentStart", "", 10),
@@ -120,6 +122,11 @@ USER_LINES: dict[str, dict[str, str]] = {
 }
 
 
+def replaced(event: str) -> str:
+    """The arguments of the command an http hook carries: its event, then the other scripts it replaced."""
+    return " ".join((event, *_ALSO_REPLACED.get(event, ())))
+
+
 def entries(api_url: str, command: Callable[[str, str], str]) -> list[tuple[str, str, list[dict]]]:
     """The registration of every http hook: (event, matcher, [handler]).
 
@@ -129,7 +136,7 @@ def entries(api_url: str, command: Callable[[str, str], str]) -> list[tuple[str,
     to such a release would leave these behind, posting to a service that has no such route.
     """
     return [(event, matcher, [{"type": "http", "url": api_url.rstrip("/") + PATH, "timeout": timeout,
-                               "command": command(REPLACED_SCRIPT, " ".join((event, *_ALSO_REPLACED.get(event, ()))))}])
+                               "command": command(REPLACED_SCRIPT, replaced(event))}])
             for event, matcher, timeout in HTTP_HOOKS]
 
 

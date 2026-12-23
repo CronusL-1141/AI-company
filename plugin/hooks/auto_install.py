@@ -464,15 +464,26 @@ def _post_from_plugin(versions, surface) -> None:
     """Keep the http hooks of ``surface`` in the plugin's own hooks.json, and no others.
 
     Only while settings.json cannot carry them (it is the user's link): registered in
-    both, each would run twice. Takes effect at the next session start.
+    both, each would run twice. Claude Code read this file before the session started, so
+    what is added here is there from the next session on.
     """
-    from pathlib import Path
-
-    root = Path(os.environ.get("CLAUDE_PLUGIN_ROOT", ""))
+    manifest_path = _plugin_manifest()
     http = [(event, matcher, handlers) for event, matcher, handlers in surface
             if all(map(versions.http_hooks.is_ours, handlers))]
-    versions.update_json(root, root / "hooks" / "hooks.json", key="hooks", create=False,
+    versions.update_json(manifest_path.parents[1], manifest_path, key="hooks", create=False,
                          change=lambda manifest: versions.merge_registration(manifest, http, lambda _command: False)[0])
+
+
+def _plugin_manifest():
+    from pathlib import Path
+
+    return Path(os.environ.get("CLAUDE_PLUGIN_ROOT", ""), "hooks", "hooks.json")
+
+
+def _posted_from_plugin() -> set:
+    """The addresses the plugin's own hooks.json posts events to."""
+    http = _hook_versions().http_hooks
+    return http.registered_urls(http.read_settings(_plugin_manifest()))
 
 
 def _main_chain_diff(core):
@@ -567,7 +578,8 @@ def _read_payload() -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _show(notice, payload: dict, catalog_id: str, params: dict, key: str, variant: str = "") -> None:
+def _show(notice, payload: dict, catalog_id: str, params: dict, key: str, variant: str = "",
+          *, to_model: bool = True) -> None:
     """One local line for this session start (once per session per key)."""
     if notice is None:
         return
@@ -578,7 +590,7 @@ def _show(notice, payload: dict, catalog_id: str, params: dict, key: str, varian
         key=key, variant=variant, reliable=source == "startup",
     )
     if got:
-        notice.emit("cc", "SessionStart", user_text=got[0], model_text=got[1])
+        notice.emit("cc", "SessionStart", user_text=got[0], model_text=got[1] if to_model else "")
 
 
 def _install(notice, payload: dict, plugin_ver, installed_ver, state: dict) -> dict:
@@ -679,8 +691,13 @@ def main():
         if not stale and _main_chain_registered(core):
             return  # zero output
         state = notice.read_install_state() if notice else {}
+        posted = _posted_from_plugin() if stale else set()
         remaining = _sync_and_check(notice, plugin_ver, state)
-        if stale and not remaining:
+        if stale and not remaining and _posted_from_plugin() - posted:
+            # This session has none of them. The entry's note for the model is about missing tools, which it has.
+            _show(notice, payload, "install_done", {"ver": f"v{plugin_ver}"}, f"install_done:{plugin_ver}",
+                  to_model=False)
+        elif stale and not remaining:
             digest = hashlib.sha256("\n".join(stale).encode("utf-8")).hexdigest()[:8]
             _show(notice, payload, "installed_copy_synced", {"n": str(len(stale))},
                   f"installed_copy_synced:{digest}")

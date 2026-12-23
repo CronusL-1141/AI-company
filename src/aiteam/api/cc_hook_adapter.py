@@ -15,9 +15,7 @@ from __future__ import annotations
 import json
 import logging
 
-from fastapi import Request
 from fastapi.responses import JSONResponse
-from starlette.types import Receive, Scope, Send
 
 from aiteam import paths
 from aiteam.api.turns.facts import Answer, Refused
@@ -129,30 +127,10 @@ def render(event: str, answer: Answer) -> dict | None:
 
 
 class HookResponse(JSONResponse):
-    """What ``event`` is answered with, and the answer's ``sent`` once it is out.
+    """What ``event`` is answered with. Whether it reached Claude Code is not known here (middleware.when_out)."""
 
-    ``sent`` hears whether Claude Code was still there to read it: past its time limit it
-    closes the connection and drops the output.
-    """
-
-    def __init__(self, request: Request, event: str, answer: Answer) -> None:
+    def __init__(self, event: str, answer: Answer) -> None:
         super().__init__(render(event, answer))
-        self._request, self._sent = request, answer.sent
 
     def render(self, content: dict | None) -> bytes:
         return b"" if content is None else super().render(content)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if self._sent is None:
-            await super().__call__(scope, receive, send)
-            return
-        reached = False
-        try:
-            gone = await self._request.is_disconnected()
-            await super().__call__(scope, receive, send)
-            reached = not gone
-        finally:
-            try:
-                await self._sent(reached)
-            except Exception:  # noqa: BLE001 - the answer is out; what it said is then given again
-                logger.exception("hook answer: what was said could not be recorded")
