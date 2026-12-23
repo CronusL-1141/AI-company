@@ -455,6 +455,44 @@ def test_macos_probe_matches_lsof_pids_without_opening_real_processes(sandbox, m
     assert (sandbox.root / "CURRENT").is_file()
 
 
+def _mount_warning(mount) -> str:
+    return (f"lsof: WARNING: can't stat() hfs file system {mount}\n"
+            "      Output information may be incomplete.\n"
+            '      assuming "dev=100001c" from mount table\n')
+
+
+@pytest.mark.skipif(os.name == "nt", reason="lsof names POSIX paths")
+@pytest.mark.parametrize(("complaint", "in_use"), [
+    (lambda base: _mount_warning("/private/var/folders/zz/T/D6A3.ioamount") + _mount_warning(f"{base}/other"), False),
+    (lambda base: _mount_warning(f"{base}/versions-old"), False),
+    (lambda base: _mount_warning(base), None),
+    (lambda base: _mount_warning(f"{base}/versions"), None),
+    (lambda base: _mount_warning(f"{base}/versions/alpha/image"), None),
+    (lambda base: _mount_warning(f"{base}/bin"), None),
+    (lambda base: _mount_warning("/Volumes/\\xe5\\xa4\\x96"), None),
+    (lambda base: _mount_warning("/Volumes/a^Ib"), None),
+    (lambda base: _mount_warning("/Volumes/other") + "lsof: can't read process 222\n", None),
+    (lambda base: _mount_warning("/Volumes/other") + "      process 222 skipped\n", None),
+], ids=["unrelated", "similar name", "around", "same", "inside", "around a launcher", "escaped bytes",
+        "escaped control", "another complaint", "unknown detail"])
+def test_macos_probe_ignores_only_warnings_of_unrelated_mounts(sandbox, tmp_path, monkeypatch, complaint, in_use):
+    """lsof warns of every disk it cannot stat; one that holds nothing checked leaves its answer whole."""
+    from aiteam.desktop import removal_processes
+
+    real = tmp_path / "real"
+    (real / "versions").mkdir(parents=True)
+    (real / "bin").mkdir()
+    (real / "bin/launcher").touch()
+    linked = tmp_path / "linked"  # the mount table lists real paths, the install may be reached by another
+    linked.symlink_to(real)
+    answer = SimpleNamespace(stdout=b"", stderr=complaint(os.path.realpath(real)).encode(), returncode=1)
+    monkeypatch.setattr(removal_processes.subprocess, "run", lambda *_, **__: answer)
+
+    assert sandbox.mac_probe(linked / "versions", (linked / "bin/launcher",)) is in_use
+    answer.stdout = b"p42\n"
+    assert sandbox.mac_probe(linked / "versions", (linked / "bin/launcher",)) is True
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="uses the macOS lsof supplied by the system")
 def test_macos_lsof_distinguishes_an_open_release_member_from_an_idle_one(sandbox, tmp_path):
     versions = tmp_path / "test directory"
