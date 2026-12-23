@@ -549,7 +549,7 @@ Codex 会话看到：
 2. **批 2 统一技能与地图**：写 `ai-team-os` 技能；地图替换服务说明；Claude Code 安装器与插件分发新技能；Codex 适配器 `install/update` 装技能到 `$CODEX_HOME/skills`（进回执，卸载只删回执里的字节）。
 3. **批 3 情境提示**：两家启动协议、Claude Code 首次派工、两家子 agent、身份提示改为服务端渲染；Codex 启动注入换成地图（需 §4 第 1 项裁定 S15）；删 `blocked_dispatch_model`；语言按 §4 第 8 项。
 4. **批 4 退役**（减法，§4 裁定后）：撤 os-channel、os-workflow、命令、`loop.md`；账本挪退役组；os-doctor、os-feedback 技能化；模板措辞；README。
-5. **批 5 本仓库侧**：CLAUDE.md 里指向 os-workflow 的两处（「判据与七条细则见 skill /os-workflow §3.1」「模板见 skill /os-workflow」）、`docs/rule-carrier-map.md` 第 5、13 行，按 §4 第 7 项改指向。
+5. **批 5 本仓库侧**（§3、§3.1 与 CLAUDE.md 里指向它们的一处已于 2026-12-22 先行移出，任务 `ad8dbab6`；余下照做）：CLAUDE.md 里指向 os-workflow 的两处（「判据与七条细则见 skill /os-workflow §3.1」「模板见 skill /os-workflow」）、`docs/rule-carrier-map.md` 第 5、13 行，按 §4 第 7 项改指向。
 
 依赖：批 1-3 不依赖 9120da71 与共享服务批 5 合入；批 4 必须在两者合入之后（改同一批命令与技能文件）。
 

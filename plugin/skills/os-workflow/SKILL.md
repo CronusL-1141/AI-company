@@ -1,6 +1,6 @@
 ---
 name: os-workflow
-description: AI Team OS 里用 CC 内置 Workflow 的两件事：产出回写 OS 的标准模板（§1-2、§4），以及审查分级与派工档位纪律（§3/§3.1）。准备调用 Workflow 编排子 agent 时，或要判定一件事该按 L0/L1/L2 哪一档审查（含「这活要不要开 workflow」）时使用。
+description: AI Team OS 里用 CC 内置 Workflow 时，让每个子 agent 的产出回写任务墙与报告库的标准模板。准备调用 Workflow 编排子 agent 时使用。
 ---
 
 # OS Workflow — 用 CC 工作流，但让产出回流 OS
@@ -40,51 +40,12 @@ const WRITEBACK = `\n【回写 OS（收尾必做）】\n1. ToolSearch: select:mc
 const r = await agent('你的实际任务……' + WRITEBACK, { schema, label })
 ```
 
-## 3. 模型档位纪律
+## 3. 模型与审查
 
-不传 model 即继承主会话模型，所以每个 `agent()` 都**显式写 `model`**（层级别名如 `'opus'`、`'fable'`，浮动到最新，不写死型号）。选哪一档按使用者自己的派工策略（写在项目 CLAUDE.md 或用户规则里），本技能不预设档位。
+- 每个 `agent()` 都显式写 `model`，用层级别名（如 `'opus'`），不写死型号；漏写不会报错，会静默继承主会话的档位。`effort` 省略时同样继承。选哪一档按使用者自己的策略。
+- 审查放在一个功能做完、合入主干前，对整条分支做一次；中间各步由做的人自查和测试。审查派 `reviewer`，用与作者不同的模型更容易看出盲区。
 
-- 每处 `model: 'fable'` 调用须配一条 `// fable 理由: …` 行注释；Agent 工具派工则在 prompt 首行写 `[fable 理由: …]`。这是派工纪律，hook 不做机械拦截（原 S6 派工门禁已于 2026-12-06 删除）。
-
-```js
-// 每个 stage 显式写 model；用 fable 的那处配一条理由注释
-const found = await parallel(ITEMS.map(x => () =>
-  agent(findPrompt(x) + WRITEBACK, { model: 'opus', schema: FINDINGS })))
-// fable 理由: <这一步为什么要用这一档>
-const verdict = await agent(judgePrompt(found) + WRITEBACK,
-  { model: 'fable', effort: 'xhigh', schema: VERDICT })
-```
-
-注：`effort` 与档位同按使用者自己的派工策略设（`agent()` 的 `effort?: 'low'|'medium'|'high'|'xhigh'|'max'`，省略即继承会话档位）。两者都靠纪律，没有机检兜底：漏写 model 不会被拦，会静默继承会话档位。
-
-### 3.1 用量七规则（2026-09-05 用户裁定）
-
-实证（0905 单日）：133 个 agent 产出 274 万 token 却读了 2.02 亿缓存（74:1）——钱花在重复读同一批全文上，不是花在干活上。
-
-**总原则**：限制的是「把任何问题都按最复杂方式做完」，不是把复杂问题做简单；**审查强度按风险定，不按预算定**——L2 该全文对抗就全文，省的是重复读、多余的镜头与反驳者、多余的轮次。**分级在前，模式在后**：ultracode 常开≠事事开 workflow（用户习惯常开；它的字面定义「每个实质任务都开 workflow」照做就是给每件事按最贵的价做），L0/L1 直接做，只有 L2 才开；开了也按下面七条控人数与读量。
-
-1. **机检先行。** 哈希、数字一致性、措辞残留、编号连续、禁用字符、格式，凡能写成命令的检查先跑脚本，零 token 秒出。agent 只处理脚本查不了的：逻辑、措辞立不立得住、设计取舍。
-2. **审查分级。** 派出的活按风险分三档，档位决定审不审、怎么审：
-   - **L0 自测闭环**：改一个函数、调配置、跑工具。执行者自测通过即交付，不触发审查。前提是**自测覆盖了改动路径**；没覆盖的自动升 L1（实锤：自测 61/61 全绿的构建在改动路径上必崩）。
-   - **L1 摘要审查**：加一个模块功能、修普通 bug。审查者只读需求、架构基线、执行者 ≤300 字回传，不读执行过程。
-   - **L2 全文对抗**：跨模块重构、核心接口、安全或性能路径、对外发布物、进签名或哈希台账的产物。全文读，但**一个审稿人读一遍**，不是多镜头加多反驳者。
-3. **反驳者配额。** 每条发现 1 个反驳者；它说"是真的"即接受，说"是假的"才加第二个复核（假反驳比假确认贵）。反驳者的档位按派工策略定；机械类发现（数字、哈希）用执行档即可。
-4. **审查给定位。** prompt 写"看第 X 节，参照第 Y 行"，禁止默认"读全文加全部参照文档"。多镜头并行时先按镜头切分对象，重叠的发现在派出前合并。
-5. **停机规则。** 一轮折入后先跑机检；只有上一轮还剩脚本查不了的判断级 blocker 才开下一轮 agent 审查，否则一个终审即止。
-6. **回传上限。** 执行者只回变更清单、验证结果、决策与风险，≤300 字；工具输出、调试记录、中间上下文用完即弃，不回传。
-7. **Leader 不在大上下文里逐条改大文档。** 一份文档超过十处改动，Leader 写成改动清单（定位 + 旧文 + 新文 + 理由）派一个 opus 在小上下文里执行，或整节 Write 一次；Leader 只亲手改一两处。实锤：0905 Leader 70 次 Edit 各在 40 万 token 上下文里重读，1.27 亿缓存读比子 agent 总和还多一半。
-
-```js
-// 分级示例：L2 全文对抗 = 一个审稿人 + 每条发现一个反驳者，被反驳才二审
-const findings = await agent(reviewPrompt(SECTIONS), { model: 'opus', schema: FINDINGS })   // 定位到章节
-const verified = await parallel(findings.map(f => () =>
-  agent(refutePrompt(f), { model: 'opus', schema: VERDICT })
-    .then(async v => v.refuted
-      ? { ...f, votes: [v, await agent(refutePrompt(f), { model: 'opus', schema: VERDICT })] }  // 被反驳才二审；此处档位按你的派工策略
-      : { ...f, votes: [v] })))
-```
-
-## 4. 结构化输出体量纪律（两次生产实锤）
+## 4. 结构化输出的体量
 
 给 agent 配 `schema` 时，prompt 里必须写**显式体量硬约束**（每字段字符上限、条目数上限、"宁可精炼不可超限"）——只靠 schema 的 `maxLength` 拦不住：agent 超限会陷入 StructuredOutput 重试循环，耗尽重试上限（5）后整路阵亡返回 `null`。
 
