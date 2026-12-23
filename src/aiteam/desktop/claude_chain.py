@@ -106,7 +106,7 @@ def _legacy_args(command: str, chain: Path, script: str, arg: str) -> Path | Non
     python = Path(args[0])
     if not _executable(python):
         return None
-    suffix = [arg] if arg else []
+    suffix = arg.split()
     if args[1:] == ["-m", f"aiteam.hooks.{Path(script).stem}", *suffix]:
         if command in (versions.command_line(args), f'"{args[0]}" -m ' + " ".join(args[2:])):
             return python
@@ -169,7 +169,7 @@ def _command(target: AdapterTarget, chain: Path, script: str, arg: str) -> str:
         prefix = [str(target.source_python)]
     else:
         prefix = [str(layout.executable(target.program_root, "aiteam-host")), "hook", "cc"]
-    return versions.cc_command_line(prefix, chain / script, [arg] if arg else [])
+    return versions.cc_command_line(prefix, chain / script, arg.split())
 
 
 def _surface(target: AdapterTarget, chain: Path, install) -> dict:
@@ -183,11 +183,20 @@ def _surface(target: AdapterTarget, chain: Path, install) -> dict:
     return {(event, script, arg): (matcher, handler) for event, matcher, script, arg, handler in rows}
 
 
+def _released_timeouts(install) -> set[tuple[tuple[str, str, str], int]]:
+    """Every (slot, timeout) a release registered; any other timeout of a slot is the user's own."""
+    return ({((event, script, arg), timeout) for event, _matcher, hooks in install.HOOK_SURFACE
+             for script, arg, timeout in hooks}
+            | {((event, http_hooks.REPLACED_SCRIPT, event), timeout)
+               for event, _matcher, timeout in http_hooks.HTTP_HOOKS})
+
+
 def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_source: bool,
                  active: dict | None) -> tuple[list[dict], set[Path]]:
     install = installer(target.materials)
     desired = _surface(target, chain, install)
-    released = [(event, script, arg) for event, _matcher, hooks in install.HOOK_SURFACE for script, arg, _t in hooks]
+    released_timeouts = _released_timeouts(install)
+    released = [slot for slot, _timeout in released_timeouts]
     prior = {item["after"]["command"]: item for item in (active or {}).get("hooks", []) if item["after"] is not None}
     found, interpreters = {}, set()
     for event, group, index, handler in config.command_slots(document):
@@ -204,7 +213,8 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
                 raise PackageError("hook_conflict", "Claude Code 的 AI Team OS Hook 已被修改。")
         elif prior_source and active is None:
             for candidate in (*desired, *_RETIRED_SOURCE_SLOTS, *released):
-                if candidate[:2] == (event, script) and (python := _legacy_args(command, chain, script, candidate[2])):
+                arg = http_hooks.replaced(event) if http_hooks.is_ours(handler) else candidate[2]
+                if candidate[:2] == (event, script) and (python := _legacy_args(command, chain, script, arg)):
                     key = candidate
                     break
         if script in install.RETIRED_HOOK_SCRIPTS:
@@ -235,11 +245,14 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
             if spec is None:
                 placement = {"restore_at": index}
             else:
-                spec = config.with_face(before, config.fingerprint(spec))
+                follows = "timeout" in spec and (key, before.get("timeout")) in released_timeouts
+                spec = {**config.with_face(before, config.fingerprint(spec)),
+                        **({"timeout": spec["timeout"]} if follows else {})}
         patches.append({
             "slot": list(key), "event": key[0], "matcher": matcher,
             "before": config.fingerprint(before), "after": config.fingerprint(spec),
-            "timeout": (spec or before).get("timeout"), "created_group": created_group, **placement,
+            "timeout": (spec or {}).get("timeout"), "timeout_before": (before or {}).get("timeout"),
+            "created_group": created_group, **placement,
         })
     return patches, interpreters
 
@@ -252,6 +265,7 @@ def compose(previous: list[dict], latest: list[dict]) -> list[dict]:
     original = {tuple(item["slot"]): item for item in previous}
     renewed = {tuple(item["slot"]) for item in latest}
     whole = [{**item, "before": original[key]["before"],
+              "timeout_before": config.timeout_of(original[key], "before"),
               "created_group": item["created_group"] or original[key]["created_group"]}
              if (key := tuple(item["slot"])) in original else item for item in latest]
     whole += [item for key, item in original.items() if key not in renewed]

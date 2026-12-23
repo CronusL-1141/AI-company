@@ -92,7 +92,7 @@ class TestBriefRegistrationSection:
 
     def _brief(self, *, is_registered, is_dismissed) -> str:
         mod = _fresh_bootstrap()
-        place = mod._Place("/tmp/test-project", "p-registered" if is_registered else "",
+        place = mod._brief.Place("/tmp/test-project", "p-registered" if is_registered else "",
                            "registered" if is_registered else "", is_dismissed)
         return mod.brief_text(_notice(), place, _notice().WHOLE, [], None, source="startup")
 

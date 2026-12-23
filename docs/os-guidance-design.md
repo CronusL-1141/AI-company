@@ -519,7 +519,7 @@ Codex 会话看到：
 
 编号以施工时 `scripts/check_invariants.sh` 的最大号加一为准。脚本 `scripts/check_guidance.py`，只读。
 
-**面的登记**：脚本内一张表列出全部引导面及读者（两家 / 仅 CC / 仅 Codex）：`src/aiteam/guidance/`（按条目 `hosts`）、`_instructions.py`、`plugin/skills/**`（按技能与 `hosts/` 子目录）、`plugin/commands/**`（仅 CC）、`plugin/agent-templates/**` 与两种产物、notice catalog 的模型文字（按条目 `hosts`）、三份 hook 里模型可见字符串所在模块（`session_bootstrap*`、`inject_subagent_context*`、`workflow_reminder` 提示段、`channel_unread*`、`context_tracker`、`agent_watermark`、`tool_catalog_codex`）。新增引导面不登记即红。
+**面的登记**：脚本内一张表列出全部引导面及读者（两家 / 仅 CC / 仅 Codex）：`src/aiteam/guidance/`（按条目 `hosts`）、`_instructions.py`、`plugin/skills/**`（按技能与 `hosts/` 子目录）、`plugin/commands/**`（仅 CC）、`plugin/agent-templates/**` 与两种产物、notice catalog 的模型文字（按条目 `hosts`）、三份 hook 里模型可见字符串所在模块（`session_bootstrap*`、`inject_subagent_context*`、`cc_tool_guard` 的派工提示、`channel_unread*`、`context_tracker`、`agent_watermark`、`tool_catalog_codex`）。新增引导面不登记即红。
 
 **六条检查**：
 

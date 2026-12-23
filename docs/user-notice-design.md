@@ -126,6 +126,7 @@ OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的
   3. codex 不读 CC 设置；cc 没设 language 时也走这一步：用 hook 传来的系统首选语言。
   4. 都没有时用英文。
 - hook 本地渲染（拦截行和 API 不可达时的几条）用 `user_notice.resolve_language_local(host, cwd)`，它按同一规则直接读文件：`wake_config.json` 的 `language_mode`，CC 设置文件，macOS 用 plistlib 读 `~/Library/Preferences/.GlobalPreferences.plist` 的 AppleLanguages（与 API 同法，不再起 `defaults` 子进程），最后是 `LC_ALL`/`LC_MESSAGES`/`LANGUAGE`/`LANG`。有单测钉住它与 `language.py` 在同一组输入下结果相同。
+- Claude Code 的工具事件与每轮事件由服务回答（拦截行、分支提示、水位提示），也走 `language.py`：第 3 步的系统首选语言是会话启动脚本存下的那份（`session_facts.language`），不是服务自己的。
 - 用户行与 model_note 用同一种语言。
 
 ## 5. 组件与接口
@@ -359,8 +360,8 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | cc SessionStart（所有来源） | `session_bootstrap.py` | API 可达时：`fetch_pending(event="SessionStart", source=…)`，然后 `emit(user_text, model_text=启动简报 + 压缩检查点 + 提示的 model_note)`。API 不可达时（沿用现有的 0.3 秒重试）：先读 install-state，安装进行中就出 E02；再检查主链残留，命中就出 E06；两者都不命中时，startup、resume、fork 出 E24，/clear 与压缩出 E01。不论出哪一行，本次启动都记为欠账，由下一次连上 API 的 UPS 补上（§15）。本地项按会话去重，并写入本地记录 |
 | cc SessionStart | `auto_install.py`（仅插件） | 只在安装、升级、失败、自愈时本地输出 E03、E04、E05、E12。它与 session_bootstrap 在同一组里并发，所以单独占一行（实测同事件多 hook 各占一行）。一开头、在任何网络操作之前，先写 install-state |
 | cc UPS | `channel_unread.py leader-cc` | `fetch_pending(event="UserPromptSubmit", reader="leader-cc")`，然后 `emit`。项目解析不出来时仍然取数（全局事项与兜底不依赖项目），API 只是跳过信道部分。API 不可达时：若本会话还没在 UPS 出过 E01，就本地出一次（这是 resume 和 clear 的本地兜底，不读转录）。本会话有欠账启动时，这一轮改为补上那次启动；仍不可达且在启动宽限期内不出声（§15） |
-| cc PreToolUse 拦截 | `workflow_reminder._block`（S3、S4 的四种、S5 全部经它；S6 已于 2026-12-06 删除） | `emit_block(model_text=[OS BLOCK] 全文)`：stdout 为 JSON deny，理由是 E18 至 E20 的无色用户行，additionalContext 是 [OS BLOCK] 全文，不发 systemMessage；stderr 同样写 [OS BLOCK] 全文作兜底（只在 JSON 坏掉或 `user_notice` 加载失败时被宿主采用，那时会暴露命令路径）；exit 2。理由每次都出，本地记录每会话每键一次。不发任何 HTTP，守卫仍然先于 HTTP。本地记录由下一次取数导入，进入 Dashboard |
-| cc PreToolUse 分支被换 | `workflow_reminder.py` 的 S5 分支所有权警告处 | 本地即时出一行 E17，按会话去重；原来给模型的提醒保留 |
+| cc PreToolUse 拦截 | 服务端 `aiteam.api.cc_tool_guard`（S3、S4 的四种、S5 全部经它；S6 已于 2026-12-06 删除） | 响应是 JSON deny：理由是 E18 至 E20 的无色用户行，additionalContext 是 [OS BLOCK] 全文，不发 systemMessage。渲染不出用户行、或来不及渲染时，照样拦，只带 [OS BLOCK] 全文。理由每次都出，本地记录每会话每键一次，由下一次取数导入，进入 Dashboard。更新前就开着的会话仍起 `workflow_reminder.py` 进程：它向服务要同一个结论，原样写到 stdout，stderr 写 [OS BLOCK] 全文，exit 2；服务连不上时不拦 |
+| cc PreToolUse 分支被换 | 同上，S5 分支所有权警告处 | 即时出一行 E17，按会话去重；原来给模型的提醒保留 |
 | cc Stop 拦截（v1.19.0 随守卫删除，下为退役前的输出） | 守卫脚本（已删） | exit 0，`{"systemMessage": 红色 E22 行, "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": E22 的 model_note}}`，不用 `decision:block`。E22 行每轮一次，additionalContext 每次都出（宿主显示为「Stop hook feedback」，用户可读）。`user_notice` 加载失败时只出 additionalContext，文字取 `decide()` 的 reason。`stop_hook_active` 分支不变 |
 | cc SessionStart（resume、fork） | `session_bootstrap.py resume-tick`（matcher `resume\|fork` 的第二个注册） | 只出一段每次不同的 additionalContext（「[AI Team OS] 会话于 <UTC 毫秒时间> 恢复（UTC）」或「…从原会话分叉」，按 `resolve_language_local` 取中英），让本批有新键，主 hook 的 systemMessage 不被整批去重（§3 2.1.281 第 1 条）。不调 API，在重模块导入前退出（实测中位 30 毫秒）。插件副本只在主链自己也注册了 tick 时让位（`_tick_superseded`），不按脚本名让位 |
 | codex SessionStart | `session_bootstrap_codex.py` | 同 cc，`host="codex"`，API 不可达时只有 E24 与 E01。Codex 的 SessionStart 与首轮 UPS 在同一回合，靠原子认领去重；同回合的 UPS 已出 E01 时不再出 E24 |
@@ -547,6 +548,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 类别 done，绿；宿主 cc；local（auto_install 输出）；出过即清除。
 - 自愈：auto_install 的提前返回条件，从「版本不落后且主链已注册」改为同时要求「主链副本与 `<plugin_root>/hooks` 逐字节一致」；不一致就刷新。这属于插件自己的安装更新流程，不越 07-27 的边界。插件模式下 skills、agents、commands 由 CC 直接从插件目录加载，没有副本。
 - 刷新失败时写 install-state 的 `sync_failed`，由 E11 的 `plugin_sync_failed` 变体接手（批次 B 与检测器一起做）。
+- 用户的 `settings.json` 是链接时，`http` 项写进插件自己的 `hooks.json`，要到下一个会话才有。这一次刚写进去的，不说「即刻生效」，改出 E03 的「{ver} 已装好，重启 Claude Code 后生效」，不带给模型的说明（那段讲的是 OS 工具还不在工具列表里，这里不是这种情形）。
 - key：`installed_copy_synced:<sha8(差异清单)>`
 - zh：`[AI Team OS] 已自动同步 {n} 个落后的 hook 副本，即刻生效`（56 列）
 - en：`[AI Team OS] Synced {n} outdated hook copies. They take effect now`（66 列）
@@ -780,21 +782,21 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 
 提示给出旧版本并说明可能重启共享服务。模型同时收到相关配置、代码位置和供核对的更新命令。安装器会列出它能查到的具体入口，不会自行删除任何其他安装。升级或移除入口后自动清除。全局键为 `legacy_startup_entry:install:<宿主>:<配置摘要>:<入口摘要>`，项目键区分实际目录，按配置冷却 24 小时。
 
-### E41 `tool_events_blocked` 工具事件送不到 OS
+### E41 `tool_events_blocked` 会话事件送不到 OS
 
-Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hooks`），送不到时宿主照常放行，会话看上去一切正常，所以由会话启动时的检测说明原因。只读这个会话会用到的设置文件（受管、项目本地、项目、用户）、登记和安装记录，不发请求。
+Claude Code 把会话启动之外的事件直接 POST 给本机服务（`aiteam.hooks.http_hooks`），送不到时宿主照常放行，会话看上去一切正常，所以由会话启动时的检测说明原因。只读这个会话会用到的设置文件（受管、项目本地、项目、用户）、登记和安装记录，不发请求。
 
 | 变体 | 判据 | zh | en |
 |---|---|---|---|
 | `sandbox` | 沙箱开着，合并后的 `sandbox.network.allowedDomains` 与 `WebFetch(domain:…)` 放行规则都不含服务地址 | `Claude Code 的沙箱拦住了 OS。在 settings.json 的 sandbox.network.allowedDomains 里加上 "127.0.0.1"，重开会话后恢复` | `Claude Code's sandbox is blocking OS. Add "127.0.0.1" to sandbox.network.allowedDomains in settings.json, then reopen the session` |
 | `allowlist` | 设了 `allowedHttpHookUrls`，没有一项匹配登记的地址 | `Claude Code 的 allowedHttpHookUrls 名单拦住了 OS。把 OS 的本机地址（127.0.0.1，任意端口）加进名单，重开会话后恢复` | `Claude Code's allowedHttpHookUrls list is blocking OS. Add the OS address (127.0.0.1, any port) to it, then reopen the session` |
-| `old_cc`、`old_cc_plugin` | 没有登记，安装记录里的 Claude Code 版本低于 2.1.63 | `安装时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后重新运行 OS 安装`；插件安装末句为「重开会话」 | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, at install. Update it, then rerun the OS installer`；插件安装末句为 `reopen the session` |
-| `old_cc_desktop` | 同上，由桌面版接入 | `接入时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后运行 aiteam-app desktop repair` | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, when connected. Update it, then run aiteam-app desktop repair` |
-| `address` | 登记的端口与现在的服务不同 | `工具调用还发往 OS 服务以前的地址，没有被记录。重新运行 OS 安装，重开会话后恢复` | `Tool calls are not recorded: they still go to the OS service's old address. Rerun the OS installer, then reopen the session` |
+| `old_cc`、`old_cc_plugin` | 没有登记，安装记录里的 Claude Code 版本低于 2.1.63 | `安装时 Claude Code 是 {version}，低于 2.1.63，OS 的记录、守卫与提示都没有生效。升级 Claude Code 后重新运行 OS 安装`；插件安装末句为「重开会话」 | `OS records, guards and hints are off: Claude Code was {version}, below 2.1.63, at install. Update it, then rerun the OS installer`；插件安装末句为 `reopen the session` |
+| `old_cc_desktop` | 同上，由桌面版接入 | `接入时 Claude Code 是 {version}，低于 2.1.63，OS 的记录、守卫与提示都没有生效。升级 Claude Code 后运行 aiteam-app desktop repair` | `OS records, guards and hints are off: Claude Code was {version}, below 2.1.63, when connected. Update it, then run aiteam-app desktop repair` |
+| `address` | 登记的端口与现在的服务不同 | `Claude Code 还在向 OS 服务以前的地址投递，OS 的记录、守卫与提示都没有生效。重新运行 OS 安装，重开会话后恢复` | `OS records, guards and hints are off: Claude Code posts to the OS service's old address. Rerun the OS installer, then reopen the session` |
 
 - 只提示，不替用户改设置，也不为这些用户保留进程 hook（用户 2026-12-22 裁定，任务 0e9d1ec7）。
 - 用户句只写在 `http_hooks.USER_LINES`，安装器在写完登记后用同一句打印 `[WARN]`，桌面版写进接入与程序更新的结果。安装时没有「当前项目」，只看用户级与受管设置。
-- 工具事件仍由进程转发时（v1.19.0 及以前的登记）不算没有登记：进程在任何版本上都送得到。
+- 事件仍由进程转发时（v1.19.0 及以前的登记）不算没有登记：进程在任何版本上都送得到。
 - 键为 `tool_events_blocked:<目录范围>:<变体>`：设置可以按项目不同，每个目录各有自己的一条，互不清除。
 
 ### 6.1 条目属性汇总
@@ -1174,7 +1176,7 @@ Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hook
 
 ### 2026-10-16 未读 hook 调用审计与残留判定（任务 00a77472）
 
-- 两个宿主的未读出口共用 `hook_core.InvocationAudit`，日志在 `<XDG_STATE_HOME 或 ~/.local/state>/ai-team-os/<cc|codex>/unread-invocations.jsonl`，只记白名单元数据。写入时内联轮换（没有定时器）：写之前发现文件已到 5 MB，就改名为 `.1`（覆盖上一代）再新开，每个宿主最多约 10 MB。硬链接、符号链接、非本用户的文件不写也不轮换。`scripts/uninstall.py --purge-data` 一并删除 `ai-team-os` 这一级状态目录，不带该参数时只打印保留。
+- 两个宿主的未读出口共用 `hook_core.InvocationAudit`，日志在 `<XDG_STATE_HOME 或 ~/.local/state>/ai-team-os/<cc|codex>/unread-invocations.jsonl`，只记白名单元数据。CC 侧只有更新前打开的会话还写它：提问改由服务端答复后不起进程，也就没有进程调用可记。写入时内联轮换（没有定时器）：写之前发现文件已到 5 MB，就改名为 `.1`（覆盖上一代）再新开，每个宿主最多约 10 MB。硬链接、符号链接、非本用户的文件不写也不轮换。`scripts/uninstall.py --purge-data` 一并删除 `ai-team-os` 这一级状态目录，不带该参数时只打印保留。
 - 缺 `hook_core.py`（新旧混装）时，两宿主的未读出口换成不记录的审计替身继续跑：E01 与账本提示照常送达。CC 少的是审计与引用文本（清洗函数在核里）；Codex 少的是审计与旧接口的信道兜底（端口文件的读取在核里）。Codex 出口改为在 `main` 里懒加载审计核，导入时不再崩。
 - CC 审计原因与 Codex 同名：API 不通记 `api_unreachable`（E01 本会话已显示过时 `output_chars` 为 0），启动宽限期内记 `api_starting`，补发欠账启动记 `owed_start_delivered`，账本超时记 `http_deadline_exceeded`，简报这次没来得及构建且无提示可出记 `owed_start_deferred`。新账本静默仍记 `no_notice`，旧接口确认零未读仍记 `no_unread`。
 - stderr 只在渲染阶段出错时写「渲染失败 1 项 reason=…」；CC 渲染之前的失败写「未读提示失败 reason=…」，Codex 维持只写原因码。

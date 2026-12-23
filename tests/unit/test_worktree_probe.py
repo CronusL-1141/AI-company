@@ -2,7 +2,7 @@
 
 See docs/worktree-governance-design.md section 4 ((c) worktree registry and
 observation). All scenarios use real throwaway git repos (no mocking of git
-itself), mirroring the convention in tests/test_workflow_reminder.py.
+itself), mirroring the convention in tests/unit/tool_guard/.
 """
 
 from __future__ import annotations

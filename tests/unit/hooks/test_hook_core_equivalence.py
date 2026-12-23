@@ -52,19 +52,25 @@ _spec.loader.exec_module(ccg)
 
 
 def _hook_modules():
-    """Import hook_core, then send_event, straight out of plugin/hooks.
+    """hook_core and send_event of their own, straight out of plugin/hooks.
 
     hook_core first: the entry binds the path section of whatever hook_core it
-    finds loaded, so reloading hook_core after it would hand the two different
-    function objects.
+    finds loaded. What was loaded under the two names is put back: once the API is
+    imported, "hook_core" is the package's own module (cc_config_scope), which the
+    whole process shares and must not be reloaded.
     """
+    held = {name: sys.modules.pop(name, None) for name in ("hook_core", "send_event")}
     sys.path.insert(0, str(HOOKS_DIR))
     try:
-        hook_core = importlib.reload(importlib.import_module("hook_core"))
-        send_event = importlib.reload(importlib.import_module("send_event"))
+        hook_core = importlib.import_module("hook_core")
+        send_event = importlib.import_module("send_event")
         return send_event, hook_core
     finally:
         sys.path.pop(0)
+        for name, module in held.items():
+            sys.modules.pop(name, None)
+            if module is not None:
+                sys.modules[name] = module
 
 
 send_event, hook_core = _hook_modules()

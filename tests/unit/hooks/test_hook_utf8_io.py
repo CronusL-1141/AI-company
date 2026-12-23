@@ -28,7 +28,7 @@ TEXT_READ = re.compile(r"sys\.stdin\.read\(|json\.load\(sys\.stdin\)|\bin sys\.s
 def test_no_hook_reads_stdin_as_text() -> None:
     hooks = sorted({*HOOKS.glob("*.py"), *(ROOT / "src" / "aiteam" / "hooks").glob("*.py"),
                     *CODEX_HOOKS.glob("*.py")})
-    assert len(hooks) > 50
+    assert len(hooks) > 40
     offenders = [f"{path.relative_to(ROOT)}:{number}"
                  for path in hooks
                  for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)

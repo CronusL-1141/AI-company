@@ -181,8 +181,15 @@ def _slot_conflict(event: str) -> PackageError:
     return PackageError("hook_conflict", f"Claude Code 的 {event} 中有已改动或重复的 AI Team OS Hook。")
 
 
-def _recorded_handler(patch: dict, face: dict) -> dict:
-    return with_face({"timeout": patch["timeout"]} if "timeout" in patch else {}, face)
+def timeout_of(patch: dict, side: str) -> int | None:
+    """The timeout of the handler ``before`` or ``after`` the patch; v1.19.0 changed none and wrote it down once."""
+    return patch.get("timeout_before", patch.get("timeout")) if side == "before" else patch.get("timeout")
+
+
+def _made(handler: dict, patch: dict, side: str) -> dict:
+    """``handler`` as it is ``before`` or ``after`` the patch; the fields that are not OS's stay."""
+    timeout = timeout_of(patch, side)
+    return {**with_face(handler, patch[side]), **({} if timeout is None else {"timeout": timeout})}
 
 
 def _group_by_digest(groups: list[dict], event: str, digest: str) -> dict:
@@ -196,10 +203,10 @@ def _group_index(groups: list[dict], group: dict) -> int:
     return next(index for index, candidate in enumerate(groups) if candidate is group)
 
 
-def _insert_handler(document: dict, patch: dict, face: dict) -> None:
+def _insert_handler(document: dict, patch: dict, side: str) -> None:
     event, matcher = patch["event"], patch["matcher"]
     groups = document.setdefault("hooks", {}).get(event)
-    handler = _recorded_handler(patch, face)
+    handler = _made({}, patch, side)
     if placement := patch.get("restore_in_group"):
         group = _group_by_digest(groups or [], event, placement["sha256"])
         group["hooks"].insert(placement["index"], handler)
@@ -259,9 +266,7 @@ def detach_patches(document: dict, registered: list[dict]) -> list[dict]:
         if len(matches) != 1:
             raise _slot_conflict(event)
         group, index, handler = matches[0]
-        if "timeout" not in handler:
-            del patch["timeout"]
-        if fingerprint(_recorded_handler(patch, patch["after"])) != patch["after"]:
+        if fingerprint(_made({}, patch, "after")) != patch["after"]:
             raise PackageError("hook_conflict", f"Claude Code 的 {event} 中有无法安全撤回的自定义 Hook 配置。")
         groups = snapshot["hooks"][event]
         position = _group_index(groups, group)
@@ -285,14 +290,13 @@ def with_hooks(document: dict, patches: list[dict], *, reverse: bool = False,
     result = copy.deepcopy(document)
     for patch in reversed(patches) if reverse else patches:
         event, matcher = patch["event"], patch["matcher"]
-        before, after = patch["before"], patch["after"]
-        if reverse:
-            before, after = after, before
+        side = "before" if reverse else "after"
+        before, after = patch["after" if reverse else "before"], patch[side]
         commands = [face["command"] for face in (before, after) if face is not None]
         matches = _matching_slots(result, event, *commands)
         if not matches:
             if before is None:
-                _insert_handler(result, patch, after)
+                _insert_handler(result, patch, side)
             elif after is not None or strict:
                 raise _slot_conflict(event)
             continue
@@ -307,7 +311,7 @@ def with_hooks(document: dict, patches: list[dict], *, reverse: bool = False,
         if value != before:
             raise _slot_conflict(event)
         if after is not None:
-            group["hooks"][index] = with_face(handler, after)
+            group["hooks"][index] = _made(handler, patch, side)
         else:
             _remove_handler(result, patch, group, index)
     if not keep_hooks and result.get("hooks") == {}:

@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-import aiteam.hooks.session_bootstrap as sb
+from aiteam.hooks import brief_text
+from aiteam.hooks.hook_core import _sanitize_inline
 from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload, render_digest_counts
 from aiteam.types import Task, TaskStatus
 
@@ -97,7 +98,7 @@ def test_a_body_without_text_gets_one_line(home):
 
 def test_raw_lines_are_cleaned_one_by_one_and_keep_their_indent():
     raw = "=== 任务墙\u202e：x ===\n  进行中 1（短1）\x07\n\n    [high/short]  two  spaces\u200b #abc\n" + "L" * 500
-    assert sb._render_task_wall_digest(raw) == [
+    assert brief_text.digest_lines(_sanitize_inline, raw) == [
         "=== 任务墙 ：x ===",
         "  进行中 1（短1）",
         "    [high/short] two spaces #abc",
@@ -106,11 +107,12 @@ def test_raw_lines_are_cleaned_one_by_one_and_keep_their_indent():
 
 
 def test_the_fuse_bounds_a_flooding_server():
-    lines = sb._render_task_wall_digest("\n".join(f"  line {i:04d} " + "x" * 90 for i in range(500)))
-    assert sum(len(line) + 1 for line in lines) <= sb._DIGEST_FUSE + 1
+    flood = "\n".join(f"  line {i:04d} " + "x" * 90 for i in range(500))
+    lines = brief_text.digest_lines(_sanitize_inline, flood)
+    assert sum(len(line) + 1 for line in lines) <= brief_text._DIGEST_FUSE + 1
     assert lines[0].startswith("  line 0000") and len(lines) < 30
 
 
 @pytest.mark.parametrize("text", [None, "", "   \n\u200b\n", 42], ids=["none", "empty", "blank", "number"])
 def test_nothing_usable_is_the_fallback_line(text):
-    assert sb._render_task_wall_digest(text) == [FALLBACK]
+    assert brief_text.digest_lines(_sanitize_inline, text) == [FALLBACK]

@@ -81,7 +81,8 @@ def _trace_sql(conn, cursor, statement, parameters, context, executemany):
 class _Api:
     """One real API process on the shared temporary database."""
 
-    def __init__(self, tmp_path: Path, port: int, *, trace_sql: bool = False) -> None:
+    def __init__(self, tmp_path: Path, port: int, *, trace_sql: bool = False, prelude: str = "") -> None:
+        """``prelude``: code the process runs first, to break something in it."""
         shim = tmp_path / "shim"
         shim.mkdir(exist_ok=True)
         for name in ("claude", "codex"):
@@ -102,6 +103,7 @@ class _Api:
         self.sql_trace = tmp_path / f"sql-{port}.trace"
         code = (
             (_SQL_TRACE.replace("TRACE_PATH", repr(str(self.sql_trace))) if trace_sql else "")
+            + prelude
             + "import uvicorn\n"
             "from aiteam.api.app import create_app\n"
             f"uvicorn.run(create_app(), host='127.0.0.1', port={port}, http='httptools',"

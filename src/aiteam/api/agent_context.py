@@ -65,7 +65,7 @@ def read_ctx_tokens(transcript_path: str | Path) -> int | None:
 def compute_window_pct(tokens: int) -> tuple[int, float]:
     """Map a token total to (window_size, usage_pct).
 
-    Window sizing priority (mirrors context_tracker._compute_used_pct's dominant
+    Window sizing priority (mirrors context_tracker.window_size's dominant
     path): CLAUDE_CONTEXT_SIZE env override (any positive integer, used to force a
     smaller window), otherwise the 1M default.
     """

@@ -15,7 +15,10 @@ from __future__ import annotations
 import json
 import logging
 
+from fastapi.responses import JSONResponse
+
 from aiteam import paths
+from aiteam.api.turns.facts import Answer, Refused
 from aiteam.hooks import hook_core, user_notice
 from aiteam.services.tool_call_records import IGNORED_TOOLS
 from aiteam.surrogates import replace_lone_surrogates
@@ -65,14 +68,47 @@ def normalize(payload: dict) -> dict | None:
     return None if body is None else json.loads(body)
 
 
-def render(event: str, user_lines: tuple[str, ...] = (), model_lines: tuple[str, ...] = ()) -> dict:
-    """Claude Code's hook output for ``event``; {} when there is nothing to say.
+# Claude Code puts a longer string in a file and shows the model its first 2,000 characters.
+_MAX_CONTEXT_CHARS = 10_000
+# Their output is not JSON to Claude Code: it adds PreCompact's to the compaction's instructions and
+# prints PostCompact's on the user's screen. An empty body is the only one that says nothing.
+_SILENT_EVENTS = frozenset({"PreCompact", "PostCompact"})
+
+
+def _context(model_lines: tuple[str, ...]) -> str:
+    text = "\n".join(model_lines)
+    if len(text) <= _MAX_CONTEXT_CHARS:
+        return text
+    kept = text[:_MAX_CONTEXT_CHARS - 100].rpartition("\n")[0]
+    logger.warning("hook answer: %d characters of context cut to %d", len(text), len(kept))
+    return f"{kept}\n…（超出长度上限，后面 {len(text) - len(kept)} 字未显示）"
+
+
+def _deny(refused: Refused) -> dict:
+    """The user reads the line, the model both.
+
+    Claude Code shows the reason as the one red line of the refusal and hands it to the
+    model as well, so it goes out plain and without a systemMessage, which would repeat it.
+    """
+    denied = {"permissionDecision": "deny", "additionalContext": refused.explanation}
+    if why := user_notice.valid_line(refused.line):
+        logger.warning("hook answer: refused without its user line (%s): %r", why, refused.line[:80])
+        return denied
+    return {**denied, "permissionDecisionReason": refused.line}
+
+
+def render(event: str, answer: Answer) -> dict | None:
+    """Claude Code's hook output for ``event``: {} when there is nothing to say, None for no output at all.
 
     The same document user_notice.emit writes for a hook process, user lines it would
     refuse left out.
     """
+    if event in _SILENT_EVENTS:
+        return None
+    if answer.refused is not None:
+        return replace_lone_surrogates({"hookSpecificOutput": {"hookEventName": event, **_deny(answer.refused)}})
     shown = []
-    for line in user_lines:
+    for line in answer.said.user:
         if why := user_notice.valid_line(line):
             logger.warning("hook answer: dropped a user line (%s): %r", why, line[:80])
         else:
@@ -80,6 +116,21 @@ def render(event: str, user_lines: tuple[str, ...] = (), model_lines: tuple[str,
     output: dict = {}
     if shown:
         output["systemMessage"] = "\n".join(shown)
-    if model_lines:
-        output["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": "\n".join(model_lines)}
+    specific: dict = {}
+    if answer.said.model:
+        specific["additionalContext"] = _context(answer.said.model)
+    if answer.retry is not None:
+        specific["retry"] = answer.retry
+    if specific:
+        output["hookSpecificOutput"] = {"hookEventName": event, **specific}
     return replace_lone_surrogates(output)
+
+
+class HookResponse(JSONResponse):
+    """What ``event`` is answered with. Whether it reached Claude Code is not known here (middleware.when_out)."""
+
+    def __init__(self, event: str, answer: Answer) -> None:
+        super().__init__(render(event, answer))
+
+    def render(self, content: dict | None) -> bytes:
+        return b"" if content is None else super().render(content)

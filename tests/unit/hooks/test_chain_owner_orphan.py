@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import install
 from aiteam.hooks import hook_versions
 
 from ._notice_fakes import PLUGIN_HOOKS, REFUSED_URL, data_dir, hook_env, output
@@ -25,7 +26,7 @@ from ._notice_fakes import PLUGIN_HOOKS, REFUSED_URL, data_dir, hook_env, output
 PLUGIN = "ai-team-os@ai-team-os"
 E06 = "插件已卸载或停用，但全局 hook 仍在运行"
 MISSING = "找不到 OS 数据目录"
-CHAIN_FILES = ("session_bootstrap.py", "user_notice.py", "hook_core.py", "hook_delivery.py", "uninstall_main_chain.py")
+CHAIN_FILES = ("session_bootstrap.py", "uninstall_main_chain.py", *install.HOOK_SUPPORT_MODULES)
 
 
 def _machine(tmp_path: Path, *, owner: str | None, plugin: str, old_marker: str | None = None,

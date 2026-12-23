@@ -21,7 +21,7 @@ NAME = "transcripts"
 TITLE = "1.4 真实使用频率（会话记录部分）与 1.5 耗时分布与超时率（附录 F）"
 HEAVY = True
 
-# The tool matcher workflow_reminder is registered with (plugin/hooks/hooks.json); the
+# The tool matcher workflow_reminder was registered with while it was a process; the
 # PreToolUse calls that start it are the tool calls whose name it matches in full.
 WORKFLOW_REMINDER_MATCHER = re.compile("Agent|Bash|Edit|Write|Workflow")
 TIMEOUT_MS = 5000

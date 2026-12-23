@@ -8,6 +8,7 @@ reject fails here too.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -17,13 +18,18 @@ import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from pydantic import ValidationError
 from testlib import home_env
 
 import aiteam
+from aiteam.api import cc_config_scope
+from aiteam.hooks import hook_core
 from aiteam.types import PendingRequest, PendingResponse
+
+from ..tool_guard._guarding import hook_output
 
 ROOT = Path(__file__).resolve().parents[3]
 PLUGIN_HOOKS = ROOT / "plugin" / "hooks"
@@ -31,6 +37,14 @@ REFUSED_URL = "http://127.0.0.1:9"
 #: Windows retries a refused loopback connection for about two seconds, so there an API that is
 #: not running answers like one that timed out (a residual risk, docs/atomic-install-design.md §8).
 REFUSAL_IS_SLOW = pytest.mark.skipif(os.name == "nt", reason="a refused loopback connection takes ~2 s on Windows")
+
+
+def installed_script(chain: Path, name: str) -> Path:
+    """The hook ``name`` of an installed chain: its entry, or, for one that is no longer registered and
+    gets none from a fresh install, its file in the version folder the entries run."""
+    entry = chain / name
+    return entry if entry.exists() else chain / "versions" / (chain / "CURRENT").read_text(
+        encoding="utf-8").strip() / name
 
 
 class FakeApi:
@@ -152,6 +166,17 @@ def run_hook(script: str, payload: dict, env: dict, *args: str, cwd: Path | None
         input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, env=env,
         cwd=str(cwd) if cwd else None, timeout=timeout,
     )
+
+
+def tool_answer(payload: dict, home: Path, config: Path | None = None) -> dict:
+    """What the service of this HOME answers Claude Code before a tool runs (POST /api/hooks/cc), judged here."""
+    with mock.patch.dict(os.environ, hook_env(home), clear=True), cc_config_scope.bound(config or home / ".claude"):
+        held, sys.modules["hook_core"] = sys.modules.get("hook_core"), hook_core  # as in the service (cc_config_scope)
+        try:
+            return asyncio.run(hook_output(payload))
+        finally:
+            if held is not None:
+                sys.modules["hook_core"] = held
 
 
 def data_dir(home: Path) -> Path:

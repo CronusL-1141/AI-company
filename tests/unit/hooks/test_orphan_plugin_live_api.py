@@ -17,7 +17,16 @@ from pathlib import Path
 
 import pytest
 
-from ._notice_fakes import PLUGIN_HOOKS, FakeApi, data_dir, hook_env, local_records, output, owed_starts
+from ._notice_fakes import (
+    PLUGIN_HOOKS,
+    FakeApi,
+    data_dir,
+    hook_env,
+    installed_script,
+    local_records,
+    output,
+    owed_starts,
+)
 
 PLUGIN = "ai-team-os@ai-team-os"
 E06 = "插件已卸载或停用，但全局 hook 仍在运行"
@@ -75,7 +84,7 @@ def _run(installed, api_url: str, *, source: str = "startup", session: str = "s1
     payload = {"session_id": session, "cwd": str(home), "source": source, "prompt": "hello"}
     script = "channel_unread.py" if prompt else "session_bootstrap.py"
     result = subprocess.run(
-        [sys.executable, str(chain / script), *(["leader-cc"] if prompt else [])],
+        [sys.executable, str(installed_script(chain, script)), *(["leader-cc"] if prompt else [])],
         input=json.dumps(payload), text=True, capture_output=True, env=env, cwd=home, timeout=30,
     )
     assert result.returncode == 0, result.stderr

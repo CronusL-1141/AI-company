@@ -33,12 +33,17 @@ PATH = "/api/hooks/cc"
 MIN_CC_VERSION = (2, 1, 63)  # the first release with http hooks
 MIN_CC_VERSION_TEXT = ".".join(map(str, MIN_CC_VERSION))
 
-# (event, matcher, timeout in seconds); matcher "" means no matcher key. Guards and
-# everything that must answer without the service stay processes (install.PROCESS_HOOKS).
+# (event, matcher, timeout in seconds); matcher "" means no matcher key. Everything but a
+# session's start is here; that stays a process (install.PROCESS_HOOKS). The desktop app tells
+# a timeout the user chose from a released one by this table and install.HOOK_SURFACE
+# (claude_chain._released_timeouts): one changed here must stay known there.
 HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
-    ("SubagentStart", "", 5),
+    ("UserPromptSubmit", "", 10),  # its answer carries text into the turn, as the next one's does
+    ("SubagentStart", "", 10),
     ("SubagentStop", "", 5),
-    ("PreToolUse", "*", 5),
+    # The guards answer here (aiteam.api.cc_tool_guard), and their time limit is counted from
+    # this one: enough for git to look a teardown over on a machine under heavy load.
+    ("PreToolUse", "*", 10),
     ("PostToolUse", "*", 5),
     # A failed or interrupted tool call gets this instead of PostToolUse.
     ("PostToolUseFailure", "*", 5),
@@ -47,12 +52,25 @@ HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
     ("TeammateIdle", "", 5),
     ("SessionEnd", "", 5),
     ("Stop", "", 5),
+    ("PermissionDenied", "", 5),
+    ("PreCompact", "", 5),
     ("PostCompact", "", 5),
     # WorktreeCreate is not observed: registering it replaces the host's own git step.
     ("WorktreeRemove", "", 5),
 )
 # The script that forwarded these events before; every OS release recognizes its command.
 REPLACED_SCRIPT = "send_event.py"
+# The other processes these events ran before. A plugin's hooks of an older release stand
+# down only for scripts they find named in settings.json, so an entry names them all.
+_ALSO_REPLACED: dict[str, tuple[str, ...]] = {
+    "UserPromptSubmit": ("context_tracker.py", "channel_unread.py", "agent_watermark.py"),
+    "SubagentStart": ("inject_subagent_context.py",),
+    "PreToolUse": ("workflow_reminder.py",),
+    "PostToolUse": ("agent_watermark.py", "deep_review_link.py"),
+    "PermissionDenied": ("permission_denied_recovery.py",),
+    "PreCompact": ("pre_compact_save.py",),
+    "PostCompact": ("pre_compact_save.py",),
+}
 
 # Why these hooks do not arrive, as the user reads it: the installers print it, and the
 # session-start notice (services/notices/catalog.py) shows the same sentence.
@@ -78,29 +96,35 @@ USER_LINES: dict[str, dict[str, str]] = {
               "then reopen the session",
     },
     REASON_OLD_CC: {
-        "zh": f"安装时 Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，工具调用没有被记录。"
+        "zh": f"安装时 Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，OS 的记录、守卫与提示都没有生效。"
               "升级 Claude Code 后重新运行 OS 安装",
-        "en": f"Tool calls are not recorded: Claude Code was {{version}}, below {MIN_CC_VERSION_TEXT}, at install. "
-              "Update it, then rerun the OS installer",
+        "en": f"OS records, guards and hints are off: Claude Code was {{version}}, below {MIN_CC_VERSION_TEXT}, "
+              "at install. Update it, then rerun the OS installer",
     },
     REASON_OLD_CC_PLUGIN: {
-        "zh": f"Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，工具调用没有被记录。"
+        "zh": f"Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，OS 的记录、守卫与提示都没有生效。"
               "升级 Claude Code 后重开会话",
-        "en": f"Tool calls are not recorded: Claude Code is {{version}}, below {MIN_CC_VERSION_TEXT}. "
+        "en": f"OS records, guards and hints are off: Claude Code is {{version}}, below {MIN_CC_VERSION_TEXT}. "
               "Update it, then reopen the session",
     },
     REASON_OLD_CC_DESKTOP: {
-        "zh": f"接入时 Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，工具调用没有被记录。"
+        "zh": f"接入时 Claude Code 是 {{version}}，低于 {MIN_CC_VERSION_TEXT}，OS 的记录、守卫与提示都没有生效。"
               "升级 Claude Code 后运行 aiteam-app desktop repair",
-        "en": f"Tool calls are not recorded: Claude Code was {{version}}, below {MIN_CC_VERSION_TEXT}, when connected. "
-              "Update it, then run aiteam-app desktop repair",
+        "en": f"OS records, guards and hints are off: Claude Code was {{version}}, below {MIN_CC_VERSION_TEXT}, "
+              "when connected. Update it, then run aiteam-app desktop repair",
     },
     REASON_ADDRESS: {
-        "zh": "工具调用还发往 OS 服务以前的地址，没有被记录。重新运行 OS 安装，重开会话后恢复",
-        "en": "Tool calls are not recorded: they still go to the OS service's old address. Rerun the OS installer, "
-              "then reopen the session",
+        "zh": "Claude Code 还在向 OS 服务以前的地址投递，OS 的记录、守卫与提示都没有生效。"
+              "重新运行 OS 安装，重开会话后恢复",
+        "en": "OS records, guards and hints are off: Claude Code posts to the OS service's old address. "
+              "Rerun the OS installer, then reopen the session",
     },
 }
+
+
+def replaced(event: str) -> str:
+    """The arguments of the command an http hook carries: its event, then the other scripts it replaced."""
+    return " ".join((event, *_ALSO_REPLACED.get(event, ())))
 
 
 def entries(api_url: str, command: Callable[[str, str], str]) -> list[tuple[str, str, list[dict]]]:
@@ -108,11 +132,11 @@ def entries(api_url: str, command: Callable[[str, str], str]) -> list[tuple[str,
 
     ``command(script, arg)`` spells a process hook. Each entry carries the command it
     replaced; Claude Code ignores the key on an http hook. Installers up to v1.19.0 know
-    their entries by ``command`` alone: without it, going back to such a release would
-    leave these behind, posting to a service that has no such route.
+    their entries by ``command`` alone, by the first script in it: without it, going back
+    to such a release would leave these behind, posting to a service that has no such route.
     """
     return [(event, matcher, [{"type": "http", "url": api_url.rstrip("/") + PATH, "timeout": timeout,
-                               "command": command(REPLACED_SCRIPT, event)}])
+                               "command": command(REPLACED_SCRIPT, replaced(event))}])
             for event, matcher, timeout in HTTP_HOOKS]
 
 

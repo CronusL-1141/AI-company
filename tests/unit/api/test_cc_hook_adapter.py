@@ -11,6 +11,7 @@ import json
 import pytest
 
 from aiteam.api import cc_config_scope, cc_hook_adapter
+from aiteam.api.turns.facts import Answer, Said
 from aiteam.hooks import hook_core, send_event
 
 
@@ -48,9 +49,30 @@ def test_the_team_comes_from_the_sessions_own_config_folder(tmp_path):
 
 
 def test_the_answer_is_claude_codes_hook_output():
-    assert cc_hook_adapter.render("Stop") == {}
+    assert cc_hook_adapter.render("Stop", Answer()) == {}
     line = "[AI Team OS] 子 agent 交付"
-    assert cc_hook_adapter.render("PostToolUse", (line, "no prefix"), ("one", "two \ud800")) == {
+    said = Said(user=(line, "no prefix"), model=("one", "two \ud800"))
+    assert cc_hook_adapter.render("PostToolUse", Answer(said)) == {
         "systemMessage": line,
         "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "one\ntwo �"},
     }
+    assert cc_hook_adapter.render("PermissionDenied", Answer(retry=False)) == {
+        "hookSpecificOutput": {"hookEventName": "PermissionDenied", "retry": False}}
+
+
+@pytest.mark.parametrize("event", ["PreCompact", "PostCompact"])
+def test_a_compaction_event_gets_no_output_at_all(event):
+    """Claude Code puts whatever comes back at these two into the compaction or on the screen, {} too."""
+    assert cc_hook_adapter.render(event, Answer(Said(user=("[AI Team OS] x",)))) is None
+    assert cc_hook_adapter.HookResponse(event, Answer()).body == b""
+
+
+def test_context_past_the_hosts_limit_is_cut_at_a_line_and_says_so():
+    """Past it Claude Code keeps the text in a file and gives the model a preview and the path."""
+    lines = tuple(f"{number}: " + "字" * 400 for number in range(40))
+    context = cc_hook_adapter.render("UserPromptSubmit", Answer(Said(model=lines)))["hookSpecificOutput"][
+        "additionalContext"]
+    assert len(context) <= cc_hook_adapter._MAX_CONTEXT_CHARS
+    *kept, note = context.split("\n")
+    assert tuple(kept) == lines[:len(kept)] and len(kept) > 20
+    assert "超出长度上限" in note

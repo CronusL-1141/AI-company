@@ -12,6 +12,9 @@ decide and settle say (``compaction``). Registered for both events as
 ``pre_compact_save.py`` and ``pre_compact_save.py PostCompact``; the branch
 follows the event the host names in its input, the argument when it names none.
 
+Claude Code posts both events to the service, which does the same with ``compaction`` and
+``trace`` (aiteam.api.cc_turns); this script serves sessions opened before it did.
+
 Neither event sends a request or prints anything (PostCompact output is shown to
 the user as is). PreCompact also appends one line to ``compact-events.jsonl`` in
 the OS data directory, an offline trace with the input's size (``raw_bytes``):
@@ -26,6 +29,7 @@ import json
 import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 
 def _load(name: str):
@@ -66,11 +70,8 @@ def _event(payload: dict) -> str:
     return "PostCompact" if sys.argv[1:2] == ["PostCompact"] else "PreCompact"
 
 
-def _trace(payload: dict, raw_bytes: int) -> None:
-    """The offline line of a PreCompact, in the OS data directory when there is one."""
-    core = _load("hook_core")
-    if core is None:
-        return
+def trace(data_dir: Path, payload: dict, raw_bytes: int) -> None:
+    """Append the offline line of a PreCompact. Raises OSError."""
     record = {
         "trigger": payload.get("trigger", "unknown") if payload else "unknown",
         "timestamp": datetime.now(UTC).isoformat(),
@@ -78,7 +79,7 @@ def _trace(payload: dict, raw_bytes: int) -> None:
     }
     if payload:
         record.update(transcript_path=payload.get("transcript_path", ""), session_id=payload.get("session_id", ""))
-    with open(core.os_data_dir() / "compact-events.jsonl", "a", encoding="utf-8") as handle:
+    with open(data_dir / "compact-events.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
@@ -90,8 +91,9 @@ def main() -> None:
         notice = _load("user_notice")
         if notice is not None and isinstance(session_id, str) and session_id:
             notice.compaction("cc", session_id, event)
-        if event == "PreCompact":
-            _trace(payload, raw_bytes)
+        core = _load("hook_core") if event == "PreCompact" else None
+        if core is not None:
+            trace(core.os_data_dir(), payload, raw_bytes)
     except Exception:
         pass  # never block or disturb a compaction
 

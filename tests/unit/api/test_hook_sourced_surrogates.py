@@ -35,6 +35,8 @@ HOOK_POSTS = {
     "/api/ecosystem/deep_reviews/dr-1/link_report": {"report_id": "r1", "summary_md": LONE},
     "/api/hooks/cc": {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": "/w/" + LONE,
                       "tool_name": "Bash", "tool_input": {"command": LONE}, "tool_use_id": "t1"},
+    "/api/hooks/cc/guard": {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": "/w/" + LONE,
+                            "tool_name": "Bash", "tool_input": {"command": LONE}, "tool_use_id": "t1"},
 }
 
 

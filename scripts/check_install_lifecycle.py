@@ -382,12 +382,14 @@ def kill_pid(pid: int) -> None:
 
 
 def _answer(url: str, timeout: float, payload: dict | None = None):
-    """The parsed answer to a GET, or to a POST of ``payload``; past any proxy. Raises OSError or ValueError."""
+    """The parsed answer to a GET, or to a POST of ``payload``, None for an empty one; past any proxy.
+    Raises OSError or ValueError."""
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"} if body else {})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=timeout) as response:
-        return json.loads(response.read())
+        answered = response.read()
+    return json.loads(answered) if answered else None
 
 
 def http_json(url: str, timeout: float = 5) -> dict | None:
@@ -481,13 +483,18 @@ def event_payload(event: str, matcher: str, case: Case) -> dict:
     return {**payload, **extra.get(event, {})}
 
 
+# Claude Code puts whatever comes back at these into the compaction or on the user's screen.
+_ANSWERED_WITH_NOTHING = ("PreCompact", "PostCompact")
+
+
 def _post(url: str, payload: dict, timeout: int) -> str:
     """What is wrong with the service's answer to a hook Claude Code posts; "" when it is a hook output."""
     try:
         answer = _answer(url, timeout, payload)
     except (OSError, ValueError) as exc:
         return str(exc)
-    return "" if isinstance(answer, dict) else f"answered {answer!r}"
+    expected = type(None) if payload["hook_event_name"] in _ANSWERED_WITH_NOTHING else dict
+    return "" if isinstance(answer, expected) else f"answered {answer!r}"
 
 
 def post_hooks(case: Case, posted: list[tuple[str, str, dict]], label: str) -> None:

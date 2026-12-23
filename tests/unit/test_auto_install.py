@@ -312,7 +312,7 @@ class TestCrossIdempotencyWithInstaller:
         self._no_dupes(settings)
         # send_event PreToolUse must appear exactly once despite differing matchers.
         cmds = _all_commands(settings)
-        pre = [c for c in cmds if "send_event.py" in c and c.rstrip().endswith("PreToolUse")]
+        pre = [c for c in cmds if "send_event.py" in c and "PreToolUse" in c]
         assert len(pre) == 1, pre
 
     def test_auto_then_installer(self, ai, install_mod, fake_home, monkeypatch):
@@ -322,7 +322,7 @@ class TestCrossIdempotencyWithInstaller:
         settings = fake_home / ".claude" / "settings.json"
         self._no_dupes(settings)
         cmds = _all_commands(settings)
-        pre = [c for c in cmds if "send_event.py" in c and c.rstrip().endswith("PreToolUse")]
+        pre = [c for c in cmds if "send_event.py" in c and "PreToolUse" in c]
         assert len(pre) == 1, pre
 
 
@@ -425,7 +425,7 @@ class TestRetirementsReachPluginUsers:
                 ran = _run_stub(fake_home, runtime / name)
                 assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", ""), ran
         assert not any("workflow_reminder.py" in c and c.endswith("PostToolUse") for c in cmds)
-        assert sum(c.endswith('workflow_reminder.py" PreToolUse') for c in cmds) == 1
+        assert [h["type"] for g in hooks["PreToolUse"] for h in g["hooks"]] == ["http"]
         post_matchers = {g.get("matcher", "") for g in hooks["PostToolUse"]}
         assert "mcp__ai-team-os__meeting_conclude" not in post_matchers, "empty group left behind"
         # Foreign hooks survive in place.

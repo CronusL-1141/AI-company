@@ -1137,13 +1137,12 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 |---|---|---|---|
 | `*hooks/hook_core.py` | `inspect_data_dir`、`create_data_dir_if_absent`、`InvocationAudit` | judge、write | 路径段与数据目录（I1 三份逐字节、I30 唯一拼写处）：解析与创建数据目录、调用审计日志，不碰受管副本（5160c89c） |
 | `install.py`、`scripts/uninstall.py`、`plugin/hooks/auto_install.py`、`src/aiteam/api/app.py` | `main`、`_tree_size`、`_purge`、`remove_data_dirs`、`_write_install_state`、`create_app` | judge、write | 数据目录：安装路径与安装状态记录、卸载时的数据目录（大小、旧链接、删除）、显式 AITEAM_DATA_DIR 的创建（5160c89c） |
-| `*hooks/user_notice.py`、`*hooks/permission_denied_recovery.py`、`*hooks/pre_compact_save.py`、`*hooks/workflow_reminder.py` | 整个文件 | write | hook 自己在数据目录里的状态文件；配置目录只读来报告会话属于哪个目录（0daeae48 划界） |
-| `*hooks/branch_claim.py` | `_replace_if_unchanged` | write | S5 分支认领账本写在数据目录（os_data_dir）；配置目录只读 sessions 登记判宿主进程死活（3adfedf9） |
+| `*hooks/user_notice.py`、`*hooks/permission_denied_recovery.py`、`*hooks/pre_compact_save.py` | 整个文件 | write | hook 自己在数据目录里的状态文件；配置目录只读来报告会话属于哪个目录（0daeae48 划界） |
 | `src/aiteam/runtime/listeners.py` | `_link_target` | judge | 读 /proc 下进程文件描述符的链接目标，找 API 的监听进程，不是受管目录（c064a433） |
 | `src/aiteam/runtime/center.py` | `read_registration` | judge | 仅核实本机中心服务的 LaunchAgent 配置是否为普通文件，不读取受管副本（b521604d） |
 | `src/aiteam/runtime/process.py` | `spawn` | write | 分离服务的标准错误日志写入数据目录，宿主配置目录只用于构造子进程环境（b521604d） |
 | `src/aiteam/api/codex_launch_binding.py` | `_owned_directory`、`_read_endpoint` | judge | 只读本次显式拉起的临时 Unix 套接字。分别核对目录、Codex 发布的链接及实际套接字的属主和 inode，与配置目录里的受管副本无关（17666122） |
-| `*hooks/teardown_guard.py` | `_link_note`、`_real_dir`、`_tally`、`_describe`、`_Holdings` | judge | S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7） |
+| `src/aiteam/services/tool_guard/teardown_guard.py` | `_link_note`、`_real_dir`、`_tally`、`_describe`、`_Holdings` | judge | S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7） |
 | `src/aiteam/cli/commands/external_exec_cmd.py`、`src/aiteam/feedback/service.py`、`src/aiteam/services/attribution_repair.py` | 整个文件 | write | 写数据目录：外部执行的暂存、反馈草稿、归因修复的备份与日志；Codex home 与配置目录只读（0daeae48 划界） |
 | `scripts/backfill_codex_usage.py`、`scripts/check_usage_coverage.py`、`scripts/compute_cc_hook_golden.py`、`scripts/compute_codex_golden.py`、`scripts/redact_codex_fixture.py`、`scripts/check_install_lifecycle.py` | 整个文件 | write | 开发与维护工具：写数据库、测试夹具与临时 HOME，Codex home 只读（0daeae48 划界） |
 | `scripts/demo_seed.py` | `_replace_target`、`_build_worktrees`、`write_transcripts`、`_write_codex_home`、`_write_rollout` | write | 演示数据：写入只落在开工前自检过的演示沙箱（--db 所在目录）内，即演示库、项目根与工作树、演示 Codex home 与状态库、Claude 配置目录下的会话记录；建工作树的 git 不读系统与全局配置、不继承 GIT_* 变量、不跑钩子，作者与提交者固定为演示身份；有一处解析到沙箱外、沙箱包含家目录，或 --db 是当前生效的 OS 数据库（带 --force 也一样），一律拒绝运行（86bb0463） |

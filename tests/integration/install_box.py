@@ -94,8 +94,7 @@ def closed_port() -> int:
 def service_took_over(event: str, command: str) -> bool:
     """Whether the service now does what this process hook of an earlier release did, on the event it is posted."""
     posted = {name for name, _matcher, _timeout in http_hooks.HTTP_HOOKS}
-    return "/ai-team-os/" in command and event in posted and (
-        event == "PostToolUse" or Box.script_of(command).endswith("send_event.py"))
+    return "/ai-team-os/" in command and event in posted
 
 
 class Box:

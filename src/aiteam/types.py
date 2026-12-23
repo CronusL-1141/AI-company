@@ -6024,10 +6024,16 @@ class ClaudeHookSpecificOutput(BaseModel):
 
     hookEventName: str  # noqa: N815 - Claude Code's spelling
     additionalContext: str | None = None  # noqa: N815
+    # A tool call refused, and why as the user reads it. Never allow or ask: they would
+    # override the permission mode the user chose.
+    permissionDecision: Literal["deny"] | None = None  # noqa: N815
+    permissionDecisionReason: str | None = None  # noqa: N815
+    retry: bool | None = None  # PermissionDenied only
 
 
 class ClaudeHookOutput(BaseModel):
-    """/api/hooks/cc: what Claude Code reads as the hook's output. An empty object says nothing."""
+    """/api/hooks/cc: what Claude Code reads as the hook's output. An empty object says nothing;
+    PreCompact and PostCompact are answered with an empty body."""
 
     systemMessage: str | None = None  # noqa: N815 - Claude Code's spelling
     hookSpecificOutput: ClaudeHookSpecificOutput | None = None  # noqa: N815

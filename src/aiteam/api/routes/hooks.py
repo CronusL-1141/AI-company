@@ -9,27 +9,36 @@ import asyncio
 import json
 import logging
 import os
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
-from typing import Literal
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aiteam.api import background_jobs, cc_config_scope, cc_hook_adapter, cc_tool_followups, hook_ingest
+from aiteam.api import (
+    background_jobs,
+    cc_config_scope,
+    cc_hook_adapter,
+    cc_tool_followups,
+    cc_tool_guard,
+    cc_turns,
+    hook_ingest,
+)
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.contract import declared_answer
 from aiteam.api.deps import get_hook_translator, get_repository
 from aiteam.api.hook_copies import HookEntry
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
-from aiteam.api.middleware import note_hook_ingest
+from aiteam.api.middleware import database_slot, note_hook_ingest, when_out
+from aiteam.api.turns import denial
+from aiteam.api.turns.facts import Answer
 from aiteam.clock import utc_now
-from aiteam.hooks import agent_watermark
-from aiteam.paths import DEFAULT_DATA_DIR
+from aiteam.hooks import workflow_reminder
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.tool_guard.verdicts import Limit
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.text_safety import clean_text
@@ -40,119 +49,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/hooks", tags=["hooks"])
 # Sync face of these routes (aiteam.sync.surface): Hook events are handled by the node the session runs on.
 ROUTE_SURFACE = RouteSurface.session()
-
-# ---------------------------------------------------------------------------
-# Denial classification types
-# ---------------------------------------------------------------------------
-
-DenialCategory = Literal[
-    "recoverable_with_retry",
-    "recoverable_with_workaround",
-    "needs_user_approval",
-    "permanent_denial",
-]
-
-# Dangerous Bash patterns that need user approval
-_DANGEROUS_BASH_PATTERNS = [
-    r"rm\s+-[a-z]*r[a-z]*\s+[/~]",  # rm -rf / or rm -rf ~
-    r"git\s+push\s+.*--force",        # git push --force
-    r"git\s+push\s+.*-f\b",           # git push -f
-    r"git\s+reset\s+--hard",          # git reset --hard
-    r"git\s+checkout\s+\.",           # git checkout .
-    r"rm\s+-rf\s+\.",                 # rm -rf .
-    r":\s*>\s*/dev/",                 # redirect to /dev/ devices
-    r"dd\s+if=",                      # dd block writes
-    r"mkfs\.",                        # filesystem formatting
-]
-
-_TRANSIENT_PATTERNS = ["temporary", "rate limit", "transient", "try again"]
-_PATH_OUTSIDE_PATTERNS = [
-    "outside the project",
-    "outside project",
-    "not in allowed",
-    "path not allowed",
-    "additionaldirectories",
-]
-_REPORT_WRITE_PATTERNS = [
-    r"\.claude[/\\]data[/\\]",
-    # The data directory's own folder name, taken from the one spelling (aiteam.paths).
-    r"[/\\]" + re.escape(os.path.basename(DEFAULT_DATA_DIR)) + r"[/\\]",
-    r"reports?[/\\]\d",
-]
-
-
-def _matches_any_str(text: str, patterns: list[str]) -> bool:
-    text_lower = text.lower()
-    return any(p in text_lower for p in patterns)
-
-
-def _matches_any_re(text: str, patterns: list[str]) -> bool:
-    return any(re.search(p, text, re.IGNORECASE) for p in patterns)
-
-
-def _classify_denial(tool_name: str, tool_input: dict, reason: str) -> tuple[DenialCategory, str, str]:
-    """Classify a permission denial into one of 4 action categories.
-
-    Returns (category, hint, additional_context).
-    """
-    # Transient / rate-limit → retry once
-    if _matches_any_str(reason, _TRANSIENT_PATTERNS):
-        return (
-            "recoverable_with_retry",
-            "This looks like a transient denial — retrying automatically.",
-            "",
-        )
-
-    # Write to .claude/data/... or report paths → use report_save instead
-    if tool_name in ("Write", "Edit"):
-        file_path = tool_input.get("file_path", tool_input.get("path", ""))
-        if _matches_any_re(file_path, _REPORT_WRITE_PATTERNS):
-            return (
-                "recoverable_with_workaround",
-                "Use the report_save MCP tool instead of writing directly to the OS data directory or report paths.",
-                (
-                    "Direct writes to OS data/report directories are blocked. "
-                    "Call report_save(author=..., topic=..., content=..., report_type=...) to save reports."
-                ),
-            )
-
-    # Bash dangerous commands → needs user approval
-    if tool_name == "Bash":
-        command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
-        if _matches_any_re(command, _DANGEROUS_BASH_PATTERNS):
-            return (
-                "needs_user_approval",
-                "This command requires explicit user approval. Create a briefing to request it.",
-                (
-                    f"Dangerous Bash command blocked: {reason}. "
-                    "Do NOT retry. If this action is necessary, create a briefing for the user."
-                ),
-            )
-        # Non-dangerous Bash denial
-        return (
-            "needs_user_approval",
-            "Bash command was denied. Consider a safer alternative or request user approval.",
-            f"Bash denied: {reason}.",
-        )
-
-    # Path outside project → needs user approval
-    if _matches_any_str(reason, _PATH_OUTSIDE_PATTERNS):
-        return (
-            "needs_user_approval",
-            "Path is outside allowed project directories. Request user to add it to additionalDirectories.",
-            (
-                "Access denied: path is outside the project root. "
-                "Leader has been notified. Ask the user to extend additionalDirectories if access is needed."
-            ),
-        )
-
-    # Unknown / unclassified
-    return (
-        "permanent_denial",
-        "",
-        f"Permission denied with no known recovery path: {reason}",
-    )
-
 
 # ---------------------------------------------------------------------------
 # Schemas
@@ -219,7 +115,7 @@ class DiagnoseDenialRequest(SurrogateTolerantBody):
 class DiagnoseDenialResponse(BaseModel):
     """Classification result for a PermissionDenied event."""
 
-    category: DenialCategory
+    category: denial.DenialCategory
     hint: str = ""
     additional_context: str = ""
 
@@ -319,33 +215,115 @@ async def receive_hook_event(
 async def receive_claude_code_hook(
     request: Request,
     translator: HookTranslator = Depends(get_hook_translator),
-) -> dict:
+    repo: StorageRepository = Depends(get_repository),
+) -> cc_hook_adapter.HookResponse:
     """Claude Code posts these events itself: the raw payload in, the hook's output back.
 
     Which events and why no process runs for them: ``aiteam.hooks.http_hooks``. The
     payload becomes the event ``/api/hooks/event`` receives (``cc_hook_adapter``) and is
-    handled the same way, without a receipt. Whatever goes wrong is logged and counted
+    handled the same way, without a receipt; what a turn is answered with comes from
+    ``aiteam.api.turns``, after the event is on record. Whatever goes wrong is logged and counted
     ("failed" in ``GET /api/hooks/ingest-stats``), and the answer is still an empty
     object: an error status would only put a red line in the user's session.
+
+    A tool about to run is judged first and foremost (``cc_tool_guard``): see ``_before_a_tool``.
     """
     payload = await _raw_payload(request)
     if payload is None:
-        return {}
+        return _answered(request, "", Answer())
+    event_name, answer = payload["hook_event_name"], Answer()
+    if event_name == cc_tool_guard.EVENT:
+        answer = await _before_a_tool(payload, request, translator)
+    else:
+        with _counted("database"):
+            async with database_slot(request):
+                answer = await _received(payload, request, translator, repo)
+    return _answered(request, event_name, answer)
+
+
+def _answered(request: Request, event: str, answer: Answer) -> cc_hook_adapter.HookResponse:
+    """The answer as Claude Code reads it; ``answer.sent`` hears whether it got there."""
+    when_out(request, answer.sent)
+    return cc_hook_adapter.HookResponse(event, answer)
+
+
+# How long an answer that lets a tool run waits for the event to be on record, from its arrival.
+# The next event of the call then finds it there; a database that is slower is not waited for.
+_RECORD_WAIT_S = 4.0
+_recording: set[asyncio.Task[None]] = set()
+
+
+async def _before_a_tool(payload: dict, request: Request, translator: HookTranslator) -> Answer:
+    """Judge the tool call and record it, side by side: a busy database must not hold up the judgement."""
+    loop = asyncio.get_running_loop()
+    arrived = loop.time()
+    folder = await hook_ingest.folder_of(payload)
+    answer = Answer()
+    with cc_config_scope.bound(folder):
+        recording = asyncio.create_task(_record(payload, request, translator, folder))
+        _recording.add(recording)  # it may outlive this request, and the loop keeps no hold of it
+        recording.add_done_callback(_recording.discard)
+        with _counted("tool guard"):
+            answer = await cc_tool_guard.answer(payload, request.app)
+    if answer.refused is None:
+        await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+    return answer
+
+
+async def _record(payload: dict, request: Request, translator: HookTranslator, folder: Path | None) -> None:
+    with _counted(payload["hook_event_name"]):
+        async with database_slot(request):
+            await _take(payload, translator, folder)
+
+
+async def _take(payload: dict, translator: HookTranslator, folder: Path | None) -> dict | None:
+    """Handle the payload as the event the forwarding script used to send; None when there is nothing to record."""
+    event = await asyncio.to_thread(cc_hook_adapter.normalize, payload)
+    if event is None:
+        return None
+    data = HookEventPayload.model_validate(event).event()
+    return await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
+
+
+async def _received(payload: dict, request: Request, translator: HookTranslator, repo: StorageRepository) -> Answer:
+    """Record an event that is not about a tool to come, and say what there is to say about it."""
     event_name = payload["hook_event_name"]
     folder = await hook_ingest.folder_of(payload)
-    said, taken = agent_watermark.SILENT, None
+    answer, taken = Answer(), None
     with cc_config_scope.bound(folder):
         with _counted(event_name):
-            event = await asyncio.to_thread(cc_hook_adapter.normalize, payload)
-            if event is not None:
-                data = HookEventPayload.model_validate(event).event()
-                taken = await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
-        if event_name == "PostToolUse" and taken is not hook_ingest.COPY:
-            with _counted("watermark"):
-                said = await cc_tool_followups.watermark(payload)
-            with _counted("deep review link"):
-                await cc_tool_followups.link_deep_review(payload, request.app)
-    return cc_hook_adapter.render(event_name, said.user, said.model)
+            if event_name in cc_turns.UNRECORDED:
+                await cc_config_scope.keep(payload.get("session_id"),
+                                           cc_config_scope.folder_of_transcript(payload.get("transcript_path")))
+            else:
+                taken = await _take(payload, translator, folder)
+        if taken is not hook_ingest.COPY:
+            with _counted(f"{event_name} answer"):
+                answer = await cc_turns.answer(payload, await request.body(), folder, repo)
+            if event_name == "PostToolUse":
+                with _counted("watermark"):
+                    answer = Answer(await cc_tool_followups.watermark(payload))
+                with _counted("deep review link"):
+                    await cc_tool_followups.link_deep_review(payload, request.app)
+    return answer
+
+
+@router.post("/cc/guard", **declared_answer(ClaudeHookOutput))
+async def judge_tool_call(
+    request: Request,
+    answer_within: float = Query(workflow_reminder.ANSWER_S, gt=0, le=workflow_reminder.ANSWER_S),
+) -> cc_hook_adapter.HookResponse:
+    """Judge a tool call for a session that still runs the guard as a process (``hooks/workflow_reminder.py``).
+
+    The raw payload in, the hook's output back, as ``/api/hooks/cc`` answers it; nothing is
+    recorded, that session's own forwarding script sends the event. Kept for one release.
+    """
+    payload = await _raw_payload(request)
+    answer = Answer()
+    if payload is not None:
+        with _counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
+            answer = await cc_tool_guard.answer(payload, request.app, Limit(workflow_reminder.HOST_S, answer_within))
+    return _answered(request, cc_tool_guard.EVENT, answer)
 
 
 async def _raw_payload(request: Request) -> dict | None:
@@ -379,7 +357,7 @@ async def diagnose_denial(payload: DiagnoseDenialRequest) -> DiagnoseDenialRespo
     - needs_user_approval: requires explicit user decision
     - permanent_denial: no known recovery path, log and move on
     """
-    category, hint, additional_context = _classify_denial(
+    category, hint, additional_context = denial.classify(
         tool_name=payload.tool_name,
         tool_input=payload.tool_input,
         reason=payload.reason,

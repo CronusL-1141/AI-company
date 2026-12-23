@@ -3,7 +3,7 @@
 
 信道未读按 (reader, channel, project_id) 记已读水位，reader 是被点名的名字。每个会话
 有自己的名字（基础名、声明名、task-<任务前 8 位>），未读提示按这些名字取；此外各宿主
-的未读入口仍用 argv 写死一个**共享名**作兼容：CC 侧 install.py 的 PROCESS_HOOKS 写
+的未读入口仍写死一个**共享名**作兼容：CC 侧由服务端答复提问，cc_turns.py 的 LEADER_READER 写
 leader-cc，Codex 侧 surface.py 的 CODEX_HOOK_SURFACE 写 leader-codex。
 
 把这件事变成机检，是因为配错的后果既严重又完全无声：两侧若共用同一个 reader，
@@ -32,12 +32,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+CC_ANSWERS = ROOT / "src" / "aiteam" / "api" / "cc_turns.py"
 IDENTITY_RULES = ROOT / "src" / "aiteam" / "types.py"
 # HarnessId members of the shared-name table, as the two sides are named here.
 _SIDE_OF_HARNESS = {"CLAUDE_CODE": "cc", "CODEX": "codex"}
 
 # 本机检只关心承载 reader 身份的入口。别的 hook 的 argv 是事件名，不参与。
-READER_CARRYING_SCRIPTS = ("channel_unread.py", "channel_unread_codex.py")
+READER_CARRYING_SCRIPTS = ("channel_unread_codex.py",)
 
 # 角色标识的形状：字母数字连字符下划线，不含空格与路径分隔符。
 _READER_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,100}$")
@@ -54,21 +55,17 @@ def _load(path: Path, name: str):
 
 
 def _cc_readers(errors: list[str]) -> set[str]:
-    """从 install.py 的 PROCESS_HOOKS 收集 CC 侧的 reader。
-
-    条目形状：(event, matcher, [(script, arg, timeout), ...])
-    """
+    """CC 侧的 reader：服务端答复 Claude Code 提问时用的 LEADER_READER（语法解析读取，不导入）。"""
     try:
-        install = _load(ROOT / "install.py", "_i21_install")
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"install.py 无法导入（{type(exc).__name__}: {exc}）")
+        tree = ast.parse(CC_ANSWERS.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError) as exc:
+        errors.append(f"{CC_ANSWERS.name} 读不出（{type(exc).__name__}: {exc}）")
         return set()
-
-    readers: set[str] = set()
-    for _event, _matcher, entries in install.PROCESS_HOOKS:
-        for script, arg, *_rest in entries:
-            if script in READER_CARRYING_SCRIPTS:
-                readers.add((arg or "").strip())
+    readers = {node.value.value for node in tree.body
+               if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+               and [getattr(target, "id", "") for target in node.targets] == ["LEADER_READER"]}
+    if not readers:
+        errors.append(f"{CC_ANSWERS.name} 里没有 LEADER_READER，CC 侧的 reader 无从核对")
     return readers
 
 

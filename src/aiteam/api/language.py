@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Literal
 
 from aiteam.api import settings_file
-from aiteam.paths import cc_config_dir
+from aiteam.hooks import session_facts
+from aiteam.paths import cc_config_dir, os_data_dir
 
 
 def _normalize_language(value: str) -> str:
@@ -97,9 +98,15 @@ def _resolve_language(cwd: str | None, host: str, fallback_language: str | None)
     }
 
 
-def session_language(cwd: str | None) -> str:
-    """'zh' or 'en' for what a Claude Code session's user reads (blocking; call from a thread)."""
-    return _resolve_language(cwd, "cc", None)["effective"]
+def session_language(payload: dict) -> str:
+    """'zh' or 'en' for what the user of a Claude Code session reads, by a payload of it.
+
+    Where neither the Dashboard nor Claude Code's settings say, the system language the
+    session started in (``session_facts``). Blocking, call from a thread; the session's
+    config folder is bound.
+    """
+    known = session_facts.load(os_data_dir(), cc_config_dir(), payload.get("session_id") or "")
+    return _resolve_language(payload.get("cwd"), "cc", known.language)["effective"]
 
 
 async def resolve_language(

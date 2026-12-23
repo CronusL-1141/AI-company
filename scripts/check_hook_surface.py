@@ -58,17 +58,22 @@ CC_LIBRARY_FILES = {
     "hook_core.py": "共享事件处理与上下文清洗库，不是生命周期入口",
     "hook_delivery.py": "CC 事件分类投递与本机账本库，由入口调用",
     "user_notice.py": "用户提示单出口库，由入口调用",
-    "branch_claim.py": "分支认领（S5）的状态与存活判定库，由 workflow_reminder 调用；"
-                       "另带手动释放命令行，不注册为生命周期 hook",
-    "teardown_guard.py": "worktree/分支拆除评估（S4）库，由 workflow_reminder 调用，不注册为生命周期 hook",
-    "shell_lexer.py": "Bash 命令行的词法与归哪个守卫的判断（S3–S5 与看门狗共用），"
-                      "由 workflow_reminder 在武装看门狗前载入",
     "managed_paths.py": "受管目录写删的唯一链接规则库（D8 搬进 hook 目录），由版本库模块、插件自愈与主链清理调用",
     "hook_versions.py": "受管 hook 目录的版本目录、CURRENT 指针、入口桩与注册合并库（安装原子切换），由安装器调用",
     "http_hooks.py": "由 Claude Code 直接投递的 hook 的登记表与「为什么送不到」的判定，由安装器、插件自愈与"
                      "会话启动提示调用",
-    "deep_review_link.py": "已不注册（服务端 cc_tool_followups 用它的解析）；更新前打开的会话重启前仍按旧注册运行它，"
-                           "所以继续随包分发",
+    "brief_text.py": "会话简报的文字，由 session_bootstrap 与服务端（turns/brief）共用",
+    "chain_orphan.py": "插件已移除、注册还在的判定，由 session_bootstrap 与服务端（cc_turns）共用",
+    "session_facts.py": "会话进程才知道的事实（入口、语言、窗口大小等）的存取，session_bootstrap 写、服务端读",
+    # 已不注册：Claude Code 直接投递这些事件。更新前打开的会话重启前仍按旧注册运行它们，所以继续随包分发。
+    "deep_review_link.py": "已不注册；服务端 cc_tool_followups 用它的解析",
+    "agent_watermark.py": "已不注册；服务端 cc_tool_followups 与 cc_turns 用它的判定",
+    "context_tracker.py": "已不注册；服务端 cc_turns 用它的读取与文案",
+    "inject_subagent_context.py": "已不注册；服务端 turns/subagent 用它的渲染与派单解析",
+    "channel_unread.py": "已不注册；提问改由服务端 turns/prompt 答复",
+    "permission_denied_recovery.py": "已不注册；改由服务端 turns/denial 判断",
+    "pre_compact_save.py": "已不注册；服务端 cc_turns 用它的记录函数",
+    "workflow_reminder.py": "已不注册（守卫在服务端判定，aiteam.api.cc_tool_guard）；它把工具调用交给服务并打印结论",
 }
 # The entry stub is the bytes every registered name at a chain root holds; the installers
 # write it there, it never goes into a version folder and is never registered itself.

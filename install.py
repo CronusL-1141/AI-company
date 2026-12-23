@@ -186,8 +186,8 @@ def run(args: list[str], cwd: str | None = None, **kwargs) -> subprocess.Complet
 # (the source path was missing TaskCreated / UserPromptSubmit / PermissionDenied /
 # PreCompact entirely, and matched PreToolUse hooks with the wrong matcher).
 #
-# The events that are only recorded or annotated start no process: Claude Code posts
-# them to the service. Those entries come from http_hooks.HTTP_HOOKS, and
+# Only a hook that must work without the service runs a process. Every other event Claude
+# Code posts to the service: those entries come from http_hooks.HTTP_HOOKS, and
 # ``registrations`` puts the two together.
 #
 # auto_install.py is deliberately absent: it is the plugin's self-heal entry and
@@ -207,32 +207,6 @@ PROCESS_HOOKS: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("SessionStart", "resume|fork", [
         ("session_bootstrap.py", "resume-tick", 5),
     ]),
-    ("SubagentStart", "", [
-        ("inject_subagent_context.py", "", 10),
-    ]),
-    # The guard: only the tools it can act on.
-    ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [
-        ("workflow_reminder.py", "PreToolUse", 5),
-    ]),
-    ("UserPromptSubmit", "", [
-        ("context_tracker.py", "", 5),
-        # 信道未读徽章。argv 显式带角色标识——身份不嗅探环境，也不用 session_id
-        # （按会话记水位会让每开一个新会话就把历史消息重算成未读）。
-        ("channel_unread.py", "leader-cc", 5),
-        # 子 agent 交付（hand-back 消息、任务完成通知）那一轮标上水位与复用建议。
-        ("agent_watermark.py", "user-prompt", 5),
-    ]),
-    ("PermissionDenied", "", [
-        ("permission_denied_recovery.py", "", 5),
-    ]),
-    ("PreCompact", "", [
-        ("pre_compact_save.py", "", 10),
-    ]),
-    # 与 PreCompact 配对：压缩真的完成了（PreCompact 触发后压缩仍可能取消）。
-    # compact 启动没跑时由它为会话记录换代；服务端对账由 http 项送达。
-    ("PostCompact", "", [
-        ("pre_compact_save.py", "PostCompact", 10),
-    ]),
 ]
 
 # Every script the source install distributes, derived from the surface above so
@@ -244,19 +218,30 @@ PROCESS_HOOK_SCRIPTS: tuple[str, ...] = tuple(
 # Modules the registered hooks import from their own directory. They are not
 # hooks (nothing registers them), but a hook copied without them loses every
 # user-visible line it would show. I22 checks that every such import is listed.
+# A plain literal: the stale-copies notice reads it without running this file.
 HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "user_notice.py",  # the single exit for user-visible hook lines
     "hook_core.py",    # the one cleaner for quoted text injected into model context
     "hook_delivery.py",  # the one classified, ledgered POST to /api/hooks/event (I25)
-    "branch_claim.py",   # S5 branch claims: their store, liveness and release command
-    "teardown_guard.py",  # S4 teardown assessment: would tearing these targets down lose work
-    "shell_lexer.py",     # a Bash line as written, and which guards it is for (S3-S5, the watchdog)
     "managed_paths.py",   # the one link rule for every write and delete (design D8)
     "hook_versions.py",   # version folders, CURRENT, stubs: what the chain removal runs from beside itself
     "http_hooks.py",      # the hooks Claude Code posts to the service, and what keeps them from arriving
-    # No longer registered: sessions opened before the update still run it until they
-    # restart, and the service uses its parser (aiteam.api.cc_tool_followups).
+    "brief_text.py",      # the brief's text, which the service delivers too (aiteam.api.turns)
+    "chain_orphan.py",    # is this chain left behind by a removed plugin
+    "session_facts.py",   # what the session-start hook leaves for the service
+    # No longer registered: Claude Code posts their events to the service, which answers with
+    # the same functions (aiteam.api.turns, aiteam.api.cc_tool_followups). Sessions opened
+    # before the update still run them until they restart.
+    "inject_subagent_context.py",
+    "context_tracker.py",
+    "channel_unread.py",
+    "agent_watermark.py",
+    "permission_denied_recovery.py",
+    "pre_compact_save.py",
     "deep_review_link.py",
+    # No longer registered either: the service judges tool calls (aiteam.api.cc_tool_guard). Sessions
+    # opened before the update still run it; it asks the service and prints the answer.
+    "workflow_reminder.py",
 )
 
 # Hooks that were retired from the manifest. Their runtime copies and settings.json
@@ -293,6 +278,13 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
 # a v1.19.0 desktop app.
 HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     *PROCESS_HOOKS,
+    ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [("workflow_reminder.py", "PreToolUse", 5)]),
+    ("SubagentStart", "", [("inject_subagent_context.py", "", 10)]),
+    ("UserPromptSubmit", "", [("context_tracker.py", "", 5), ("channel_unread.py", "leader-cc", 5),
+                              ("agent_watermark.py", "user-prompt", 5)]),
+    ("PermissionDenied", "", [("permission_denied_recovery.py", "", 5)]),
+    ("PreCompact", "", [("pre_compact_save.py", "", 10)]),
+    ("PostCompact", "", [("pre_compact_save.py", "PostCompact", 10)]),
     *((event, "", [("send_event.py", event, 5)]) for event in (
         "SubagentStart", "SubagentStop", "TaskCompleted", "TaskCreated", "TeammateIdle", "SessionEnd", "Stop",
         "PostCompact", "WorktreeRemove")),
@@ -300,7 +292,9 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("PostToolUse", "*", [("agent_watermark.py", "post-tool", 5)]),
     ("PostToolUse", "mcp__ai-team-os__report_save", [("deep_review_link.py", "", 5)]),
 ]
-HOOK_SCRIPTS: tuple[str, ...] = (*PROCESS_HOOK_SCRIPTS, "deep_review_link.py")
+HOOK_SCRIPTS: tuple[str, ...] = tuple(
+    dict.fromkeys(script for _e, _m, entries in HOOK_SURFACE for script, _a, _t in entries)
+)
 
 # Slash commands retired from plugin/commands/. The installers no longer decide by this
 # list: the asset ledger (plugin/config/asset-ledger.json, design D6) records every
@@ -313,10 +307,14 @@ RETIRED_COMMAND_FILES: tuple[str, ...] = (
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"
 
-# Files a plugin-synced flat chain carried besides the source install's own: the removal
-# entry, and a stale copy of the self-heal entry some machines still hold (W4). Only the
-# first switch to version folders reads this (design D7: the flat root is taken over by name).
-PLUGIN_CHAIN_FILES: tuple[str, ...] = ("uninstall_main_chain.py", "auto_install.py")
+# Files a flat chain held that this release does not install. Only the first switch to version
+# folders and the removal of a chain read this (design D7: the flat root is taken over by name).
+PLUGIN_CHAIN_FILES: tuple[str, ...] = (
+    # A chain the plugin synced: the removal entry, and a stale copy of the self-heal entry some machines hold (W4).
+    "uninstall_main_chain.py", "auto_install.py",
+    # A checkout between v1.17.1 and version folders: the guards, now the service's own (aiteam.services.tool_guard).
+    "branch_claim.py", "teardown_guard.py",
+)
 
 # Set when a step could not do its part (a registration file it may not or cannot write);
 # the run goes on with the rest and main() / the updater end with exit code 1.

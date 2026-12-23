@@ -9,17 +9,23 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from testlib import http_json
+from testlib import http_bytes, http_json
 
 from aiteam.hooks import http_hooks
 from tests.integration.install_box import ROOT, Box, archive, closed_port, service_took_over
+from tests.integration.test_desktop_claude_adapter import profile, transact  # noqa: F401 - the fixture
 from tests.integration.test_hook_ingest_counts_restart import _Api, _free_port
+from tests.unit.hooks._notice_fakes import FakeApi
+from tests.unit.hooks.test_agent_watermark import handback_prompt, write_agent_transcript
+from tests.unit.tool_guard._repos import build_worktree_scenario
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell commands and executable stand-ins")
 
@@ -63,6 +69,19 @@ def test_a_new_install_registers_the_address_of_this_machine(box: Box) -> None:
     (box.home / ".aiteam" / "api_port.txt").write_text(str(port), encoding="utf-8")
     _installed(box, config)
     _assert_posted_once(box, config, f"http://127.0.0.1:{port}")
+
+
+def test_only_a_sessions_start_runs_a_process(tmp_path: Path, profile) -> None:  # noqa: F811
+    """Whoever registers the hooks: the installer, the plugin's own manifest, the desktop app."""
+    (tmp_path / "machine").mkdir()
+    box = Box(tmp_path / "machine")
+    config = box.config("cfg")
+    _installed(box, config)
+    transact(profile, "connect", "connect")
+    for written in (config / "settings.json", ROOT / "plugin" / "hooks" / "hooks.json", profile.root / "settings.json"):
+        hooks = json.loads(written.read_text(encoding="utf-8"))["hooks"]
+        assert {event for event, groups in hooks.items() for group in groups for hook in group["hooks"]
+                if hook["type"] == "command"} == {"SessionStart"}, written
 
 
 def test_updating_from_the_last_release_and_going_back(box: Box) -> None:
@@ -109,6 +128,41 @@ def test_the_plugin_that_updates_itself_registers_the_same(box: Box) -> None:
     _assert_posted_once(box, config, box.env["AITEAM_API_URL"])
     static = json.loads((current / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     assert not http_hooks.registered_urls(static), "in both places each would run twice"
+
+
+@pytest.mark.parametrize("registered", [True, False], ids=["beside-this-release", "on-its-own"])
+def test_a_plugin_not_yet_updated_leaves_the_posted_events_to_the_service(box: Box, registered: bool) -> None:
+    """v1.19.0's plugin copies stand down for the scripts they find named in settings.json."""
+    plugin = archive(RELEASE, box.tmp / RELEASE, "plugin") / "plugin"
+    config = box.config()
+    (box.home / ".aiteam").mkdir()
+    if registered:
+        _installed(box, config)
+    transcript = config / "projects" / "p" / "s1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "usage": {
+        "input_tokens": 2, "cache_read_input_tokens": 850_000, "output_tokens": 9}}}) + "\n", encoding="utf-8")
+    write_agent_transcript(transcript, "achild", [("msg_1", 61_000)])
+
+    def kept() -> dict[Path, int]:
+        return {path: path.stat().st_mtime_ns for path in (box.home / ".aiteam").rglob("*") if path.is_file()}
+
+    released = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    acted = {}
+    with FakeApi() as api:
+        for event in ("UserPromptSubmit", "SubagentStart", "PreToolUse", "PermissionDenied", "PreCompact",
+                      "PostCompact"):
+            payload = _payload(box, event, **_agent(event), transcript_path=str(transcript), tool_name="Bash",
+                               tool_input={"command": "git add config/.env"}, reason="no",
+                               prompt=handback_prompt("achild"))
+            for command in (hook["command"] for group in released[event] for hook in group["hooks"]):
+                before = kept(), len(api.requests)
+                done = box.run(["/bin/sh", "-c", command], config=config, stdin=json.dumps(payload),
+                               CLAUDE_PLUGIN_ROOT=str(plugin), AITEAM_API_URL=api.url)
+                assert done.returncode in (0, 2) and "Traceback" not in done.stderr, done.stderr  # 2: refused
+                after = kept(), len(api.requests)
+                acted[event, command.partition("/hooks/")[2]] = bool(done.returncode or done.stdout) or after != before
+    assert len(acted) == 11 and set(acted.values()) == {not registered}, acted
 
 
 def test_a_claude_code_without_http_hooks_gets_none_and_is_told(box: Box) -> None:
@@ -177,6 +231,11 @@ def _posts(box: Box, config: Path, api: _Api, payload: dict) -> list[dict]:
     return answers
 
 
+def _said(answer: dict) -> bool:
+    """Whether the answer adds to the context; of the events here only a sub-agent's start does."""
+    return bool(answer.get("hookSpecificOutput", {}).get("additionalContext"))
+
+
 def _tool_call(call: str, event: str) -> dict:
     fields = {"tool_name": "Bash", "tool_use_id": call, "tool_input": {"command": f"echo {call}"},
               "agent_id": "agent-e2e", "agent_type": "Explore"}
@@ -196,7 +255,8 @@ def test_the_registered_addresses_reach_a_running_service(box: Box, service: _Ap
         extra = {"TaskCreated": {"task_id": "7", "task_subject": "e2e"},
                  "WorktreeRemove": {"worktree_path": str(box.tmp / "tree")}}.get(event, {})
         tool = _tool_call("toolu_e2e", event) if event.endswith("ToolUse") else _agent(event)
-        assert _posts(box, config, service, _payload(box, event, **extra, **tool)) == [{}]
+        [answer] = _posts(box, config, service, _payload(box, event, **extra, **tool))
+        assert _said(answer) == (event == "SubagentStart")
     [(command, status)] = _activities(service)
     assert "echo toolu_e2e" in command and status == "completed"
     kinds = {row["type"] for row in _ask(service, "GET", "/api/events?limit=50")["data"]}
@@ -220,7 +280,7 @@ def test_a_session_still_on_the_old_registration_is_not_recorded_twice(box: Box,
         with concurrent.futures.ThreadPoolExecutor() as pool:
             posts = pool.submit(_posts, box, config, service, payload)
             runs = [pool.submit(process, command) for registered, command in session if registered == event]
-            assert posts.result() == [{}]
+            assert [_said(answer) for answer in posts.result()] == [event == "SubagentStart"]
             assert runs and all(run.result().returncode == 0 for run in runs)
 
     everything("SubagentStart", **_agent("SubagentStart"))
@@ -233,3 +293,73 @@ def test_a_session_still_on_the_old_registration_is_not_recorded_twice(box: Box,
     everything("TaskCreated", task_id="7", task_subject="e2e")
     events = _ask(service, "GET", "/api/events?limit=100")["data"]
     assert [row["type"] for row in events].count("cc.task_created") == 1
+
+
+class Session:
+    """Claude Code's part of one session: at each event, every hook its settings.json registers for it."""
+
+    def __init__(self, box: Box, config: Path, api: _Api, cwd: Path) -> None:
+        self.box, self.config, self.api = box, config, api
+        self.said_by = {"session_id": "e2e-session", "cwd": str(cwd), "permission_mode": "default",
+                        "transcript_path": str(config / "projects" / "p" / "e2e-session.jsonl")}
+        self.processes: list[tuple[str, str]] = []
+
+    def __call__(self, event: str, **fields: object) -> str:
+        """What the hooks answer at the event, one document to a line; "" from one that answers nothing."""
+        payload = {**self.said_by, "hook_event_name": event, **fields}
+        subject = str(fields.get("tool_name") or fields.get("source") or "")
+        answers = []
+        for group in self.box.settings(self.config)["hooks"][event]:
+            if not re.fullmatch(group.get("matcher", "").replace("*", ".*") or ".*", subject):
+                continue
+            for hook in group["hooks"]:
+                answers.append(self._posted(hook, payload) if hook["type"] == "http" else self._run(hook, payload))
+        return "\n".join(filter(None, answers))
+
+    def _posted(self, hook: dict, payload: dict) -> str:
+        assert hook["url"].startswith(self.api.url)
+        status, answer = http_bytes(self.api.url, "POST", hook["url"].removeprefix(self.api.url), payload)
+        assert status == 200
+        return answer.decode("utf-8")
+
+    def _run(self, hook: dict, payload: dict) -> str:
+        self.processes.append((payload["hook_event_name"], Box.script_of(hook["command"]).rpartition("/")[2]))
+        done = self.box.run(["/bin/sh", "-c", hook["command"]], config=self.config, stdin=json.dumps(payload),
+                            cwd=Path(payload["cwd"]), timeout=hook["timeout"] * 4)
+        assert done.returncode == 0, done.stderr
+        return json.dumps(json.loads(done.stdout), ensure_ascii=False) if done.stdout.strip() else ""
+
+
+def test_a_whole_session_runs_the_processes_of_its_starts_and_no_other(box: Box, service: _Api) -> None:
+    config = box.config()
+    _installed(box, config)
+    worktree = build_worktree_scenario(box.tmp, "dirty")
+    status, project = http_json(service.url, "POST", "/api/projects", {
+        "name": "端到端", "root_path": str(box.tmp / "main")})
+    assert status == 201, project
+    session = Session(box, config, service, box.tmp / "main")
+    worker = {"agent_id": "agent-e2e", "agent_type": "builder"}
+    dispatch = {"tool_name": "Agent", "tool_use_id": "toolu_agent", "tool_input": {"prompt": "拆掉工作树"}}
+    teardown = {"tool_name": "Bash", "tool_use_id": "toolu_teardown", **worker,
+                "tool_input": {"command": f'git worktree remove --force "{worktree}"'}}
+    listing = {"tool_name": "Bash", "tool_use_id": "toolu_ls", **worker, "tool_input": {"command": "ls"}}
+
+    assert "端到端" in session("SessionStart", source="startup")
+    assert "channel_identity" in session("UserPromptSubmit", prompt="开工")
+    assert "本会话开始派工" in session("PreToolUse", **dispatch)
+    assert "你的 OS 身份" in session("SubagentStart", **worker)
+    refused = json.loads(session("PreToolUse", **teardown))["hookSpecificOutput"]
+    assert refused["permissionDecision"] == "deny" and "未提交" in refused["additionalContext"], refused
+    assert session("PreToolUse", **listing) == session("PostToolUse", **listing, tool_response={"stdout": ""}) == "{}"
+    session("SubagentStop", **worker)
+    assert session("PreCompact", trigger="auto") == session("PostCompact", trigger="auto") == ""
+    assert "端到端" in session("SessionStart", source="compact")
+    session("UserPromptSubmit", prompt="接着做")
+    assert session("Stop") == session("SessionEnd", reason="exit") == "{}"
+
+    assert session.processes == 2 * [("SessionStart", "session_bootstrap.py"), ("SessionStart", "send_event.py")]
+    calls = dict(_activities(service))
+    assert any("git worktree remove" in command for command in calls) and calls["ls"] == "completed", calls
+    with sqlite3.connect(f"file:{box.tmp / 'api.db'}?mode=ro", uri=True) as database:
+        [status] = database.execute("select status from agents where name = 'builder'").fetchall()
+    assert status != ("busy",)

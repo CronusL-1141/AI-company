@@ -39,7 +39,7 @@ More context on these and other deliberate decisions lives in `CLAUDE.md` and `d
 ## Pull requests
 
 - Target `master`, keep the diff focused on one concern.
-- Add or update tests for behavior changes; the hook suite (`tests/test_workflow_reminder.py`) uses real temporary git repos rather than mocks - follow that pattern.
+- Add or update tests for behavior changes; the tool guard suite (`tests/unit/tool_guard/`) uses real temporary git repos rather than mocks - follow that pattern.
 - Preflight skips a check whose lint or frontend dependencies are missing, so read its output; a successful exit alone does not prove that every check ran.
 - Keep the README short: the first screen, the install steps and links. Details go into the guides in `docs/`. English is the original; each guide and the README have a Chinese mirror to update in the same change.
 - Numbers in the README and the guides (tool counts, page counts) are machine-checked against measurements. Update them only with a fresh measurement, never from memory.

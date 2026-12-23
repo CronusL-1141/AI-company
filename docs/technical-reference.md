@@ -6,7 +6,7 @@ Architecture, the hook surface, agent templates and the source tree.
 
 ## Architecture
 
-At a glance: **127** MCP tools · **292** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **48** machine-checked invariants.
+At a glance: **127** MCP tools · **293** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **48** machine-checked invariants.
 
 ```text
 Claude Code native agents -> CC MCP / hook adapter    \
@@ -31,33 +31,29 @@ Layer 1: Storage          - SQLite (WAL journaling) · PostgreSQL support on the
 
 Claude Code's plugin and Codex's adapter feed the same OS through separate installation and trust surfaces. The Codex adapter lives in `plugin/harness/codex/`; its observation entry and matching helper modules must be installed together. The following event map describes the Claude Code adapter only.
 
-## Hook System (10 scripts across 16 Lifecycle Events - Claude Code Adapter)
+## Hook System (3 scripts across 16 Lifecycle Events - Claude Code Adapter)
 
-`POST` means no process: Claude Code sends the event to the local service itself (`/api/hooks/cc`) and shows what comes back. This needs Claude Code 2.1.63 or later; with an older one these events are not recorded, and the installer and the session start say so. Everything that must answer without the service still runs a script. If your Claude Code sandbox is on, add `"127.0.0.1"` to `sandbox.network.allowedDomains`.
+`POST` means no process: Claude Code sends the event to the local service itself (`/api/hooks/cc`) and shows what comes back. This needs Claude Code 2.1.63 or later; with an older one OS records, answers and guards nothing at these events, and the installer and the session start say so. A `POST` says nothing while the service is down: the guards let every command run, the session start tells the user, and what a prompt missed comes with the next one. If your Claude Code sandbox is on, add `"127.0.0.1"` to `sandbox.network.allowedDomains`.
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
                    - Auto-install deps + inject the session brief (protocol / task-wall counts / direction memories); a resume re-sends only what changed
                  → session_bootstrap.py resume-tick (resume/fork only)
                    - A stamp that differs on every start, so Claude Code keeps the notice line
-SubagentStart    → inject_subagent_context.py, POST - Inject sub-Agent OS rules (2-Action etc.)
+SubagentStart    → POST                          - Record the start, then give the sub-agent its context: OS conventions, its own id, the direction memories, its task's latest memos
 SubagentStop     → POST                          - Record sub-Agent lifecycle event
-PreToolUse       → workflow_reminder.py (Agent/Bash/Edit/Write/Workflow), POST
-                   - Workflow tracking reminders + event forwarding
+PreToolUse       → POST                          - Record the call; refuse what would lose work or leak secrets (a worktree or branch torn down with unsaved work, a commit onto a branch another session holds, `git add` of a secret file); reminders about dangerous commands, dispatching and workflows
 PostToolUse      → POST                          - Record the call; link a saved deep-review report; mark a foreground sub-agent result with its context size and reuse advice; tell a sub-agent past the hand-off line to write a handoff memo
 PostToolUseFailure → POST                        - Close the activity of a failed or interrupted tool call (status error)
 TaskCompleted    → POST                          - Record a CC task completion (observation only)
 TaskCreated      → POST                          - Record a CC task creation (observation only)
 TeammateIdle     → POST                          - CC's own teammate-idle signal, recorded alongside the OS liveness track (observation only, changes no status)
-UserPromptSubmit → context_tracker.py            - Track context usage
-                 → channel_unread.py             - Unread channel badge
-                 → agent_watermark.py user-prompt - Mark a delivered sub-agent report with its context size and reuse advice
+UserPromptSubmit → POST                          - One answer: notices and unread mentions, the brief if no start delivered it, how full the context is, and for a delivered sub-agent report its context size and reuse advice
 SessionEnd       → POST                          - Record session end event
 Stop             → POST                          - Record stop event
-PermissionDenied → permission_denied_recovery.py - Permission-denied self-recovery
-PreCompact       → pre_compact_save.py           - Note which context is being compacted (a triggered compaction can still be cancelled)
-PostCompact      → POST                          - Confirm the compaction actually happened
-                 → pre_compact_save.py PostCompact - Mark the brief as gone from the compacted context when the compact start did not run, so the next prompt brings it
+PermissionDenied → POST                          - Let the model repeat a call refused for a passing reason, once
+PreCompact       → POST                          - Note which context is being compacted (a triggered compaction can still be cancelled)
+PostCompact      → POST                          - Confirm the compaction actually happened; when the compact start did not run, mark the brief as gone from the context, so the next prompt brings it
 WorktreeRemove   → POST                          - An isolated worktree is gone
 ```
 
@@ -101,7 +97,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (292 routes)
+│   ├── api/           - FastAPI REST endpoints (293 routes)
 │   ├── mcp/
 │   │   ├── server.py  - MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

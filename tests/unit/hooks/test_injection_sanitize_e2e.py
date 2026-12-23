@@ -33,6 +33,8 @@ from aiteam.api.routes.context import ContextResolveResponse
 from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload
 from aiteam.types import Task, TaskStatus
 
+from ._notice_fakes import installed_script
+
 ROOT = Path(__file__).resolve().parents[3]
 PROJ = "6f91faca-6c79-46ae-8c80-6e3f06ff1a2c"
 TASK = "1279bdd9-35da-4b20-b44d-7de60282f1c0"
@@ -75,23 +77,8 @@ class _Api(BaseHTTPRequestHandler):
         text = type(self).text
         if path == "/api/health":
             self._json({"status": "ok", "version": aiteam.__version__})
-        elif path == "/api/teams":
-            self._json({"data": [{"id": "team-1", "name": text, "status": "active",
-                                  "project_id": PROJ}]})
         elif path == "/api/projects":
             self._json({"data": []})
-        elif path == "/api/teams/team-1/tasks":
-            self._json({"data": [{"title": "busy", "status": "running"}]})
-        elif path == f"/api/projects/{PROJ}/task-wall":
-            self._json({"wall": {"short": [
-                {"title": text, "status": "running", "assigned_to": text,
-                 "priority": text, "horizon": text, "score": 2.0},
-                {"title": text, "status": "pending", "priority": text,
-                 "horizon": text, "score": 1.0},
-                {"title": text, "status": text, "priority": text,
-                 "horizon": text, "score": 0.5},
-            ]}, "stats": {"total": text, "completed_count": text,
-                          "by_status": {"pending": text}}})
         elif path == f"/api/projects/{PROJ}/task-wall/digest":
             # The production builder and renderer: the payload is exactly what the API would serve.
             now = datetime.now(UTC)
@@ -181,7 +168,7 @@ def _run(installed, api, script: str, argv: list[str], stdin: dict, tmp_path) ->
     for inherited in ("CLAUDE_PLUGIN_ROOT", "PYTHONPATH", "AITEAM_UNREAD_AUDIT_PATH", "XDG_STATE_HOME"):
         env.pop(inherited, None)  # the audit goes under the test HOME, not where the shell points
     proc = subprocess.run(
-        [sys.executable, str(hooks_dir / script), *argv],
+        [sys.executable, str(installed_script(hooks_dir, script)), *argv],
         input=json.dumps(stdin), capture_output=True, text=True, encoding="utf-8",
         timeout=60, env=env, cwd=str(work),
     )
@@ -202,11 +189,6 @@ PATHS = {
                           {"session_id": "s-boot", "source": "startup"}),
     "session_bootstrap_compact": ("session_bootstrap.py", [],
                                   {"session_id": "s-boot", "source": "compact"}),
-    "workflow_reminder": ("workflow_reminder.py", ["PreToolUse"],
-                          {"session_id": "s-wf", "hook_event_name": "PreToolUse",
-                           "tool_name": "Agent",
-                           "tool_input": {"name": "w", "model": "opus",
-                                          "description": "zzz", "prompt": "zzz qqq"}}),
     "inject_subagent_context": ("inject_subagent_context.py", [],
                                 {"session_id": "s-sub", "agent_type": "MARK<alpha\u202ebeta>END",
                                  "prompt": f"task_id={TASK}"}),
@@ -218,8 +200,6 @@ PATHS = {
 def test_every_injection_path_cleans_to_the_same_text(path, sample, installed, api, tmp_path):
     _Api.text = SAMPLES[sample]
     script, argv, stdin = PATHS[path]
-    if path == "workflow_reminder":
-        stdin = {**stdin, "session_id": f"s-wf-{sample}"}
     context = _run(installed, api, script, argv, stdin, tmp_path)
     found = _MARK_RE.findall(context)
     assert found, f"{path}: hostile text never reached the injection\n{context}"
@@ -251,7 +231,6 @@ def test_without_the_core_quoted_text_is_dropped_not_passed_raw(path, installed,
     shutil.copytree(hooks_dir, bare, ignore=shutil.ignore_patterns("hook_core.py", "__pycache__"))
     _Api.text = SAMPLES["rlo-U+202E"]
     script, argv, stdin = PATHS[path]
-    stdin = {**stdin, "session_id": f"{stdin['session_id']}-bare"} if path == "workflow_reminder" else stdin
     context = _run((home, bare), api, script, argv, stdin, tmp_path)
     assert "\u202e" not in context
     assert "MARK<" not in context
@@ -264,8 +243,6 @@ def test_one_oversized_field_cannot_flood_the_injection(path, installed, api, tm
     direction-memory body that long is dropped whole by the 3400-char budget."""
     _Api.text = "L" * 5000
     script, argv, stdin = PATHS[path]
-    if path == "workflow_reminder":
-        stdin = {**stdin, "session_id": "s-wf-oversized"}
     context = _run(installed, api, script, argv, stdin, tmp_path)
     runs = re.findall(r"L+", context)
     assert runs, f"{path}: the field never reached the injection"
