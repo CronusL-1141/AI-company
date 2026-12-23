@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+import install
+
 from ._notice_fakes import ROOT, FakeApi, data_dir, hook_env, output
 
 
@@ -77,7 +79,7 @@ def test_real_hook_references_only_existing_loop_prompt(tmp_path, layout):
         _write(config / "settings.json", "[]")
 
     script.parent.mkdir(parents=True, exist_ok=True)
-    for name in ("session_bootstrap.py", "workflow_reminder.py", "shell_lexer.py", "user_notice.py", "hook_core.py"):
+    for name in ("session_bootstrap.py", "workflow_reminder.py", *install.HOOK_SUPPORT_MODULES):
         shutil.copyfile(ROOT / "plugin" / "hooks" / name, script.parent / name)
     global_prompt = home / ".claude" / "loop.md"
     before = global_prompt.read_bytes() if global_prompt.exists() else None

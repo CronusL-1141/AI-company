@@ -31,6 +31,7 @@ import aiteam.hooks.session_bootstrap as sb
 from aiteam.api import deps
 from aiteam.api.app import create_app
 from aiteam.api.event_bus import EventBus
+from aiteam.hooks import brief_text, hook_core
 from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
 from aiteam.storage.connection import close_db
@@ -66,9 +67,8 @@ def api(migrated_db_url):
 
 def _registered_briefing(monkeypatch) -> str:
     """The whole brief of a start in a registered project without counts or memories."""
-    notice = sys.modules["user_notice"]
-    return sb.brief_text(notice, sb._Place("/tmp/registered", PROJECT, "", False), notice.WHOLE, [], None,
-                         source="startup")
+    clean = hook_core._sanitize_inline
+    return brief_text.whole(clean, brief_text.Place("/tmp/registered", PROJECT, "", False), [], None)
 
 
 def _briefing_matrix():

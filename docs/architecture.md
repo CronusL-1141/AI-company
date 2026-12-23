@@ -58,17 +58,24 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
   是 Codex 面（注册面由 `surface.py` 单一真相源渲染出 `hooks.json` 与 `hook-trust.lock`，
   I15/I17）。两个 harness 的事件名、工具名形态与授信模型都不同，合表只会让每一次 Codex
   改动都落到一个 CC 分发文件上。
-- **CC 的工具事件不起进程**。工具、子 agent、任务与会话结束这 12 种事件注册成 `type: "http"`，
+- **CC 只有会话启动与守卫起进程**。其余 15 种事件注册成 `type: "http"`，
   Claude Code 把原始载荷直接 POST 到 `/api/hooks/cc`，响应体就是该事件的 hook 输出。
   归一、裁剪与渲染在 `api/cc_hook_adapter.py`，两件原先各起一个进程的后续（子 agent 水位、
-  deep review 关联）在 `api/cc_tool_followups.py`；事件之后仍走同一个 `HookTranslator`。
+  deep review 关联）在 `api/cc_tool_followups.py`；要落库的事件之后仍走同一个 `HookTranslator`。
+  每轮的回答（用户提问、子 agent 开场说明、被拒后可否重试）由 `api/turns/` 给出，它只收显式事实、
+  不认任何宿主的字段名；`api/cc_turns.py` 负责把 CC 的载荷与本机文件变成这些事实。
+  - 说过的话在响应发出去之后才记账：回答没送到时，下一次提问再给一遍。
+  - PreCompact 与 PostCompact 回空响应体：Claude Code 会把前者的输出并进压缩指令、把后者的
+    显示在屏幕上，连 `{}` 也算。
+  - 只有 hook 进程看得到的环境（界面语言、终端、上下文窗口大小）由会话启动脚本写进数据目录的
+    `session-facts/`，服务端按会话读。
   这个入口出任何错都回 200 加空对象：Claude Code 会把别的状态码显示成一行报错。请求体上限
   16 MB，超限只计数不落库，由会话记录对账补齐。
   - 地址由安装器渲染进 settings.json（Claude Code 不替换 URL 里的环境变量），所以静态的
     `plugin/hooks/hooks.json` 里没有这些项：插件用户由自愈写入，两处都登记会各跑一次。
   - 每项都带一个 `command` 字段，写的是它顶替的旧命令：Claude Code 不读它，旧版安装器
     靠它认出并清掉这些项，回退时不会留下多余的注册。
-  - 守卫与会话启动、用户提问、子 agent 上下文、压缩保存、权限拒绝恢复仍是进程 hook。
+  - 守卫与会话启动仍是进程 hook。
 - **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
   事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。
   - v1.19.0 桌面版自己更新时，执行更新的是旧程序：它照旧把每个事件登记成一个进程，照常送达。

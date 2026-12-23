@@ -144,8 +144,8 @@ _AUTOMATED_RULES: list[dict] = [
         "id": "A18",
         "category": "hooks",
         "name": "Hook事件统一入口",
-        "description": "工具事件由 Claude Code 直接 POST 到 /api/hooks/cc（登记表 http_hooks.HTTP_HOOKS），"
-                       "其余事件经 send_event.py POST 到 /api/hooks/event（登记表 plugin/hooks/hooks.json）",
+        "description": "会话启动之外的事件由 Claude Code 直接 POST 到 /api/hooks/cc（登记表 http_hooks.HTTP_HOOKS），"
+                       "会话启动经 send_event.py POST 到 /api/hooks/event（登记表 plugin/hooks/hooks.json）",
         "enforced_by": "plugin/hooks/http_hooks.py + plugin/hooks/send_event.py",
     },
 ]

@@ -21,23 +21,23 @@ UUID_B = "7f38dbbf-7ea7-48ef-aff9-db5ba53165fa"
 class TestExtractTaskContext:
     def test_explicit_task_id_from_prompt(self):
         payload = {"prompt": f"完成后调用 task_memo_add(task_id={UUID_A}) 回写进展"}
-        task_id, prompt = inject._extract_task_context(payload)
+        task_id, prompt = inject.task_context(payload)
         assert task_id == UUID_A
         assert "task_memo_add" in prompt
 
     def test_chinese_task_id_marker(self):
         payload = {"prompt": f"你的任务 ID: {UUID_A}，请先 task_memo_read"}
-        task_id, _ = inject._extract_task_context(payload)
+        task_id, _ = inject.task_context(payload)
         assert task_id == UUID_A
 
     def test_bare_uuid_not_mistaken_as_task(self):
         # repo_id / deep_review_id 的裸 uuid 不能被当成任务键
         payload = {"prompt": f"repo_id={UUID_B} 的仓库请做浅扫总结"}
-        task_id, _ = inject._extract_task_context(payload)
+        task_id, _ = inject.task_context(payload)
         assert task_id == ""
 
     def test_empty_payload_gives_empty_context(self):
-        task_id, prompt = inject._extract_task_context({})
+        task_id, prompt = inject.task_context({})
         assert task_id == ""
         assert prompt == ""
 
@@ -65,7 +65,7 @@ class TestExtractTaskContext:
             "transcript_path": str(transcript),
             "agent_type": "general-purpose",
         }
-        task_id, prompt = inject._extract_task_context(payload)
+        task_id, prompt = inject.task_context(payload)
         assert task_id == ""
         assert UUID_A not in prompt
         assert "开始实施" not in prompt
@@ -75,19 +75,19 @@ class TestExtractTaskContext:
 
     def test_missing_transcript_is_silent(self):
         payload = {"transcript_path": "/nonexistent/agent.jsonl"}
-        task_id, prompt = inject._extract_task_context(payload)
+        task_id, prompt = inject.task_context(payload)
         assert task_id == ""
 
     def test_description_used_when_prompt_absent(self):
         payload = {"description": f"修 bug，任务ID: {UUID_A}"}
-        task_id, prompt = inject._extract_task_context(payload)
+        task_id, prompt = inject.task_context(payload)
         assert task_id == UUID_A
         assert "修 bug" in prompt
 
     def test_agent_type_and_cwd_are_the_retrieval_key(self):
         """无派单文本时，检索键 = agent_type + cwd（模式检索仍有意义的最小信号）。"""
         payload = {"agent_type": "testing-bug-fixer", "cwd": "/repo/ai-team-os"}
-        task_id, prompt = inject._extract_task_context(payload)
+        task_id, prompt = inject.task_context(payload)
         assert task_id == ""
         assert "testing-bug-fixer" in prompt
         assert "/repo/ai-team-os" in prompt
@@ -180,7 +180,7 @@ class TestRealCcPayload:
     def test_pending_agent_call_supplies_the_prompt(self, tmp_path):
         prompt = "背景……" * 800 + f"\n完成后 task_memo_add(task_id=\"{UUID_A}\")"
         transcript = _write_transcript(tmp_path, [_agent_call("toolu_01A", prompt)])
-        task_id, text = inject._extract_task_context(_cc_payload(transcript))
+        task_id, text = inject.task_context(_cc_payload(transcript))
         assert task_id == UUID_A  # task_id 写在 2000 字之后也要找得到
         assert text.startswith("背景")
 
@@ -191,7 +191,7 @@ class TestRealCcPayload:
             _agent_result("toolu_01A", "aother00000000000"),
             _agent_result("toolu_01B", "a0123456789abcdef"),
         ])
-        task_id, _ = inject._extract_task_context(_cc_payload(transcript))
+        task_id, _ = inject.task_context(_cc_payload(transcript))
         assert task_id == UUID_B
 
     def test_default_subagent_type_is_general_purpose(self, tmp_path):
@@ -199,39 +199,39 @@ class TestRealCcPayload:
             tmp_path, [_agent_call("toolu_01A", f"task_id={UUID_A}", subagent_type=None)]
         )
         payload = _cc_payload(transcript, agent_type="general-purpose")
-        assert inject._extract_task_context(payload)[0] == UUID_A
+        assert inject.task_context(payload)[0] == UUID_A
 
     def test_other_agent_type_is_not_matched(self, tmp_path):
         transcript = _write_transcript(tmp_path, [_agent_call("toolu_01A", f"task_id={UUID_A}")])
         payload = _cc_payload(transcript, agent_type="code-reviewer")
-        assert inject._extract_task_context(payload)[0] == ""
+        assert inject.task_context(payload)[0] == ""
 
     def test_call_already_claimed_by_running_agent_is_skipped(self, tmp_path):
         """子 agent 再派同类 agent：根 transcript 里那条未结的调用属于父 agent。"""
         transcript = _write_transcript(tmp_path, [_agent_call("toolu_01A", f"task_id={UUID_A}")])
         _claim(tmp_path, "toolu_01A")
-        assert inject._extract_task_context(_cc_payload(transcript))[0] == ""
+        assert inject.task_context(_cc_payload(transcript))[0] == ""
 
     def test_parallel_dispatch_to_different_tasks_is_not_guessed(self, tmp_path):
         transcript = _write_transcript(tmp_path, [
             _agent_call("toolu_01A", f"task_id={UUID_A}"),
             _agent_call("toolu_01B", f"task_id={UUID_B}"),
         ])
-        assert inject._extract_task_context(_cc_payload(transcript))[0] == ""
+        assert inject.task_context(_cc_payload(transcript))[0] == ""
 
     def test_parallel_dispatch_to_one_task_is_used(self, tmp_path):
         transcript = _write_transcript(tmp_path, [
             _agent_call("toolu_01A", f"查前端 task_id={UUID_A}"),
             _agent_call("toolu_01B", f"查后端 task_id={UUID_A}"),
         ])
-        assert inject._extract_task_context(_cc_payload(transcript))[0] == UUID_A
+        assert inject.task_context(_cc_payload(transcript))[0] == UUID_A
 
     def test_finished_dispatch_is_not_reused(self, tmp_path):
         transcript = _write_transcript(tmp_path, [
             _agent_call("toolu_01A", f"task_id={UUID_A}"),
             _agent_result("toolu_01A", "aearlier000000000"),
         ])
-        assert inject._extract_task_context(_cc_payload(transcript))[0] == ""
+        assert inject.task_context(_cc_payload(transcript))[0] == ""
 
 
 class TestMemoInjectionEndToEnd:

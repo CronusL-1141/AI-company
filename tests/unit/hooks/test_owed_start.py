@@ -28,6 +28,8 @@ from pathlib import Path
 import pytest
 from testlib import host_stdin
 
+import install
+
 from ._notice_fakes import (
     PLUGIN_HOOKS,
     REFUSAL_IS_SLOW,
@@ -91,10 +93,9 @@ def _context(document: dict) -> str:
 
 
 def _prompt_hook_timeout() -> float:
-    """The timeout Claude Code kills the prompt hook at, as registered in hooks.json."""
-    hooks = json.loads((PLUGIN_HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-    (timeout,) = [hook["timeout"] for group in hooks["UserPromptSubmit"] for hook in group["hooks"]
-                  if "channel_unread.py" in hook["command"]]
+    """The timeout Claude Code kills the prompt hook at in a session opened before the update."""
+    (timeout,) = [timeout for _event, _matcher, entries in install.HOOK_SURFACE
+                  for script, _arg, timeout in entries if script == "channel_unread.py"]
     return float(timeout)
 
 
@@ -346,7 +347,7 @@ def test_a_briefing_that_runs_out_of_time_waits_for_the_next_prompt(monkeypatch,
         hook.main()
         return output(capsys.readouterr().out)
 
-    place = start._Place("/tmp", "p1", "", False)
+    place = start._brief.Place("/tmp", "p1", "", False)
     monkeypatch.setattr(start, "fetch_memories", lambda notice, place: (["MEMORY-SECTION", ""], notice.FETCHED))
     monkeypatch.setattr(start, "fetch_counts", lambda notice, place: {"counts_text": COUNTS})
     # A locate still running at the deadline. Released and joined before the stubs are undone,

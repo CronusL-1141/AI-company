@@ -101,9 +101,9 @@ def test_u3_the_installers_recognise_both_spellings(command, ours):
 @pytest.mark.parametrize("command", [SHELL_FORM, ABSOLUTE_FORM], ids=["variable-form", "absolute-form"])
 def test_u3_every_main_chain_check_sees_both_spellings(command):
     settings = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}
-    bootstrap = _load(ROOT / "plugin" / "hooks" / "session_bootstrap.py", "_u3_bootstrap")
+    chain = _load(ROOT / "plugin" / "hooks" / "chain_orphan.py", "_u3_chain")
     uninstaller = _load(ROOT / "scripts" / "uninstall.py", "_u3_uninstall")
-    assert bootstrap._main_chain_registered(settings)
+    assert chain.registered(settings)
     assert uninstaller._installer()._is_our_hook(command), "the uninstaller asks the installer"
     assert not hasattr(uninstaller, "_is_our_hook"), "and has no test of its own"
 

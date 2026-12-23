@@ -266,13 +266,15 @@ _RELEASE_TAIL = (
 
 
 def _tool_events_blocked(reason: str, zh_steps: str, en_steps: str) -> Texts:
-    """E41: tool calls are not recorded, in the words http_hooks gives the user."""
+    """E41: nothing but the session's start reaches the service, in the words http_hooks gives the user."""
     lines = {language: line.replace("{host}", API_HOST) for language, line in http_hooks.USER_LINES[reason].items()}
     return _t(
         lines["zh"], lines["en"],
-        f"影响：这个会话的工具调用、子 agent 与会话状态没有记录进 OS，其余功能照常。{zh_steps}",
-        f"Effect: this session's tool calls, sub-agents and session state are not recorded in OS; the rest works. "
-        f"{en_steps}",
+        "影响：OS 收不到这个会话的提问、工具调用与子 agent 事件：不记录、不拦截，也不给未读点名、上下文用量与"
+        f"子 agent 的开场说明。MCP 工具照常。{zh_steps}",
+        "Effect: OS gets none of this session's prompts, tool calls and sub-agent events: nothing is recorded or "
+        "guarded, and unread mentions, context usage and the sub-agents' opening notes do not appear. The MCP tools "
+        f"work. {en_steps}",
     )
 
 

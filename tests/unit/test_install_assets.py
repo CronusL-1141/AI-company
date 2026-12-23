@@ -740,8 +740,8 @@ class TestRegisterHooks:
         """v1.19.0: a mention wakes an idle session itself, so the guard that made it arm a watcher goes.
 
         An update removes both of the guard's registrations the installer wrote (Stop and
-        UserPromptSubmit user-prompt), and the module form its settings example taught,
-        while the other hooks on those two events stay exactly once.
+        UserPromptSubmit user-prompt), and the module form its settings example taught.
+        Of the other processes on those two events none stays: each event is posted once.
         """
         config = fake_home / ".claude"
         runtime = _chain(fake_home)
@@ -766,9 +766,9 @@ class TestRegisterHooks:
         assert install_mod.FAILED == []
         commands = _commands(fake_home)
         assert not any("turn_end_guard" in c for c in commands), "a guard registration survived the update"
-        for kept in ('send_event.py" Stop', 'context_tracker.py"', 'channel_unread.py" leader-cc',
-                     'agent_watermark.py" user-prompt'):
-            assert sum(c.endswith(kept) for c in commands) == 1, f"{kept} is not registered exactly once"
+        hooks = json.loads((config / "settings.json").read_text(encoding="utf-8"))["hooks"]
+        for event in ("Stop", "UserPromptSubmit"):
+            assert [hook["type"] for group in hooks[event] for hook in group["hooks"]] == ["http"], event
         _assert_retired_gone(fake_home, ["turn_end_guard.py"])
 
     def test_retired_hooks_are_gone_from_every_registration_surface(self, install_mod):

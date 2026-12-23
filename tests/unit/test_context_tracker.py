@@ -272,16 +272,16 @@ class TestReadLastUsageEquivalence:
         path.write_text("\n".join(json.dumps(e) for e in [
             _assistant(111_000), _assistant(222_000), _assistant(333_000),
         ]) + "\n", encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == (333_000, "claude-opus-4-6")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (333_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     def test_scans_backwards_past_trailing_non_assistant(self, tmp_path):
         path = tmp_path / "t.jsonl"
         tail = [{"message": {"role": "user", "content": "x"}} for _ in range(500)]
         path.write_text("\n".join(json.dumps(e) for e in [_assistant(444_000), *tail]) + "\n",
                         encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == (444_000, "claude-opus-4-6")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (444_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     def test_assistant_without_usage_is_skipped(self, tmp_path):
         path = tmp_path / "t.jsonl"
@@ -289,13 +289,13 @@ class TestReadLastUsageEquivalence:
             _assistant(555_000),
             {"message": {"role": "assistant", "content": "no usage here"}},
         ]) + "\n", encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == (555_000, "claude-opus-4-6")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (555_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     def test_no_assistant_at_all_returns_none(self, tmp_path):
         path = tmp_path / "t.jsonl"
         path.write_text('{"message": {"role": "user"}}\n', encoding="utf-8")
-        assert context_tracker._read_last_usage(path) is None
+        assert context_tracker.read_last_usage(path) is None
         assert _reference_read_last_usage(path) is None
 
     def test_crlf_and_missing_trailing_newline(self, tmp_path):
@@ -303,16 +303,16 @@ class TestReadLastUsageEquivalence:
         path.write_bytes(("\r\n".join(json.dumps(e) for e in [
             {"message": {"role": "user"}}, _assistant(666_000),
         ])).encode("utf-8"))  # 末行无换行
-        assert context_tracker._read_last_usage(path) == (666_000, "claude-opus-4-6")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (666_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     def test_cache_layers_summed(self, tmp_path):
         path = tmp_path / "t.jsonl"
         path.write_text(json.dumps(_assistant(
             1, cache_read_input_tokens=196_877, cache_creation_input_tokens=1670)) + "\n",
             encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == (198_548, "claude-opus-4-6")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (198_548, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     def test_model_falls_back_to_entry_level(self, tmp_path):
         path = tmp_path / "t.jsonl"
@@ -320,8 +320,8 @@ class TestReadLastUsageEquivalence:
             "model": "entry-level-model",
             "message": {"role": "assistant", "usage": {"input_tokens": 7}},
         }) + "\n", encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == (7, "entry-level-model")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (7, "entry-level-model")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     @pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5, 6, 7])
     def test_fuzz_matches_reference(self, tmp_path, seed):
@@ -348,7 +348,7 @@ class TestReadLastUsageEquivalence:
         blob = "\n".join(rows) + ("\n" if rng.random() < 0.5 else "")
         path = tmp_path / "fuzz.jsonl"
         path.write_text(blob, encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
 
 class TestReadLastUsageTailOnly:
@@ -364,7 +364,7 @@ class TestReadLastUsageTailOnly:
             fh.write(b'{"message": {"role": "assistant", "usage": {"input_tokens": 1}, '
                      b'"model": "\xff\xfe broken"}}\n' * 50)
             fh.write((json.dumps(_assistant(777_000)) + "\n").encode("utf-8"))
-        assert context_tracker._read_last_usage(path) == (777_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == (777_000, "claude-opus-4-6")
         with pytest.raises(UnicodeDecodeError):
             _reference_read_last_usage(path)
 
@@ -377,7 +377,7 @@ class TestReadLastUsageTailOnly:
                 fh.write(filler + "\n")
             fh.write(json.dumps(_assistant(888_000)) + "\n")
         assert path.stat().st_size > 8_000_000
-        assert context_tracker._read_last_usage(path) == (888_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == (888_000, "claude-opus-4-6")
         # 惰性：命中前吐出的行数远小于文件总行数
         consumed = 0
         for _ in context_tracker._iter_lines_reverse(path):
@@ -390,8 +390,8 @@ class TestReadLastUsageTailOnly:
         path.write_text("\n".join([
             json.dumps(_assistant(999_000)), "{broken json", "",
         ]) + "\n", encoding="utf-8")
-        assert context_tracker._read_last_usage(path) == (999_000, "claude-opus-4-6")
-        assert context_tracker._read_last_usage(path) == _reference_read_last_usage(path)
+        assert context_tracker.read_last_usage(path) == (999_000, "claude-opus-4-6")
+        assert context_tracker.read_last_usage(path) == _reference_read_last_usage(path)
 
     def test_missing_file_returns_none(self, tmp_path):
-        assert context_tracker._read_last_usage(tmp_path / "nope.jsonl") is None
+        assert context_tracker.read_last_usage(tmp_path / "nope.jsonl") is None

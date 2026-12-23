@@ -40,7 +40,7 @@ AI Team OS 的 hook **全部注册在本会话 Claude Code 配置目录的 `sett
    ```bash
    python3 scripts/check_hook_surface.py
    ```
-3. 核对 `http` 项的 `url` 端口与 `aiteam service status` 报的地址一致；不一致时工具事件到不了服务，
+3. 核对 `http` 项的 `url` 端口与 `aiteam service status` 报的地址一致；不一致时这些事件到不了服务，
    走 repair。会话启动时也会提示这一条，以及沙箱、`allowedHttpHookUrls` 名单拦住投递的情形。
 4. 确认运行期脚本目录（`claude.main_chain_dir`）存在且非空，`claude.chain_owner` 说明是谁装的。
 5. 如果用户项目里存在 `.claude/settings.local.json` 且其 `hooks` 段含

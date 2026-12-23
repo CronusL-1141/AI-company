@@ -306,7 +306,7 @@ def _sibling(filename: str):
         return None
 
 
-def on_user_prompt(payload: dict) -> Said:
+def on_user_prompt(payload: dict, language_of=user_language) -> Said:
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or ("<agent-message" not in prompt and "<task-notification>" not in prompt):
         return SILENT
@@ -314,7 +314,7 @@ def on_user_prompt(payload: dict) -> Said:
     core = _sibling("hook_core.py") if deliveries else None
     if core is None:
         return SILENT
-    return said_for(deliveries, ENTRY_USER_PROMPT, core, payload)
+    return said_for(deliveries, ENTRY_USER_PROMPT, core, payload, language_of)
 
 
 def on_post_tool(payload: dict, language_of=user_language) -> Said:

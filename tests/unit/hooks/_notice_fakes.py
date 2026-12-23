@@ -33,6 +33,14 @@ REFUSED_URL = "http://127.0.0.1:9"
 REFUSAL_IS_SLOW = pytest.mark.skipif(os.name == "nt", reason="a refused loopback connection takes ~2 s on Windows")
 
 
+def installed_script(chain: Path, name: str) -> Path:
+    """The hook ``name`` of an installed chain: its entry, or, for one that is no longer registered and
+    gets none from a fresh install, its file in the version folder the entries run."""
+    entry = chain / name
+    return entry if entry.exists() else chain / "versions" / (chain / "CURRENT").read_text(
+        encoding="utf-8").strip() / name
+
+
 class FakeApi:
     """A tiny OS API on a free port.
 

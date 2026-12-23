@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """SubagentStart hook — inject OS environment context into sub-agents.
 
+``compose`` writes the context from facts the caller has gathered, and ``task_context`` and
+``session_teams`` read Claude Code's own files for them; the service answers a sub-agent
+start with these (aiteam.api.turns). As a process this script gathers the facts over HTTP,
+for sessions opened before Claude Code posted these events itself.
+
 Usage: python -m aiteam.hooks.inject_subagent_context
 """
 
@@ -10,6 +15,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -44,8 +50,6 @@ def _open_api(request, timeout: float):
     return urllib.request.urlopen(request, timeout=timeout) if core is None else core.open_api(request, timeout)
 
 
-# Default API base URL — resolved dynamically from port file
-_API_BASE = _get_api_url()
 # Timeout for API calls (seconds) — keep short to avoid blocking agent startup
 _API_TIMEOUT = 2
 
@@ -53,7 +57,7 @@ _API_TIMEOUT = 2
 def _api_get(path: str):
     """Fetch JSON from the OS API. Returns parsed data or None on any failure."""
     try:
-        url = f"{_API_BASE}{path}"
+        url = f"{_get_api_url()}{path}"
         req = urllib.request.Request(url, method="GET")
         with _open_api(req, _API_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -66,36 +70,20 @@ def _api_get(path: str):
 _QUOTE_CHARS = 200
 
 
-def _render_identity(payload: dict) -> list:
+def _identity_lines(clean, agent_name: str, agent_id: str, team_id: str) -> list:
     """"你是谁" 身份块——取代已退役的 os-register 自注册仪式。
 
-    agent 由 SubagentStart hook 自动收编，本来就不该再手工 agent_register 一次；
-    它唯一真正缺的只是"我这一行的 agent_id"（开会发言、memo 署名都要）。
-    这里在派单瞬间反查一次：send_event 的 SubagentStart 与本 hook 并行触发，
-    收编可能还没落库，所以查不到属正常——此时给出可自查的兜底指令而不是留空
-    （A+B 双保险的 A 层；B 层是服务端 /api/agents/whoami 的 session+name 反查）。
+    agent 由 SubagentStart 事件自动收编，本来就不该再手工 agent_register 一次；
+    它唯一真正缺的只是"我这一行的 agent_id"（开会发言、memo 署名都要）。没有
+    ``agent_id``（收编还没落库）时给出可自查的兜底指令而不是留空。
     """
-    cc_agent_id = str(payload.get("agent_id") or "")
-    agent_name = str(payload.get("agent_type") or "")
-    session_id = str(payload.get("session_id") or "")
     lines = ["## 你的 OS 身份"]
     if agent_name:
-        lines.append(f"- 名字（SendMessage 按名寻址即用此名）: {_sanitize_inline(agent_name)[:_QUOTE_CHARS]}")
-    resolved = None
-    try:
-        import urllib.parse as _up
-        qs = _up.urlencode(
-            {"cc_agent_id": cc_agent_id, "session_id": session_id, "name": agent_name}
-        )
-        data = _api_get(f"/api/agents/whoami?{qs}")
-        if isinstance(data, dict) and data.get("found"):
-            resolved = data
-    except Exception:
-        resolved = None
-    if resolved:
-        lines.append(f"- agent_id: {_sanitize_inline(str(resolved.get('agent_id')))[:_QUOTE_CHARS]}")
-        if resolved.get("team_id"):
-            lines.append(f"- team_id: {_sanitize_inline(str(resolved.get('team_id')))[:_QUOTE_CHARS]}")
+        lines.append(f"- 名字（SendMessage 按名寻址即用此名）: {clean(agent_name)[:_QUOTE_CHARS]}")
+    if agent_id:
+        lines.append(f"- agent_id: {clean(agent_id)[:_QUOTE_CHARS]}")
+        if team_id:
+            lines.append(f"- team_id: {clean(team_id)[:_QUOTE_CHARS]}")
     else:
         lines.append(
             "- agent_id: 尚未落库（收编与本次注入并行）。需要时自查 "
@@ -106,22 +94,37 @@ def _render_identity(payload: dict) -> list:
     return lines
 
 
+def _fetch_identity(payload: dict) -> tuple[str, str]:
+    """(agent_id, team_id) of this spawn as the API knows it, both "" when it does not yet: the event
+    that enrolls it is posted in parallel with this hook."""
+    found = _api_get("/api/agents/whoami?" + urllib.parse.urlencode({
+        "cc_agent_id": str(payload.get("agent_id") or ""), "session_id": str(payload.get("session_id") or ""),
+        "name": str(payload.get("agent_type") or "")}))
+    if not (isinstance(found, dict) and found.get("found")):
+        return "", ""
+    return str(found.get("agent_id") or ""), str(found.get("team_id") or "")
+
+
 def _project_dir() -> str:
     """当前项目目录：优先 CLAUDE_PROJECT_DIR，回退 cwd（供 X-Project-Dir 解析项目）。"""
     return os.environ.get("CLAUDE_PROJECT_DIR", "") or os.getcwd()
 
 
+def memory_lines(core, items: list) -> list:
+    """方向记忆节：每个派出的 agent 出生即继承方向层（项目级条目与 global/user 全局条目）。"""
+    return core.render_direction_memories(
+        items, header="## 方向记忆（团队共享·你必须遵守）", bullet="- ",
+        overflow="…另有 {count} 条，Leader 可用 memory_list 查看",
+    )
+
+
 def _direction_memory_lines() -> list:
-    """方向记忆节（hook_core 取数与渲染）：带 X-Project-Dir 让 API 解析出当前项目，纳入项目级方向条目
-    与 global/user 全局条目，这就是「每个派出的 agent 出生即继承方向层」。取不到返回 []（静默）。"""
+    """The section for this session's project (X-Project-Dir lets the API resolve it); [] when not fetched."""
     core = _hook_core()
     if core is None:
         return []
-    items, _error = core.fetch_direction_memories(_API_BASE, project_dir=_project_dir(), timeout=_API_TIMEOUT)
-    return core.render_direction_memories(
-        items or [], header="## 方向记忆（团队共享·你必须遵守）", bullet="- ",
-        overflow="…另有 {count} 条，Leader 可用 memory_list 查看",
-    )
+    items, _error = core.fetch_direction_memories(_get_api_url(), project_dir=_project_dir(), timeout=_API_TIMEOUT)
+    return memory_lines(core, items or [])
 
 
 def _drop_quoted(text: str) -> str:
@@ -138,33 +141,26 @@ def _load_sanitizer():
     return cleaner
 
 
-# Quoted text goes through the one shared cleaner in hook_core (I24).
-_sanitize_inline = _load_sanitizer()
+def _memo_lines(clean, memos: list) -> list:
+    """当前任务最近几条有效 memo（Zep 双读之"最近记录"）；没有内容时不出这一节。"""
+    rendered = ["## 当前任务近期记录（情景层）"]
+    for memo in memos:
+        content = clean(memo.get("content") or "")
+        if content:
+            memo_type = clean(str(memo.get("type") or ""))[:_QUOTE_CHARS] or "progress"
+            rendered.append(f"- [{memo_type}] {content[:150]}")
+    return [*rendered, ""] if len(rendered) > 1 else []
 
 
-def _fetch_recent_task_memos(task_id: str, limit: int = 3) -> list:
-    """查当前任务最近 limit 条有效 memo（Zep 双读之"最近记录"）。不可达返回 []。"""
-    if not task_id:
-        return []
-    try:
-        req = urllib.request.Request(
-            f"{_API_BASE}/api/tasks/{task_id}/memo", method="GET"
-        )
-        with _open_api(req, _API_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        memos = data.get("data", []) if isinstance(data, dict) else []
-        recent = memos[-limit:]
-        rendered = ["## 当前任务近期记录（情景层）"]
-        for m in recent:
-            content = _sanitize_inline(m.get("content") or "")
-            if content:
-                memo_type = _sanitize_inline(str(m.get("type") or ""))[:_QUOTE_CHARS] or "progress"
-                rendered.append(f"- [{memo_type}] {content[:150]}")
-        rendered.append("")
-        return rendered if len(rendered) > 2 else []
-    except Exception:
-        return []
+def _fetch_recent_task_memos(task_id: str) -> list:
+    """The task's newest memos (``RECENT_MEMOS``), oldest first; [] when unreachable."""
+    data = _api_get(f"/api/tasks/{task_id}/memo") if task_id else None
+    memos = data.get("data") if isinstance(data, dict) else None
+    return memos[-RECENT_MEMOS:] if isinstance(memos, list) else []
 
+
+# How many of the task's memos a sub-agent starts with.
+RECENT_MEMOS = 3
 
 # memo 注入的触发键取自本次派单 prompt 里显式写出的 task_id。
 # 历史执行模式注入已于 2026-07-27 批 8a 随 pattern_record/pattern_search
@@ -297,7 +293,7 @@ def _dispatch_prompts_from_parent(payload: dict) -> list:
     ]
 
 
-def _extract_task_context(payload: dict) -> tuple[str, str]:
+def task_context(payload: dict) -> tuple[str, str]:
     """从派单上下文提取 (task_id, prompt 文本)。
 
     载荷自带 prompt / description 时用它；CC 的 SubagentStart 载荷没有这两个字段，
@@ -325,6 +321,66 @@ def _extract_task_context(payload: dict) -> tuple[str, str]:
     return ("", " ".join(p for p in parts if p)[:_PROMPT_TEXT_LIMIT])
 
 
+def session_teams(teams_dir: str, session_id: str) -> list:
+    """[(team, its member names)] of the teams this session leads, from Claude Code's team files.
+
+    只取**本会话**的团队。旧实现遍历 teams 下的全部目录，把每一个都当"当前团队"注入：CC v2.1.219
+    起每个会话都会自建一个 session-<id> 目录，于是 subagent 会同时收到多个会话的团队块
+    （2026-07-27 活证：一次注入里并排 4 个"当前团队"，其中 3 个属其它会话）。串台的成员
+    名单会误导 subagent 去 SendMessage 一个根本不在自己队里的人。
+    判据用 leadSessionId == 本次事件的 session_id —— 这是 CC 自己写进 config.json 的
+    权威归属，比目录名（内部 id，与 hook 的 session_id 不同源）可靠。
+    """
+    teams = []
+    if not session_id or not os.path.isdir(teams_dir):
+        return teams
+    for name in os.listdir(teams_dir):
+        try:
+            with open(os.path.join(teams_dir, name, "config.json"), encoding="utf-8") as handle:
+                config = json.load(handle)
+            if config.get("leadSessionId") == session_id and config.get("members"):
+                teams.append((name, [str(member.get("name", "?")) for member in config["members"]]))
+        except (OSError, ValueError, AttributeError):
+            continue
+    return teams
+
+
+# 只留"你推不出来的"：OS 记账约定 + 项目书写规范。
+# 安全规则段已删（2026-07-28）：rm -rf/密钥/git add .env 三条既是常识、又有
+# 命令落地前的检查（删根/家目录归 CC 原生危险删除保护，密钥与 git add 归
+# workflow_reminder 的 S2/S3），写进注入纯属重复。
+# 汇报格式段已删（2026-07-14 审计 P2）：与方向记忆"完成即汇报"directive
+# 重复，且对一次性答题类 agent 是误导（曾致纯答题 agent 附全套汇报样板）。
+_RULES = [
+    "=== AI Team OS 子Agent环境 ===",
+    "",
+    "## 记账约定（OS 特有）",
+    "- 接任务先 task_memo_read 读历史进展；完成时 task_memo_add(type=summary) 写总结",
+    "- 有了可交接的进展（改完一处、跑出验证结果、得出结论）就 task_memo_add 记一笔，"
+    "写到接手者能照着续做——上下文随时可能被压缩，落盘是唯一防线",
+    "- 研究/调研产出用 report_save 落库，不要 Write 成 .md 文件（直接写不入库、不被追踪）",
+    "- 同一方法连续失败 3 次即换路或上报 Leader，不要接着重试",
+    "",
+    "## 书写规范",
+    "- 代码注释用英文；commit 与文档按项目约定的语言",
+    "",
+]
+# 超过这么多行时砍掉团队名单（优先级最低）。上限随方向层配额抬到 100（记忆 v2.1）：方向层
+# 允许 3000 字后，条目行数本身就能逼近旧的 60 行阈值，再按旧值裁剪会把团队名单——SendMessage
+# 按名寻址的唯一依据——常态性地砍掉。这是配额改轴的连带项，不是放宽注入总量。
+_MAX_LINES = 100
+
+
+def compose(clean, *, agent_name: str, agent_id: str, team_id: str, direction: list, memos: list, teams: list) -> str:
+    """The context a sub-agent starts with, from what the caller found (``clean``: hook_core's cleaner)."""
+    lines = [*_RULES, *_identity_lines(clean, agent_name, agent_id, team_id), *direction, *_memo_lines(clean, memos)]
+    team_lines = []
+    for name, members in teams:
+        names = ", ".join(clean(member)[:_QUOTE_CHARS] for member in members)
+        team_lines += [f"## 当前团队: {clean(name)[:_QUOTE_CHARS]}", f"成员: {names}", ""]
+    return "\n".join(lines if len(lines) + len(team_lines) > _MAX_LINES else lines + team_lines)
+
+
 def main():
     # Force UTF-8 output on Windows (default is gbk, causes garbled Chinese)
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -337,109 +393,14 @@ def main():
         payload = json.loads(raw)
     except Exception:
         return
-
-    # Build injection content
-    lines = []
-    # 只留"你推不出来的"：OS 记账约定 + 项目书写规范。
-    # 安全规则段已删（2026-07-28）：rm -rf/密钥/git add .env 三条既是常识、又有
-    # 命令落地前的检查（删根/家目录归 CC 原生危险删除保护，密钥与 git add 归
-    # workflow_reminder 的 S2/S3），写进注入纯属重复。
-    # 汇报格式段已删（2026-07-14 审计 P2）：与方向记忆"完成即汇报"directive
-    # 重复，且对一次性答题类 agent 是误导（曾致纯答题 agent 附全套汇报样板）。
-    lines.append("=== AI Team OS 子Agent环境 ===")
-    lines.append("")
-    lines.append("## 记账约定（OS 特有）")
-    lines.append("- 接任务先 task_memo_read 读历史进展；完成时 task_memo_add(type=summary) 写总结")
-    lines.append(
-        "- 有了可交接的进展（改完一处、跑出验证结果、得出结论）就 task_memo_add 记一笔，"
-        "写到接手者能照着续做——上下文随时可能被压缩，落盘是唯一防线"
-    )
-    lines.append(
-        "- 研究/调研产出用 report_save 落库，不要 Write 成 .md 文件（直接写不入库、不被追踪）"
-    )
-    lines.append("- 同一方法连续失败 3 次即换路或上报 Leader，不要接着重试")
-    lines.append("")
-    lines.append("## 书写规范")
-    lines.append("- 代码注释用英文；commit 与文档按项目约定的语言")
-    lines.append("")
-
-    # 身份块（os-register 退役后的替代）：静默跳过——API 不可达绝不能让 hook 报错。
-    try:
-        lines.extend(_render_identity(payload))
-    except Exception:
-        pass
-
-    # 方向记忆节（记忆系统 v2 P1）：每个派出 agent 出生即继承团队方向层。
-    # 静默跳过——API 不可达绝不能让 hook 报错。
-    try:
-        lines.extend(_direction_memory_lines())
-    except Exception:
-        pass
-
-    # 动态注入触发键：本次派单 prompt 里显式写出的 task_id
-    task_id_for_memos = ""
-    try:
-        task_id_for_memos, _prompt_text = _extract_task_context(payload)
-    except Exception:
-        pass
-
-    # 当前任务最近 3 条有效 memo（Zep 双读之"最近记录"；静默跳过）
-    try:
-        lines.extend(_fetch_recent_task_memos(task_id_for_memos, limit=3))
-    except Exception:
-        pass
-
-    # Try to read current team info —— 只注入**本会话**的团队。
-    #
-    # 旧实现遍历 ~/.claude/teams 下的全部目录，把每一个都当"当前团队"注入：CC v2.1.219
-    # 起每个会话都会自建一个 session-<id> 目录，于是 subagent 会同时收到多个会话的团队块
-    # （2026-07-27 活证：一次注入里并排 4 个"当前团队"，其中 3 个属其它会话）。串台的成员
-    # 名单会误导 subagent 去 SendMessage 一个根本不在自己队里的人。
-    # 判据用 leadSessionId == 本次事件的 session_id —— 这是 CC 自己写进 config.json 的
-    # 权威归属，比目录名（内部 id，与 hook 的 session_id 不同源）可靠。
-    session_id = payload.get("session_id", "") if isinstance(payload, dict) else ""
     core = _hook_core()
-    teams_dir = str(core.cc_config_dir() / "teams") if core is not None else ""
-    if session_id and teams_dir and os.path.isdir(teams_dir):
-        for team_dir in os.listdir(teams_dir):
-            config_path = os.path.join(teams_dir, team_dir, "config.json")
-            if os.path.isfile(config_path):
-                try:
-                    with open(config_path, encoding="utf-8") as f:
-                        data = json.load(f)
-                    if data.get("leadSessionId") != session_id:
-                        continue  # 别的会话的团队，不注入
-                    members = data.get("members", [])
-                    if members:
-                        names = (_sanitize_inline(str(m.get("name", "?")))[:_QUOTE_CHARS] for m in members)
-                        lines.append(f"## 当前团队: {_sanitize_inline(team_dir)[:_QUOTE_CHARS]}")
-                        lines.append(f"成员: {', '.join(names)}")
-                        lines.append("")
-                except Exception:
-                    pass
-
-    # Trim context to avoid overwhelming sub-agent with boilerplate.
-    # Keep the mandatory header rules (first ~40 lines) and dynamic sections.
-    # If total lines exceed the budget, drop the team-membership section (lowest priority).
-    # 上限随方向层配额抬到 100（记忆 v2.1）：方向层允许 3000 字后，条目行数本身就能
-    # 逼近旧的 60 行阈值，再按旧值裁剪会把团队名单——SendMessage 按名寻址的唯一
-    # 依据——常态性地砍掉。这是配额改轴的连带项，不是放宽注入总量。
-    _max_lines = 100
-    if len(lines) > _max_lines:
-        # Find where team membership blocks start (marked by "## 当前团队:")
-        team_block_start = next(
-            (i for i, ln in enumerate(lines) if ln.startswith("## 当前团队:")), None
-        )
-        if team_block_start is not None:
-            lines = lines[:team_block_start]
-
-    # Output
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "SubagentStart",
-            "additionalContext": "\n".join(lines),
-        }
-    }
+    agent_id, team_id = _fetch_identity(payload)
+    context = compose(
+        _load_sanitizer(), agent_name=str(payload.get("agent_type") or ""), agent_id=agent_id, team_id=team_id,
+        direction=_direction_memory_lines(), memos=_fetch_recent_task_memos(task_context(payload)[0]),
+        teams=session_teams(str(core.cc_config_dir() / "teams"), str(payload.get("session_id") or ""))
+        if core is not None else [])
+    output = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": context}}
     sys.stdout.write(json.dumps(output, ensure_ascii=False))
 
 

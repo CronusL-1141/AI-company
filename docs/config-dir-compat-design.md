@@ -56,7 +56,7 @@
 
 | 类 | 归属 | 内容 | 解析规则（目标态） |
 |---|---|---|---|
-| **OS 数据目录** | OS 自己，机器级，Claude/Codex 共用 | `aiteam.db`（含 WAL）、`api_port.txt`、`api.pid`、`notice-local.<host>.jsonl`、`wake-state/`、`wake_config.json`、`webhook_config.json`、`diagnostics/`、`debug.log`、`mcp-debug.log`、`api-stderr.log`、`hook-delivery/`、`dismissed_projects.json`、`install-state.json`、`install_path.txt`、`installs.json`、`compact-events.jsonl`、`arm-hint.off` | `AITEAM_DATA_DIR` → `~/.aiteam` → 旧位置 `~/.claude/data/ai-team-os`（原地沿用）→ 找不到即失败，**运行期不创建** |
+| **OS 数据目录** | OS 自己，机器级，Claude/Codex 共用 | `aiteam.db`（含 WAL）、`api_port.txt`、`api.pid`、`notice-local.<host>.jsonl`、`wake-state/`、`wake_config.json`、`webhook_config.json`、`diagnostics/`、`debug.log`、`mcp-debug.log`、`api-stderr.log`、`hook-delivery/`、`dismissed_projects.json`、`install-state.json`、`install_path.txt`、`installs.json`、`compact-events.jsonl`、`session-facts/`、`arm-hint.off` | `AITEAM_DATA_DIR` → `~/.aiteam` → 旧位置 `~/.claude/data/ai-team-os`（原地沿用）→ 找不到即失败，**运行期不创建** |
 | **Claude 配置目录** | Claude Code，按会话，可多套 | `settings.json`、`.claude.json`、`hooks/ai-team-os/`（OS 的主链副本）、`agents/`、`skills/`、`commands/`、`loop.md`、`plugins/`、`projects/`、`sessions/`、`teams/`、`jobs/` | `CLAUDE_CONFIG_DIR` → `~/.claude`。同一函数 `cc_config_dir()`；`.claude.json` 在该目录下 |
 | **Codex home** | Codex，按安装 | `config.toml`、`hooks.json`、`hooks/ai-team-os-observer/`、`sessions/`、`archived_sessions/`、`state_5.sqlite`、`.aiteam-codex-install.json`、`ai-team-os/runtime/` | `CODEX_HOME`（非空、字面）→ hook 自身位置推断（仅 hook 侧）→ `~/.codex` |
 

@@ -31,16 +31,16 @@ Layer 1: Storage          — SQLite（WAL 日志）· PostgreSQL 支持在路�
 
 Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一个 OS 供数。Codex 适配器位于 `plugin/harness/codex/`，观测入口必须与匹配的 helper 模块一同安装。下方事件映射只描述 Claude Code 适配器。
 
-## Hook 系统（10 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
+## Hook 系统（4 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
 
-`POST` 表示不起进程：由 Claude Code 把事件直接发给本机服务（`/api/hooks/cc`），并显示返回的内容。需要 Claude Code 2.1.63 或更高版本；版本更低时这些事件不会被记录，安装器和会话启动都会提示。服务不在时也必须能回答的部分仍然走脚本。开了 Claude Code 沙箱的话，在 `sandbox.network.allowedDomains` 里加上 `"127.0.0.1"`。
+`POST` 表示不起进程：由 Claude Code 把事件直接发给本机服务（`/api/hooks/cc`），并显示返回的内容。需要 Claude Code 2.1.63 或更高版本；版本更低时 OS 在这些事件上不记录、不提示、不守卫，安装器和会话启动都会说明。服务不在时 `POST` 什么也不说：由会话启动提示用户，提问漏掉的内容随下一次提问补上。开了 Claude Code 沙箱的话，在 `sandbox.network.allowedDomains` 里加上 `"127.0.0.1"`。
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
                    - 自动安装依赖 + 注入启动简报（协议 / 任务墙计数 / 方向记忆）；恢复时只补有变化的段落
                  → session_bootstrap.py resume-tick（仅 resume/fork）
                    - 每次启动都不同的时间戳，避免 Claude Code 连同提示行整批去重
-SubagentStart    → inject_subagent_context.py, POST - 注入子 Agent OS 规则（2-Action 等）
+SubagentStart    → POST                          - 先记录，再给子 agent 起始说明：OS 约定、它自己的 id、方向记忆、所属任务最近几条 memo
 SubagentStop     → POST                          - 记录子 Agent 生命周期事件
 PreToolUse       → workflow_reminder.py (Agent/Bash/Edit/Write/Workflow), POST
                    - Workflow 追踪提醒 + 事件转发
@@ -49,15 +49,12 @@ PostToolUseFailure → POST                        - 工具调用失败或被打
 TaskCompleted    → POST                          - 记录 CC 任务完成（只观测）
 TaskCreated      → POST                          - 记录 CC 任务创建（只观测）
 TeammateIdle     → POST                          - CC 自己的队友空闲信号，与 OS 存活判据并列记录（只观察，不改任何状态）
-UserPromptSubmit → context_tracker.py            - 上下文追踪
-                 → channel_unread.py             - 信道未读徽章
-                 → agent_watermark.py user-prompt - 子 agent 交付报告时标上下文水位与复用建议
+UserPromptSubmit → POST                          - 一次答复：提示与未读点名、启动没送到的简报、上下文水位、子 agent 交付报告时的水位与复用建议
 SessionEnd       → POST                          - 记录会话结束事件
 Stop             → POST                          - 记录停止事件
-PermissionDenied → permission_denied_recovery.py - 权限拒绝自愈
-PreCompact       → pre_compact_save.py           - 记下正在压缩的是哪一代上下文（触发后仍可能取消）
-PostCompact      → POST                          - 确认压缩真的发生了
-                 → pre_compact_save.py PostCompact - compact 启动没跑时，把简报记为已不在压缩后的上下文里，下一条消息补上
+PermissionDenied → POST                          - 一时性的拒绝允许模型重试一次
+PreCompact       → POST                          - 记下正在压缩的是哪一代上下文（触发后仍可能取消）
+PostCompact      → POST                          - 确认压缩真的发生了；compact 启动没跑时，把简报记为已不在上下文里，下一条消息补上
 WorktreeRemove   → POST                          - 隔离工作区消失
 ```
 

@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -24,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+import install
 from aiteam.api.routes.context import ContextResolveResponse
 from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload
 from aiteam.types import Task, TaskStatus
@@ -110,18 +110,13 @@ def _prompt(home: Path, wall: Wall | None, session: str = "s1", **extra: str) ->
     return output(result.stdout)
 
 
-def _registered(event: str) -> list[list[str]]:
-    """What the plugin registers for ``event`` besides send_event, as [script, *arguments] (hooks.json)."""
-    groups = json.loads((PLUGIN_HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"][event]
-    commands = [shlex.split(hook["command"].replace("${CLAUDE_PLUGIN_ROOT}/hooks/", ""))[1:]
-                for group in groups for hook in group["hooks"]]
-    return [command for command in commands if command[0] != "send_event.py"]
-
-
 def _pre_compact(home: Path, wall: Wall, session: str = "s1", event: str = "PreCompact", **extra: str) -> None:
-    """Run what the plugin registers for a compaction event, as Claude Code runs it."""
+    """Run what a session opened before the service took these events over has registered for them."""
     payload = {"session_id": session, "cwd": str(home), "trigger": "auto", "hook_event_name": event}
-    for script, *arguments in _registered(event):
+    registered = [(script, *filter(None, [arg])) for name, _matcher, entries in install.HOOK_SURFACE if name == event
+                  for script, arg, _timeout in entries if script != "send_event.py"]
+    assert registered
+    for script, *arguments in registered:
         result = run_hook(script, payload, _env(home, wall, **extra), *arguments, cwd=home)
         assert result.returncode == 0, result.stderr
         assert result.stdout == "", "neither event prints anything"

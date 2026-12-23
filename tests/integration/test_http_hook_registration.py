@@ -20,6 +20,8 @@ from testlib import http_json
 from aiteam.hooks import http_hooks
 from tests.integration.install_box import ROOT, Box, archive, closed_port, service_took_over
 from tests.integration.test_hook_ingest_counts_restart import _Api, _free_port
+from tests.unit.hooks._notice_fakes import FakeApi
+from tests.unit.hooks.test_agent_watermark import handback_prompt, write_agent_transcript
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell commands and executable stand-ins")
 
@@ -111,6 +113,39 @@ def test_the_plugin_that_updates_itself_registers_the_same(box: Box) -> None:
     assert not http_hooks.registered_urls(static), "in both places each would run twice"
 
 
+@pytest.mark.parametrize("registered", [True, False], ids=["beside-this-release", "on-its-own"])
+def test_a_plugin_not_yet_updated_leaves_the_posted_events_to_the_service(box: Box, registered: bool) -> None:
+    """v1.19.0's plugin copies stand down for the scripts they find named in settings.json."""
+    plugin = archive(RELEASE, box.tmp / RELEASE, "plugin") / "plugin"
+    config = box.config()
+    (box.home / ".aiteam").mkdir()
+    if registered:
+        _installed(box, config)
+    transcript = config / "projects" / "p" / "s1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "usage": {
+        "input_tokens": 2, "cache_read_input_tokens": 850_000, "output_tokens": 9}}}) + "\n", encoding="utf-8")
+    write_agent_transcript(transcript, "achild", [("msg_1", 61_000)])
+
+    def kept() -> dict[Path, int]:
+        return {path: path.stat().st_mtime_ns for path in (box.home / ".aiteam").rglob("*") if path.is_file()}
+
+    released = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    acted = {}
+    with FakeApi() as api:
+        for event in ("UserPromptSubmit", "SubagentStart", "PermissionDenied", "PreCompact", "PostCompact"):
+            payload = _payload(box, event, **_agent(event), transcript_path=str(transcript), tool_name="Bash",
+                               tool_input={"command": "ls"}, reason="no", prompt=handback_prompt("achild"))
+            for command in (hook["command"] for group in released[event] for hook in group["hooks"]):
+                before = kept(), len(api.requests)
+                done = box.run(["/bin/sh", "-c", command], config=config, stdin=json.dumps(payload),
+                               CLAUDE_PLUGIN_ROOT=str(plugin), AITEAM_API_URL=api.url)
+                assert done.returncode == 0, done.stderr
+                after = kept(), len(api.requests)
+                acted[event, command.partition("/hooks/")[2]] = bool(done.stdout) or after != before
+    assert len(acted) == 9 and set(acted.values()) == {not registered}, acted
+
+
 def test_a_claude_code_without_http_hooks_gets_none_and_is_told(box: Box) -> None:
     config = box.config("cfg")
     _claude_is(box, "2.1.62")
@@ -177,6 +212,11 @@ def _posts(box: Box, config: Path, api: _Api, payload: dict) -> list[dict]:
     return answers
 
 
+def _said(answer: dict) -> bool:
+    """Whether the answer adds to the context; of the events here only a sub-agent's start does."""
+    return bool(answer.get("hookSpecificOutput", {}).get("additionalContext"))
+
+
 def _tool_call(call: str, event: str) -> dict:
     fields = {"tool_name": "Bash", "tool_use_id": call, "tool_input": {"command": f"echo {call}"},
               "agent_id": "agent-e2e", "agent_type": "Explore"}
@@ -196,7 +236,8 @@ def test_the_registered_addresses_reach_a_running_service(box: Box, service: _Ap
         extra = {"TaskCreated": {"task_id": "7", "task_subject": "e2e"},
                  "WorktreeRemove": {"worktree_path": str(box.tmp / "tree")}}.get(event, {})
         tool = _tool_call("toolu_e2e", event) if event.endswith("ToolUse") else _agent(event)
-        assert _posts(box, config, service, _payload(box, event, **extra, **tool)) == [{}]
+        [answer] = _posts(box, config, service, _payload(box, event, **extra, **tool))
+        assert _said(answer) == (event == "SubagentStart")
     [(command, status)] = _activities(service)
     assert "echo toolu_e2e" in command and status == "completed"
     kinds = {row["type"] for row in _ask(service, "GET", "/api/events?limit=50")["data"]}
@@ -220,7 +261,7 @@ def test_a_session_still_on_the_old_registration_is_not_recorded_twice(box: Box,
         with concurrent.futures.ThreadPoolExecutor() as pool:
             posts = pool.submit(_posts, box, config, service, payload)
             runs = [pool.submit(process, command) for registered, command in session if registered == event]
-            assert posts.result() == [{}]
+            assert [_said(answer) for answer in posts.result()] == [event == "SubagentStart"]
             assert runs and all(run.result().returncode == 0 for run in runs)
 
     everything("SubagentStart", **_agent("SubagentStart"))

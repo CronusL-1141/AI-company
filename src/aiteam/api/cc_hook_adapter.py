@@ -14,8 +14,14 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.types import Receive, Scope, Send
 
 from aiteam import paths
+from aiteam.api.turns.facts import Answer
 from aiteam.hooks import hook_core, user_notice
 from aiteam.services.tool_call_records import IGNORED_TOOLS
 from aiteam.surrogates import replace_lone_surrogates
@@ -65,14 +71,32 @@ def normalize(payload: dict) -> dict | None:
     return None if body is None else json.loads(body)
 
 
-def render(event: str, user_lines: tuple[str, ...] = (), model_lines: tuple[str, ...] = ()) -> dict:
-    """Claude Code's hook output for ``event``; {} when there is nothing to say.
+# Claude Code puts a longer string in a file and shows the model its first 2,000 characters.
+_MAX_CONTEXT_CHARS = 10_000
+# Their output is not JSON to Claude Code: it adds PreCompact's to the compaction's instructions and
+# prints PostCompact's on the user's screen. An empty body is the only one that says nothing.
+_SILENT_EVENTS = frozenset({"PreCompact", "PostCompact"})
+
+
+def _context(model_lines: tuple[str, ...]) -> str:
+    text = "\n".join(model_lines)
+    if len(text) <= _MAX_CONTEXT_CHARS:
+        return text
+    kept = text[:_MAX_CONTEXT_CHARS - 100].rpartition("\n")[0]
+    logger.warning("hook answer: %d characters of context cut to %d", len(text), len(kept))
+    return f"{kept}\n…（超出长度上限，后面 {len(text) - len(kept)} 字未显示）"
+
+
+def render(event: str, answer: Answer) -> dict | None:
+    """Claude Code's hook output for ``event``: {} when there is nothing to say, None for no output at all.
 
     The same document user_notice.emit writes for a hook process, user lines it would
     refuse left out.
     """
+    if event in _SILENT_EVENTS:
+        return None
     shown = []
-    for line in user_lines:
+    for line in answer.said.user:
         if why := user_notice.valid_line(line):
             logger.warning("hook answer: dropped a user line (%s): %r", why, line[:80])
         else:
@@ -80,6 +104,41 @@ def render(event: str, user_lines: tuple[str, ...] = (), model_lines: tuple[str,
     output: dict = {}
     if shown:
         output["systemMessage"] = "\n".join(shown)
-    if model_lines:
-        output["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": "\n".join(model_lines)}
+    specific: dict = {}
+    if answer.said.model:
+        specific["additionalContext"] = _context(answer.said.model)
+    if answer.retry is not None:
+        specific["retry"] = answer.retry
+    if specific:
+        output["hookSpecificOutput"] = {"hookEventName": event, **specific}
     return replace_lone_surrogates(output)
+
+
+class HookResponse(JSONResponse):
+    """The output of one hook event (None: an empty body), and ``sent`` once it is out.
+
+    ``sent`` hears whether Claude Code was still there to read it: past its time limit it
+    closes the connection and drops the output.
+    """
+
+    def __init__(self, request: Request, output: dict | None, sent: Callable[[bool], Awaitable[None]] | None) -> None:
+        super().__init__(output)
+        self._request, self._sent = request, sent
+
+    def render(self, content: dict | None) -> bytes:
+        return b"" if content is None else super().render(content)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self._sent is None:
+            await super().__call__(scope, receive, send)
+            return
+        reached = False
+        try:
+            gone = await self._request.is_disconnected()
+            await super().__call__(scope, receive, send)
+            reached = not gone
+        finally:
+            try:
+                await self._sent(reached)
+            except Exception:  # noqa: BLE001 - the answer is out; what it said is then given again
+                logger.exception("hook answer: what was said could not be recorded")

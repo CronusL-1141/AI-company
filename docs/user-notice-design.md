@@ -780,21 +780,21 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 
 提示给出旧版本并说明可能重启共享服务。模型同时收到相关配置、代码位置和供核对的更新命令。安装器会列出它能查到的具体入口，不会自行删除任何其他安装。升级或移除入口后自动清除。全局键为 `legacy_startup_entry:install:<宿主>:<配置摘要>:<入口摘要>`，项目键区分实际目录，按配置冷却 24 小时。
 
-### E41 `tool_events_blocked` 工具事件送不到 OS
+### E41 `tool_events_blocked` 会话事件送不到 OS
 
-Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hooks`），送不到时宿主照常放行，会话看上去一切正常，所以由会话启动时的检测说明原因。只读这个会话会用到的设置文件（受管、项目本地、项目、用户）、登记和安装记录，不发请求。
+Claude Code 把会话启动之外的事件直接 POST 给本机服务（`aiteam.hooks.http_hooks`），送不到时宿主照常放行，会话看上去一切正常，所以由会话启动时的检测说明原因。只读这个会话会用到的设置文件（受管、项目本地、项目、用户）、登记和安装记录，不发请求。
 
 | 变体 | 判据 | zh | en |
 |---|---|---|---|
 | `sandbox` | 沙箱开着，合并后的 `sandbox.network.allowedDomains` 与 `WebFetch(domain:…)` 放行规则都不含服务地址 | `Claude Code 的沙箱拦住了 OS。在 settings.json 的 sandbox.network.allowedDomains 里加上 "127.0.0.1"，重开会话后恢复` | `Claude Code's sandbox is blocking OS. Add "127.0.0.1" to sandbox.network.allowedDomains in settings.json, then reopen the session` |
 | `allowlist` | 设了 `allowedHttpHookUrls`，没有一项匹配登记的地址 | `Claude Code 的 allowedHttpHookUrls 名单拦住了 OS。把 OS 的本机地址（127.0.0.1，任意端口）加进名单，重开会话后恢复` | `Claude Code's allowedHttpHookUrls list is blocking OS. Add the OS address (127.0.0.1, any port) to it, then reopen the session` |
-| `old_cc`、`old_cc_plugin` | 没有登记，安装记录里的 Claude Code 版本低于 2.1.63 | `安装时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后重新运行 OS 安装`；插件安装末句为「重开会话」 | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, at install. Update it, then rerun the OS installer`；插件安装末句为 `reopen the session` |
-| `old_cc_desktop` | 同上，由桌面版接入 | `接入时 Claude Code 是 {version}，低于 2.1.63，工具调用没有被记录。升级 Claude Code 后运行 aiteam-app desktop repair` | `Tool calls are not recorded: Claude Code was {version}, below 2.1.63, when connected. Update it, then run aiteam-app desktop repair` |
-| `address` | 登记的端口与现在的服务不同 | `工具调用还发往 OS 服务以前的地址，没有被记录。重新运行 OS 安装，重开会话后恢复` | `Tool calls are not recorded: they still go to the OS service's old address. Rerun the OS installer, then reopen the session` |
+| `old_cc`、`old_cc_plugin` | 没有登记，安装记录里的 Claude Code 版本低于 2.1.63 | `安装时 Claude Code 是 {version}，低于 2.1.63，OS 的记录、守卫与提示都没有生效。升级 Claude Code 后重新运行 OS 安装`；插件安装末句为「重开会话」 | `OS records, guards and hints are off: Claude Code was {version}, below 2.1.63, at install. Update it, then rerun the OS installer`；插件安装末句为 `reopen the session` |
+| `old_cc_desktop` | 同上，由桌面版接入 | `接入时 Claude Code 是 {version}，低于 2.1.63，OS 的记录、守卫与提示都没有生效。升级 Claude Code 后运行 aiteam-app desktop repair` | `OS records, guards and hints are off: Claude Code was {version}, below 2.1.63, when connected. Update it, then run aiteam-app desktop repair` |
+| `address` | 登记的端口与现在的服务不同 | `Claude Code 还在向 OS 服务以前的地址投递，OS 的记录、守卫与提示都没有生效。重新运行 OS 安装，重开会话后恢复` | `OS records, guards and hints are off: Claude Code posts to the OS service's old address. Rerun the OS installer, then reopen the session` |
 
 - 只提示，不替用户改设置，也不为这些用户保留进程 hook（用户 2026-12-22 裁定，任务 0e9d1ec7）。
 - 用户句只写在 `http_hooks.USER_LINES`，安装器在写完登记后用同一句打印 `[WARN]`，桌面版写进接入与程序更新的结果。安装时没有「当前项目」，只看用户级与受管设置。
-- 工具事件仍由进程转发时（v1.19.0 及以前的登记）不算没有登记：进程在任何版本上都送得到。
+- 事件仍由进程转发时（v1.19.0 及以前的登记）不算没有登记：进程在任何版本上都送得到。
 - 键为 `tool_events_blocked:<目录范围>:<变体>`：设置可以按项目不同，每个目录各有自己的一条，互不清除。
 
 ### 6.1 条目属性汇总
@@ -1174,7 +1174,7 @@ Claude Code 把工具事件直接 POST 给本机服务（`aiteam.hooks.http_hook
 
 ### 2026-10-16 未读 hook 调用审计与残留判定（任务 00a77472）
 
-- 两个宿主的未读出口共用 `hook_core.InvocationAudit`，日志在 `<XDG_STATE_HOME 或 ~/.local/state>/ai-team-os/<cc|codex>/unread-invocations.jsonl`，只记白名单元数据。写入时内联轮换（没有定时器）：写之前发现文件已到 5 MB，就改名为 `.1`（覆盖上一代）再新开，每个宿主最多约 10 MB。硬链接、符号链接、非本用户的文件不写也不轮换。`scripts/uninstall.py --purge-data` 一并删除 `ai-team-os` 这一级状态目录，不带该参数时只打印保留。
+- 两个宿主的未读出口共用 `hook_core.InvocationAudit`，日志在 `<XDG_STATE_HOME 或 ~/.local/state>/ai-team-os/<cc|codex>/unread-invocations.jsonl`，只记白名单元数据。CC 侧只有更新前打开的会话还写它：提问改由服务端答复后不起进程，也就没有进程调用可记。写入时内联轮换（没有定时器）：写之前发现文件已到 5 MB，就改名为 `.1`（覆盖上一代）再新开，每个宿主最多约 10 MB。硬链接、符号链接、非本用户的文件不写也不轮换。`scripts/uninstall.py --purge-data` 一并删除 `ai-team-os` 这一级状态目录，不带该参数时只打印保留。
 - 缺 `hook_core.py`（新旧混装）时，两宿主的未读出口换成不记录的审计替身继续跑：E01 与账本提示照常送达。CC 少的是审计与引用文本（清洗函数在核里）；Codex 少的是审计与旧接口的信道兜底（端口文件的读取在核里）。Codex 出口改为在 `main` 里懒加载审计核，导入时不再崩。
 - CC 审计原因与 Codex 同名：API 不通记 `api_unreachable`（E01 本会话已显示过时 `output_chars` 为 0），启动宽限期内记 `api_starting`，补发欠账启动记 `owed_start_delivered`，账本超时记 `http_deadline_exceeded`，简报这次没来得及构建且无提示可出记 `owed_start_deferred`。新账本静默仍记 `no_notice`，旧接口确认零未读仍记 `no_unread`。
 - stderr 只在渲染阶段出错时写「渲染失败 1 项 reason=…」；CC 渲染之前的失败写「未读提示失败 reason=…」，Codex 维持只写原因码。

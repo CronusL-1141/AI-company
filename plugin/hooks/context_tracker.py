@@ -7,6 +7,9 @@ Data source: Anthropic API exact usage, not estimates.
 No intermediate files, no statusline dependency, project isolation built-in
 (transcript_path.parent = project directory).
 
+The service answers a prompt with the same functions (aiteam.api.turns); as a process it
+serves sessions opened before Claude Code posted its prompts itself.
+
 Usage: python -m aiteam.hooks.context_tracker
 """
 import json
@@ -21,19 +24,13 @@ from pathlib import Path
 DEFAULT_CONTEXT_SIZE = 1_000_000
 
 
-def _compute_used_pct(total_tokens: int) -> tuple[float, int]:
-    """计算使用率与 context window 大小。
+def window_size(value: str) -> int:
+    """``CLAUDE_CONTEXT_SIZE`` as the user set it (any positive number of tokens), else the default.
 
-    ``CLAUDE_CONTEXT_SIZE``（任意正整数 token 数）是用户的终极覆盖，可用来强制按
-    小 window 计算；否则按默认 1M。
-
-    这里曾经还从 model 字串的 ``1m`` 标记与 Claude Code 全局配置里的 ``[1m]`` 用量
-    条目推断 1M：那是默认还是 200K 时的升档逻辑。默认改成 1M 之后，两条推断的结果都
-    只能是 1M，却每次提问都要读一遍全局配置文件，所以删掉了。
+    It is the user's own override, for counting against a smaller window.
     """
-    env_size = os.environ.get("CLAUDE_CONTEXT_SIZE", "").strip()
-    ctx_size = int(env_size) if env_size.isdigit() and int(env_size) > 0 else DEFAULT_CONTEXT_SIZE
-    return round((total_tokens / ctx_size) * 100, 1), ctx_size
+    text = value.strip()
+    return int(text) if text.isdigit() and int(text) > 0 else DEFAULT_CONTEXT_SIZE
 
 
 # 尾部反读的块大小。一条 assistant 记录通常只有几 KB，1 MiB 一块意味着
@@ -72,7 +69,7 @@ def _iter_lines_reverse(transcript: Path, chunk_size: int = _TAIL_CHUNK_BYTES):
         yield carry  # 文件第一行（空文件时是唯一的空段，与 split 语义一致）
 
 
-def _read_last_usage(transcript: Path) -> tuple[int, str] | None:
+def read_last_usage(transcript: Path) -> tuple[int, str] | None:
     """Scan transcript jsonl in reverse for the last assistant message usage.
 
     Returns (total_tokens, model_name) or None.
@@ -119,6 +116,17 @@ def _read_last_usage(transcript: Path) -> tuple[int, str] | None:
     return None
 
 
+def hint(used_tokens: int, size: int) -> str:
+    """What the model is told at ``used_tokens`` of a ``size`` window; "" below 80%."""
+    pct = round(used_tokens / size * 100, 1)
+    if pct >= 90:
+        return (f"[CONTEXT CRITICAL] 上下文已用 {pct}%，接近自动压缩。"
+                "尚未落盘的进展与结论现在用 task_memo_add 记下，并提醒用户可执行 /compact。")
+    if pct >= 80:
+        return f"[CONTEXT WARNING] 上下文已用 {pct}%。尚未落盘的进展与结论用 task_memo_add 记下。"
+    return ""
+
+
 def main():
     # Windows UTF-8 fix
     if hasattr(sys.stdout, "reconfigure"):
@@ -141,22 +149,11 @@ def main():
     if not transcript.exists():
         return
 
-    result = _read_last_usage(transcript)
+    result = read_last_usage(transcript)
     if result is None:
         return
-    used_tokens, _model = result
-
-    pct, _window = _compute_used_pct(used_tokens)
-
-    if pct >= 90:
-        print(
-            f"[CONTEXT CRITICAL] 上下文已用 {pct}%，接近自动压缩。"
-            "尚未落盘的进展与结论现在用 task_memo_add 记下，并提醒用户可执行 /compact。"
-        )
-    elif pct >= 80:
-        print(
-            f"[CONTEXT WARNING] 上下文已用 {pct}%。尚未落盘的进展与结论用 task_memo_add 记下。"
-        )
+    if text := hint(result[0], window_size(os.environ.get("CLAUDE_CONTEXT_SIZE", ""))):
+        print(text)
 
 
 def _main_chain_commands() -> list[str]:

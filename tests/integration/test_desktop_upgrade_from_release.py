@@ -20,6 +20,7 @@ import sys
 import threading
 import urllib.request
 from collections import Counter
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -304,8 +305,10 @@ def test_going_back_to_v1_19_0_leaves_an_installation_it_can_update_again(deskto
     desktop.step(ROOT, "repair")
     # When this release goes back.
     assert desktop.step(ROOT, "rollback")["build_id"] == desktop.version.name == "one"
-    # Then v1.19.0 finds its own registration, in order, and repairs and updates from it.
-    assert desktop.registered() == opened_before
+    # Then v1.19.0 finds its own registration (the hooks of one event run together, in no order),
+    # and repairs and updates from it.
+    as_set = partial(sorted, key=partial(json.dumps, sort_keys=True))
+    assert as_set(desktop.registered()) == as_set(opened_before)
     status = desktop.step(desktop.released, "status")
     assert status["cc"]["ok"] and status["codex"]["ok"], status
     assert by_processes(desktop, service, opened_before)

@@ -250,19 +250,27 @@
 - 不写 `onFailure`：它 2.1.295 才有，默认就是放行工具。
 - `http` 项只写进 settings.json，静态的 `plugin/hooks/hooks.json` 不放：地址要到用户机器上才知道，低版本读到不认识的类型可能整份作废，两处都有会各跑一次。
 
+第 5 批每轮路径实施时查实或定下的（CC）：
+
+- PreCompact 与 PostCompact 的回答必须是空响应体：宿主把前者的输出并进压缩指令，把后者的显示在屏幕上，`{}` 也算输出。PermissionDenied 只认 `hookSpecificOutput.retry`。
+- 宿主对一次回答里的每个字符串限 10,000 字符，超出的部分落文件、只给模型开头 2,000 字。三项提问输出合成一份后，服务端按整行裁到上限内并注明。
+- 「说过了」在响应写出之后才记账。投递后、回应前服务被杀或宿主已到时限断开，未读仍是未读，下一次提问再给。
+- 界面语言、终端类型与窗口大小只有 hook 进程看得到：会话启动脚本写到数据目录的 `session-facts/`，服务端按会话读。
+- 服务端判定在 `aiteam.api.turns`，入参只有 `facts.py` 里的显式事实；CC 的字段与文件只在 `aiteam.api.cc_turns` 出现。
+
 **各事件的去向（CC）**
 
 | 事件 | 现在 | 之后 |
 |---|---|---|
 | PreToolUse | 1–2 个进程 | 1 条 `http` |
 | PostToolUse、PostToolUseFailure | 2–3 个、1 个 | 各 1 条 `http` |
-| UserPromptSubmit | 3 个 | 1 条 `http`（第二批） |
+| UserPromptSubmit | 3 个 | 1 条 `http` |
 | SubagentStart、SubagentStop、Stop | 2、1、1 | 各 1 条 `http` |
 | PreCompact、PostCompact | 1、2 | 各 1 条 `http` |
 | SessionEnd、TaskCreated、TaskCompleted、TeammateIdle、PermissionDenied、WorktreeRemove | 各 1 | 各 1 条 `http` |
-| SessionStart | 2–3 个 | 1 个进程（宿主在这个事件上不支持 `http`） |
+| SessionStart | 2–3 个 | 不变，仍是进程（宿主在这个事件上不支持 `http`） |
 
-注册从 25 条降到约 17 条，每个事件一条。CC 的 `http` 处理器自 2.1.63 起可用。
+注册从 25 条降到 18 条：15 个事件各一条 `http`，加会话启动的 3 条命令。CC 的 `http` 处理器自 2.1.63 起可用。
 
 **Codex**：工具事件与每轮事件改用 `mcp_tool`，走 Codex 已经连着的 OS 的 MCP 连接，不起进程；SessionStart 保留一个进程。这需要在 HTTP 入口上多注册一个只给 hook 用的工具。若验证不通过（见第 0 批），退到 `curl` 直发：仍是一个进程，但 CPU 从约 80 ms 降到约 8 ms。
 
@@ -289,7 +297,7 @@
 | 服务不在，普通工具 | 连接失败按非阻断错误，工具照常执行 | 没有 OS 的字；事后由对账补记 |
 | 服务不在，明写的拆除命令（推荐方案） | 窄注册按失败即拦 | 宿主自己的 hook 出错行，原文由第 0 批录下 |
 | 服务慢 | 到注册里写的超时后取消，按非阻断处理 | 没有字 |
-| CC 开了沙箱、没放行 127.0.0.1 | 沙箱代理对每条 `http` 返回 403，请求到不了服务；工具照常执行 | 会话启动时一行提示，写明被沙箱拦住、要放行哪个地址，由用户自己改（维护者 12-22 裁定，任务 0e9d1ec7 memo a9a8a264）。安装器不替用户放行，也不为这些用户保留进程 hook；放行之前 OS 收不到工具事件 |
+| CC 开了沙箱、没放行 127.0.0.1 | 沙箱代理对每条 `http` 返回 403，请求到不了服务；工具照常执行 | 会话启动时一行提示，写明被沙箱拦住、要放行哪个地址，由用户自己改（维护者 12-22 裁定，任务 0e9d1ec7 memo a9a8a264）。安装器不替用户放行，也不为这些用户保留进程 hook；放行之前 OS 收不到会话启动之外的事件 |
 | 机器负载极高 | 不起进程，不受进程调度影响 | 不再出现成批的 hook 超时提示 |
 
 **预期收益**

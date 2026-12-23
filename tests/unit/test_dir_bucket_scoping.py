@@ -95,7 +95,7 @@ def test_both_hooks_encode_same_cwd_identically(monkeypatch) -> None:
     _capture_requests(monkeypatch, captured)
 
     # session_bootstrap 未注册分支：project_dir=cwd（无 project_id → 发 X-Project-Dir）
-    sb.fetch_memories(_notice(), sb._Place(cwd, "", "", False))
+    sb.fetch_memories(_notice(), sb._brief.Place(cwd, "", "", False))
     # inject_subagent_context：X-Project-Dir 来自 CLAUDE_PROJECT_DIR or cwd
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", cwd)
     inj._direction_memory_lines()
@@ -114,7 +114,7 @@ def test_session_bootstrap_uses_project_id_when_registered(monkeypatch) -> None:
 
     captured: list = []
     _capture_requests(monkeypatch, captured)
-    sb.fetch_memories(_notice(), sb._Place("/tmp/registered", "proj-abc", "", False))
+    sb.fetch_memories(_notice(), sb._brief.Place("/tmp/registered", "proj-abc", "", False))
 
     assert len(captured) == 1
     assert captured[0].headers.get("X-project-id") == "proj-abc"
@@ -147,7 +147,7 @@ def _unregistered_brief(monkeypatch, *, dismissed: bool, memories: list | None =
 
     captured: list = []
     _capture_requests(monkeypatch, captured, memories)
-    place = sb._Place(_UNREG_CWD, "", "", dismissed)
+    place = sb._brief.Place(_UNREG_CWD, "", "", dismissed)
     lines, _result = sb.fetch_memories(_notice(), place)
     return sb.brief_text(_notice(), place, _notice().WHOLE, lines, None, source="startup"), captured
 

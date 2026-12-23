@@ -1,8 +1,8 @@
 """Claude Code's own POST against the hook processes it replaced: same rows, same answer.
 
 Real API processes on temporary databases. Every payload is what Claude Code hands a hook.
-One side gets it the way sessions opened before the update still send it: the forwarding
-script, then on PostToolUse the watermark and deep-review scripts, each a process with the
+One side gets it the way sessions opened before the update still send it: every script the
+last release registered for the event (install.HOOK_SURFACE), each a process with the
 payload on stdin. The other side gets it as Claude Code posts it now: the raw payload to the
 address the installer's registration names.
 """
@@ -17,21 +17,25 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 import pytest
 from testlib import script_module
 
+import install
 from aiteam.hooks import http_hooks
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import EcosystemDeepReview, EcosystemRepoProfile
+from tests.integration.install_box import archive
 from tests.integration.test_hook_ingest_counts_restart import _Api, _free_port
 from tests.unit.hooks.test_agent_watermark import (
     AGENT,
     HANDOFF,
     agent_result_payload,
+    handback_prompt,
     tool_payload,
     write_agent_transcript,
 )
@@ -39,19 +43,41 @@ from tests.unit.hooks.test_agent_watermark import (
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the API stand-in's shims are POSIX scripts")
 
 ROOT = Path(__file__).resolve().parents[2]
+RELEASE = "v1.19.0"
 HOOKS = ROOT / "plugin" / "hooks"
 golden = script_module("compute_cc_hook_golden")
 POSTED = {event for event, _matcher, _timeout in http_hooks.HTTP_HOOKS}
 SESSION = "6234d618-5148-4056-9fe2-c203dd62bcaf"
 SEARCHING = "asearching"
 WIDGET, REVIEW, REPORT = (f"{digit * 8}-dddd-eeee-ffff-{digit * 12}" for digit in "123")
+# The guard on PreToolUse has cases of its own.
+GUARD = "workflow_reminder.py"
+
+
+_MOMENT = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z?")
+_GENERATED_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def heard(documents: list[dict], root: Path) -> dict:
+    """What the user, the model and the host get from the outputs of one event, whoever said it first;
+    ``root``, times and generated ids made equal."""
+    def lines(texts) -> list[str]:
+        whole = "\n".join(text.strip("\n") for text in texts).replace(str(root), "<root>")
+        return sorted(_MOMENT.sub("<time>", _GENERATED_ID.sub("<id>", whole)).splitlines())
+
+    specific = [document.get("hookSpecificOutput", {}) for document in documents]
+    return {
+        "user": lines(document["systemMessage"] for document in documents if "systemMessage" in document),
+        "model": lines(part["additionalContext"] for part in specific if "additionalContext" in part),
+        "retry": [part["retry"] for part in specific if "retry" in part],
+    }
 
 
 class Side:
     """One API process with a home folder, a project and a seeded database of its own."""
 
-    def __init__(self, root: Path, database: Path) -> None:
-        self.root = root
+    def __init__(self, root: Path, database: Path, hooks: Path) -> None:
+        self.root, self.hooks = root, hooks
         self.config, self.project = root / "home" / ".claude", root / "project"
         self.transcript = self.config / "projects" / "-project" / f"{SESSION}.jsonl"
         for folder in (self.project, self.transcript.parent, root / "home" / ".aiteam"):
@@ -59,27 +85,32 @@ class Side:
         self.transcript.write_text('{"type":"user","message":{"role":"user","content":"go"}}\n', encoding="utf-8")
         (root / "home" / ".aiteam" / "wake_config.json").write_text('{"language_mode": "zh"}', encoding="utf-8")
         shutil.copy(database, root / "api.db")
+        with sqlite3.connect(root / "api.db") as connection:
+            connection.execute("update projects set root_path = ?", (str(self.project),))
         self.api = _Api(root, _free_port())
 
-    def process(self, script: str, *args: str, payload: dict) -> dict:
-        """What one hook process prints for ``payload``; {} for silence."""
+    def process(self, script: str, *args: str, payload: dict, api_url: str = "") -> dict:
+        """What one hook process prints for ``payload``; {} for silence. Plain text is context to Claude Code."""
         done = subprocess.run(
-            [sys.executable, str(HOOKS / script), *args], input=json.dumps(payload, ensure_ascii=False),
-            capture_output=True, text=True, timeout=60, cwd=self.project,
-            env={**self.api.env, "AITEAM_API_URL": self.api.url})
+            [sys.executable, str(self.hooks / script), *args], input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True, text=True, timeout=60, cwd=payload["cwd"],
+            env={**self.api.env, "AITEAM_API_URL": api_url or self.api.url, "CLAUDE_CODE_ENTRYPOINT": "cli"})
         assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout) if done.stdout.strip() else {}
+        if not done.stdout.strip():
+            return {}
+        try:
+            return json.loads(done.stdout)
+        except ValueError:
+            return {"hookSpecificOutput": {"additionalContext": done.stdout}}
 
     def by_processes(self, payload: dict) -> dict:
-        """The registration of sessions opened before the update; what Claude Code merges from its answers."""
-        event = payload["hook_event_name"]
-        said = [self.process("send_event.py", event, payload=payload)]
-        if event == "PostToolUse":
-            said.append(self.process("agent_watermark.py", "post-tool", payload=payload))
-        if event == "PostToolUse" and payload["tool_name"] == "mcp__ai-team-os__report_save":
-            said.append(self.process("deep_review_link.py", payload=payload))
-        [document] = [document for document in said if document] or [{}]
-        return document
+        """The registration of sessions opened before the update; all that its processes say."""
+        event, subject = payload["hook_event_name"], payload.get("tool_name") or payload.get("source") or ""
+        run = [(script, arg) for name, matcher, entries in install.HOOK_SURFACE
+               if name == event and re.fullmatch(matcher.replace("*", ".*") or ".*", subject)
+               for script, arg, _timeout in entries if script != GUARD]
+        run.sort(key=lambda entry: entry[0] != "send_event.py")  # a sub-agent's start is on record before it asks
+        return heard([self.process(script, *filter(None, [arg]), payload=payload) for script, arg in run], self.root)
 
     def by_claude_code(self, payload: dict) -> dict:
         """The raw payload, posted to the address of the event's registered http hook."""
@@ -87,9 +118,23 @@ class Side:
                      if event == payload["hook_event_name"]]
         request = urllib.request.Request(handler["url"], data=json.dumps(payload).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as response:
-            assert response.status == 200
-            return json.loads(response.read())
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as response:
+                assert response.status == 200
+                answer = response.read()
+        except urllib.error.HTTPError as error:
+            pytest.fail(f"{error}\n{Path(self.api.log.name).read_text(encoding='utf-8')[-3000:]}")
+        # Claude Code shows the user, or gives the compaction, whatever comes back at these two.
+        assert bool(answer) == (payload["hook_event_name"] not in ("PreCompact", "PostCompact"))
+        return heard([json.loads(answer)] if answer else [], self.root)
+
+    def deliver(self, payload: dict) -> dict:
+        """As sessions opened now get it: a process only where one is still registered."""
+        return (self.by_claude_code if payload["hook_event_name"] in POSTED else self.by_processes)(payload)
+
+    def restart(self, prelude: str = "") -> None:
+        self.stop()
+        self.api = _Api(self.root, _free_port(), prelude=prelude)
 
     def stop(self) -> None:
         if self.api.proc.poll() is None:
@@ -104,13 +149,22 @@ class Side:
 
 @pytest.fixture
 async def database(tmp_path: Path) -> Path:
-    """A database holding one repository with a deep review under way."""
+    """A database holding one repository with a deep review under way, and a project with a task,
+    its memos, direction memories and an unread mention (each side fills in its own project folder)."""
     path = tmp_path / "seed.db"
     repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{path}")
     await repo.init_db()
     profile = EcosystemRepoProfile(id=WIDGET, repo_full_name="acme/widget", name="widget", owner="acme")
     await repo.upsert_ecosystem_profile(profile)
     await repo.create_deep_review(EcosystemDeepReview(id=REVIEW, repo_id=WIDGET))
+    project = await repo.create_project("甲\u202e项目", root_path="/filled-in-by-the-side")
+    task = await repo.create_task(None, "把每轮路径搬进服务", project_id=project.id)
+    for number in range(4):
+        await repo.add_task_memo(task.id, f"第 {number} 条进展：已核对\u200b到这里", project_id=project.id)
+    await repo.create_memory("global", "system", "完成\u200b即汇报", kind="directive")
+    await repo.create_memory("project", project.id, "注释用英文", kind="constraint")
+    await repo.create_channel_message(f"project:{project.id}", "codex-review", "请看\u202e第二轮意见",
+                                      mentions=["leader-cc"], project_id=project.id)
     await close_db()
     return path
 
@@ -119,8 +173,8 @@ async def database(tmp_path: Path) -> Path:
 def side(tmp_path: Path, database: Path):
     started: list[Side] = []
 
-    def start(name: str) -> Side:
-        started.append(Side(tmp_path / name, database))
+    def start(name: str, hooks: Path = HOOKS) -> Side:
+        started.append(Side(tmp_path / name, database, hooks))
         return started[-1]
 
     yield start
@@ -131,9 +185,11 @@ def side(tmp_path: Path, database: Path):
 # --------------------------------------------------------------------------- the payloads
 
 
-def recorded_payloads() -> list[dict]:
-    """The hook corpus (tests/fixtures/cc-hooks), with the two fields Claude Code never leaves out."""
-    return [{"hook_event_name": row["argv_event"], "cwd": "/home/dev/project", **row["payload"]}
+def recorded_payloads(side: Side) -> list[dict]:
+    """The hook corpus (tests/fixtures/cc-hooks) of a session in the side's project, with the fields
+    Claude Code never leaves out."""
+    return [{**row["payload"], "hook_event_name": row["argv_event"], "cwd": str(side.project),
+             "transcript_path": str(side.transcript)}
             for row in golden.load_corpus() if row["stage"] == "stdin"]
 
 
@@ -166,6 +222,8 @@ def spoken_payloads(side: Side) -> list[dict]:
 ENTRY_TABLES = {"hook_event_receipts"}
 ENTRY_EVENTS = "api."
 _CLOCK = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # of a context's generation, below
+_CONTEXT_OPENED = re.compile(r"^(\d+:)\d{13}$")  # user_notice.context_gen: the generation, and when it began
 
 
 def snapshot(side: Side) -> dict[str, list[dict]]:
@@ -182,7 +240,9 @@ def snapshot(side: Side) -> dict[str, list[dict]]:
                     return settled(json.loads(value))
                 except ValueError:
                     pass
-            return "<time>" if _CLOCK.match(value) else golden._map_id(value, ids, literals)
+            if _CLOCK.match(value):
+                return "<time>"
+            return golden._map_id(_CONTEXT_OPENED.sub(r"\1<time>", _DIGEST.sub("<digest>", value)), ids, literals)
         return golden._scrub_json(value, ids, literals) if isinstance(value, dict | list) else value
 
     tables = [name for name, sql in side.rows("select name, sql from sqlite_master where type = 'table'")
@@ -191,9 +251,11 @@ def snapshot(side: Side) -> dict[str, list[dict]]:
     for table in tables:
         columns = [row[1] for row in side.rows(f"pragma table_info({table})")]
         kept = [column for column in columns if not golden._TIME_KEY_RE.search(column)]
-        rows = [dict(zip(kept, map(settled, row), strict=True))
+        rows = [dict(zip(kept, row, strict=True))
                 for row in side.rows(f"select {', '.join(map(json.dumps, kept))} from {table}")]
-        found[table] = [row for row in rows if not str(row.get("type", "")).startswith(ENTRY_EVENTS)]
+        # Left out before ids are counted: how many hourly totals there are depends on the clock.
+        found[table] = [{column: settled(value) for column, value in row.items()} for row in rows
+                        if not str(row.get("type", "")).startswith(ENTRY_EVENTS)]
     return {table: rows for table, rows in found.items() if rows}
 
 
@@ -201,21 +263,21 @@ def snapshot(side: Side) -> dict[str, list[dict]]:
 
 
 async def test_both_ways_store_the_same_rows_and_say_the_same(side) -> None:
-    before, now = side("before"), side("now")
+    before, now = side("old"), side("new")
     answers = []
-    for one, deliver in ((before, before.by_processes), (now, now.by_claude_code)):
-        payloads = recorded_payloads() + spoken_payloads(one)
+    for one, deliver in ((before, before.by_processes), (now, now.deliver)):
+        payloads = recorded_payloads(one) + spoken_payloads(one)
         assert {payload["hook_event_name"] for payload in payloads} >= POSTED
-        answers.append([
-            deliver(payload) if payload["hook_event_name"] in POSTED else one.by_processes(payload)
-            for payload in payloads])
+        answers.append([deliver(payload) for payload in payloads])
         one.stop()
-    assert answers[1] == answers[0]
+    for payload, new, old in zip(payloads, answers[1], answers[0], strict=True):
+        for reader in old:
+            assert new[reader] == old[reader], (payload["hook_event_name"], reader)
     delivered, crossing, searching, report = answers[1][-4:]
-    assert "achild" in delivered["systemMessage"]
+    assert "achild" in delivered["user"][0]
     for answer in (crossing, searching):
-        assert "越过交接线" in answer["hookSpecificOutput"]["additionalContext"]
-    assert report == {}
+        assert "越过交接线" in "".join(answer["model"])
+    assert not any(report.values())
     old, new = snapshot(before), snapshot(now)
     assert set(new) == set(old) >= {"agents", "agent_activities", "events", "teams", "ecosystem_deep_reviews"}
     for table in old:
@@ -224,3 +286,185 @@ async def test_both_ways_store_the_same_rows_and_say_the_same(side) -> None:
     receipts = {event for (event,) in now.rows("select distinct hook_event_name from hook_event_receipts")}
     assert not receipts & POSTED
     assert now.rows(f"select report_id from ecosystem_deep_reviews where id = '{REVIEW}'") == [(REPORT,)]
+
+
+# --------------------------------------------------------------------------- a session's turns
+
+
+def at(side: Side, tokens: int) -> None:
+    """The session's transcript now ends with an answer at this many tokens of context."""
+    usage = {"input_tokens": 2, "cache_read_input_tokens": tokens - 2, "output_tokens": 9}
+    line = {"type": "assistant", "message": {"role": "assistant", "model": "m", "usage": usage}}
+    with side.transcript.open("a", encoding="utf-8") as transcript:
+        transcript.write(json.dumps(line) + "\n")
+
+
+def dispatched(side: Side) -> None:
+    """The session has just called the Agent tool with a prompt that names the task, and leads a team."""
+    [(task,)] = side.rows("select id from tasks")
+    call = {"type": "tool_use", "id": "toolu_dispatch", "name": "Agent",
+            "input": {"subagent_type": "builder", "prompt": f"接着做。task_id={task}"}}
+    with side.transcript.open("a", encoding="utf-8") as transcript:
+        transcript.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [call]}}) + "\n")
+    team = side.config / "teams" / "session-6234d618"
+    team.mkdir(parents=True)
+    (team / "config.json").write_text(json.dumps(
+        {"name": "session-6234d618", "leadSessionId": SESSION, "members": [{"name": "builder"}, {"name": "审查员"}]}))
+
+
+def common(side: Side) -> dict:
+    """What every payload of the session says."""
+    return {"session_id": SESSION, "cwd": str(side.project), "transcript_path": str(side.transcript)}
+
+
+def starts_without_the_service(side: Side) -> dict:
+    return heard([side.process("session_bootstrap.py", api_url="http://127.0.0.1:9", payload={
+        **common(side), "hook_event_name": "SessionStart", "source": "startup"})], side.root)
+
+
+def turns(side: Side, deliver) -> dict[str, dict]:
+    """A session from a start that found no service to its second context, and what each step said."""
+    def event(name: str, **fields: object) -> dict:
+        return deliver({**common(side), "hook_event_name": name, **fields})
+
+    said = {"start without the service": starts_without_the_service(side)}
+    said["owed brief"] = event("UserPromptSubmit", prompt="开工")
+    said["unread mention"] = event("UserPromptSubmit", prompt="继续")
+    at(side, 850_000)
+    write_agent_transcript(side.transcript, AGENT, [("msg_1", 61_000)])
+    said["report, context at 85%"] = event("UserPromptSubmit", prompt=handback_prompt(AGENT, "做完了"))
+    at(side, 921_000)
+    said["context at 92%"] = event("UserPromptSubmit", prompt="再看一遍")
+    dispatched(side)
+    said["sub-agent with a task"] = event("SubagentStart", agent_id="abuilder1", agent_type="builder")
+    said["sub-agent without one"] = event("SubagentStart", agent_id="aplain2", agent_type="审查员")
+    denied = {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}, "tool_use_id": "toolu_denied"}
+    said["passing denial"] = event("PermissionDenied", **denied, reason="Rate limit reached, try again later")
+    said["same call denied again"] = event("PermissionDenied", **denied, reason="Rate limit reached, try again later")
+    said["denied for good"] = event("PermissionDenied", **{**denied, "tool_use_id": "toolu_other"}, reason="不允许")
+    said["before compaction"] = event("PreCompact", trigger="auto", custom_instructions=None)
+    said["after compaction"] = event("PostCompact", trigger="auto", compact_summary="总结")
+    said["brief after compaction"] = event("UserPromptSubmit", prompt="压缩之后")
+    said["resumed"] = event("SessionStart", source="resume")
+    said["prompt after resume"] = event("UserPromptSubmit", prompt="接着做")
+    elsewhere = side.root / "其他目录"
+    elsewhere.mkdir()
+    unregistered = {"session_id": "another-session", "cwd": str(elsewhere)}
+    side.process("session_bootstrap.py", api_url="http://127.0.0.1:9", payload={
+        **common(side), **unregistered, "hook_event_name": "SessionStart", "source": "startup"})
+    said["owed brief in a folder that is no project"] = event("UserPromptSubmit", prompt="开工", **unregistered)
+    return said
+
+
+def kept_files(side: Side, *names: str) -> dict[str, list]:
+    """The session records and ``names`` in the data directory, clocks left out."""
+    folder = side.root / "home" / ".aiteam"
+
+    def settled(value: object) -> object:
+        if isinstance(value, dict):
+            return {key: settled(item) for key, item in value.items()
+                    if key not in ("at", "ts", "timestamp")}
+        return value.replace(str(side.root), "<root>") if isinstance(value, str) else value
+
+    def read(path: Path) -> list:
+        return [settled(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    records = [record for path in (folder / "brief-state").glob("*.json") for record in read(path)]
+    return {"brief-state": sorted(records, key=lambda record: record["session_id"]),
+            **{name: read(folder / name) for name in names}}
+
+
+@pytest.mark.parametrize("released", [True, False], ids=["the-release", "this-tree"])
+async def test_a_session_hears_the_same_from_the_service_as_from_its_own_processes(side, tmp_path, released) -> None:
+    """Its own processes: as the last release runs them, and as a session opened before the update
+    does afterwards, with that registration and the scripts this tree installs."""
+    hooks = archive(RELEASE, tmp_path / RELEASE, "plugin/hooks") / "plugin" / "hooks" if released else HOOKS
+    before, now = side("old", hooks), side("new")
+    old, new = turns(before, before.by_processes), turns(now, now.deliver)
+    for one in (before, now):
+        one.stop()
+    for step in old:
+        for reader in old[step]:
+            assert new[step][reader] == old[step][reader], (step, reader)
+    text = {step: "\n".join(answer["user"] + answer["model"]) for step, answer in new.items()}
+    assert "未关 1 条" in text["owed brief"] and "注释用英文" in text["owed brief"]
+    assert "codex-review" in text["unread mention"] or "未读" in text["unread mention"], text["unread mention"]
+    assert "85.0%" in text["report, context at 85%"] and AGENT in text["report, context at 85%"]
+    assert "CONTEXT CRITICAL" in text["context at 92%"]
+    assert "第 3 条进展" in text["sub-agent with a task"] and "第 0 条进展" not in text["sub-agent with a task"]
+    assert "尚未落库" not in text["sub-agent without one"] and "近期记录" not in text["sub-agent without one"]
+    assert [new[step]["retry"] for step in ("passing denial", "same call denied again", "denied for good")] == [
+        [True], [False], [False]]
+    assert "未关 1 条" in text["brief after compaction"]
+    assert "其他目录" in text["owed brief in a folder that is no project"]
+    assert "未关" not in text["owed brief in a folder that is no project"]
+    old_rows, new_rows = snapshot(before), snapshot(now)
+    assert set(new_rows) == set(old_rows) >= {"notice_deliveries", "agents"}
+    for table in old_rows:
+        assert new_rows[table] == old_rows[table], table
+    files = "permission_denied_retry.json", "compact-events.jsonl"
+    assert kept_files(now, *files) == kept_files(before, *files)
+
+
+# --------------------------------------------------------------------------- the service dies before it has answered
+
+
+# The answer is ready and nothing of it has been written yet.
+DIES_ANSWERING = """
+import os
+from aiteam.api import cc_hook_adapter
+
+async def _die(self, scope, receive, send):
+    os._exit(9)
+
+cc_hook_adapter.HookResponse.__call__ = _die
+"""
+
+
+def dies_at(side: Side, name: str, **fields: object) -> None:
+    """The service is killed at this event, comes back, and two minutes have passed."""
+    side.restart(DIES_ANSWERING)
+    request = urllib.request.Request(side.api.url + http_hooks.PATH, headers={"Content-Type": "application/json"},
+                                     data=json.dumps({**common(side), "hook_event_name": name, **fields}).encode())
+    with pytest.raises((ConnectionError, urllib.error.URLError)):
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30)
+    assert side.api.proc.wait(timeout=30) == 9
+    with sqlite3.connect(side.root / "api.db") as connection:
+        connection.execute("update notice_deliveries set claimed_at = "
+                           "strftime('%Y-%m-%d %H:%M:%f000', claimed_at, '-2 minutes') where emitted_at is null")
+    for path in (side.root / "home" / ".aiteam" / "brief-state").glob("*.json"):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("busy"):
+            record["busy"]["at"] -= 120
+        path.write_text(json.dumps(record), encoding="utf-8")
+    side.restart()
+
+
+def test_what_the_service_was_about_to_say_when_it_was_killed_is_said_after_it_is_back(side) -> None:
+    one = side("only")
+
+    def event(name: str, **fields: object) -> str:
+        answer = one.by_claude_code({**common(one), "hook_event_name": name, **fields})
+        return "\n".join(answer["user"] + answer["model"])
+
+    def unread() -> int:
+        [(project,)] = one.rows("select id from projects")
+        with urllib.request.urlopen(f"{one.api.url}/api/channels/unread?reader=leader-cc&project_id={project}",
+                                    timeout=30) as response:
+            return json.loads(response.read())["data"]["total"]
+
+    starts_without_the_service(one)
+    dies_at(one, "UserPromptSubmit", prompt="开工")
+    assert "注释用英文" in event("UserPromptSubmit", prompt="开工"), "the owed brief"
+
+    dies_at(one, "UserPromptSubmit", prompt="继续")
+    assert unread() == 1
+    assert "codex-review" in event("UserPromptSubmit", prompt="继续"), "the unread mention"
+    assert "codex-review" not in event("UserPromptSubmit", prompt="继续"), "said once"
+
+    # Claude Code does not post an event again, so what a compaction leaves is not doubled either.
+    dies_at(one, "PreCompact", trigger="auto", custom_instructions=None)
+    event("PostCompact", trigger="auto", compact_summary="总结")
+    kept = kept_files(one, "compact-events.jsonl")
+    assert len(kept["compact-events.jsonl"]) == 1 and [record["gen"] for record in kept["brief-state"]] == [2]
+    assert "注释用英文" in event("UserPromptSubmit", prompt="压缩之后")

@@ -33,6 +33,8 @@ from aiteam.api.routes.context import ContextResolveResponse
 from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload
 from aiteam.types import Task, TaskStatus
 
+from ._notice_fakes import installed_script
+
 ROOT = Path(__file__).resolve().parents[3]
 PROJ = "6f91faca-6c79-46ae-8c80-6e3f06ff1a2c"
 TASK = "1279bdd9-35da-4b20-b44d-7de60282f1c0"
@@ -181,7 +183,7 @@ def _run(installed, api, script: str, argv: list[str], stdin: dict, tmp_path) ->
     for inherited in ("CLAUDE_PLUGIN_ROOT", "PYTHONPATH", "AITEAM_UNREAD_AUDIT_PATH", "XDG_STATE_HOME"):
         env.pop(inherited, None)  # the audit goes under the test HOME, not where the shell points
     proc = subprocess.run(
-        [sys.executable, str(hooks_dir / script), *argv],
+        [sys.executable, str(installed_script(hooks_dir, script)), *argv],
         input=json.dumps(stdin), capture_output=True, text=True, encoding="utf-8",
         timeout=60, env=env, cwd=str(work),
     )

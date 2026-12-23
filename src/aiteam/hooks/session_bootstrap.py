@@ -5,7 +5,8 @@ Executed when SessionStart hook fires:
 1. Without a data directory, during a data directory migration, or with a removed
    or disabled plugin that left its global hook chain: one notice (E25, E29, E06) and stop
 2. Put the start on the session record (user_notice.begin_start) before any
-   request, so a start the host kills is still owed
+   request, so a start the host kills is still owed, and save what only a process
+   of the session knows for the service, which answers its prompts (session_facts)
 3. Detect if OS API is reachable. If reachable, output the session brief (two
    protocol lines, the task-wall counts, the direction memories), plus the user
    notices the ledger picks for this start. A resume whose context already holds
@@ -13,7 +14,8 @@ Executed when SessionStart hook fires:
    out goes on the record once written (docs/session-brief-slim-design.md §10.3)
 4. If not reachable, show one local notice: install in progress, "service
    starting" or "service not running"; the start stays owed and the next prompt
-   that reaches the API delivers it (channel_unread uses this module's brief helpers)
+   that reaches the API delivers it (aiteam.api.turns; channel_unread, for a session
+   opened before Claude Code posted its prompts itself, uses this module's helpers)
 
 All stdout goes through user_notice.emit (one JSON document).
 Usage: python -m aiteam.hooks.session_bootstrap [resume-tick]
@@ -29,6 +31,8 @@ the batch is always new and the line survives. It must stay cheap, so it runs
 before the heavy imports below.
 """
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import os
@@ -36,21 +40,23 @@ import sys
 import time
 
 
-def _user_notice():
-    """Load the shared notice module next to this file; None if it cannot load."""
-    module = sys.modules.get("user_notice")
+def _sibling(name: str):
+    """Load a shared module next to this file; None if it cannot load."""
+    module = sys.modules.get(name)
     if module is not None:
         return module
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_notice.py")
-        spec = importlib.util.spec_from_file_location("user_notice", path)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["user_notice"] = module
         spec.loader.exec_module(module)
-        return module
     except Exception:
-        sys.modules.pop("user_notice", None)
         return None
+    return sys.modules.setdefault(name, module)
+
+
+def _user_notice():
+    return _sibling("user_notice")
 
 
 _RESUME_TICK = {
@@ -159,29 +165,16 @@ if __name__ == "__main__" and sys.argv[1:2] == ["resume-tick"]:
     raise SystemExit(0)
 
 # The imports the briefing needs; the resume tick above exits before paying for them.
-import re  # noqa: E402
 import shlex  # noqa: E402
 import shutil  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import NamedTuple  # noqa: E402
 
 
 def _hook_core():
-    """Load the shared hook core next to this file; None if it cannot load."""
-    module = sys.modules.get("hook_core")
-    if module is not None:
-        return module
-    try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_core.py")
-        spec = importlib.util.spec_from_file_location("hook_core", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    except Exception:
-        return None
-    return sys.modules.setdefault("hook_core", module)
+    return _sibling("hook_core")
 
 
 def _get_api_url() -> str:
@@ -291,17 +284,6 @@ def _api_get(url: str, timeout: float = 2.0):
         return None
 
 
-# Upper bound for one quoted field (a name, a title, a label) after cleaning, so
-# one oversized row cannot flood every injection it appears in.
-_QUOTE_CHARS = 200
-
-# The task-wall counts are rendered by the API (three lines, every field cleaned
-# there); the hook cleans each line again and stops at this fuse, so a wrong or
-# hostile server cannot flood the brief either.
-_DIGEST_FUSE = 1600
-_DIGEST_UNAVAILABLE = "任务墙摘要取不到，用 task_list_project 查看"
-
-
 def _drop_quoted(text: str) -> str:
     """Stand-in when the core cannot load: quoted text is left out, never injected raw."""
     return ""
@@ -319,29 +301,7 @@ def _load_sanitizer():
 # Quoted text goes through the one shared cleaner in hook_core (I24).
 _sanitize_inline = _load_sanitizer()
 
-# The brief's direction-memory section; hook_core fetches and renders it for every injection.
-MEMORY_HEADER = "=== 方向记忆（团队共享·所有派出 agent 继承） ==="
-
-
-def _render_task_wall_digest(text) -> list:
-    """The digest block, line by line: each line cleaned, its indent kept, the total fused.
-
-    Server lines use single spaces and a two-space indent, so a clean line comes
-    out byte for byte. Nothing usable (unreachable, timeout, an API without the
-    endpoint, a body without text) becomes the one fallback line.
-    """
-    lines = []
-    used = 0
-    for raw in (text if isinstance(text, str) else "").split("\n"):
-        body = _sanitize_inline(raw)[:_QUOTE_CHARS]
-        if not body:
-            continue
-        line = " " * min(len(raw) - len(raw.lstrip(" ")), 4) + body
-        if used + len(line) > _DIGEST_FUSE:
-            break
-        lines.append(line)
-        used += len(line) + 1
-    return lines or [_DIGEST_UNAVAILABLE]
+_brief = _sibling("brief_text")
 
 
 def _dismissed_projects_file() -> Path:
@@ -369,15 +329,6 @@ def _load_dismissed_projects() -> list[str]:
     return []
 
 
-class _Place(NamedTuple):
-    """Where a start runs: its project ("" for a directory that is not one) and the registration prompt state."""
-
-    cwd: str
-    project_id: str
-    project_name: str
-    dismissed: bool
-
-
 def _post_json(url: str, body: dict, timeout: float = 2.0) -> tuple[object, BaseException | None]:
     """POST ``body`` to ``url``: (document, None), or (None, the exception) on any failure."""
     try:
@@ -389,7 +340,7 @@ def _post_json(url: str, body: dict, timeout: float = 2.0) -> tuple[object, Base
         return None, exc
 
 
-def locate(notice, cwd: str) -> tuple[_Place | None, str]:
+def locate(notice, cwd: str) -> tuple[_brief.Place | None, str]:
     """Locate the project for a prompt's parallel brief fetch."""
     place, outcome = _locate(notice, cwd)
     return place, notice.NOT_TRIED if isinstance(outcome, notice.ContractRefusal) else outcome
@@ -417,10 +368,10 @@ def _locate(notice, cwd: str):
     if not isinstance(project_id, str):
         return None, notice.outcome(notice.failure_reason(error) if error is not None else "error")
     dismissed = _normalize_cwd(cwd) in _load_dismissed_projects()
-    return _Place(cwd, project_id, str(answer.get("project_name") or ""), dismissed), notice.FETCHED
+    return _brief.Place(cwd, project_id, str(answer.get("project_name") or ""), dismissed), notice.FETCHED
 
 
-def fetch_memories(notice, place: _Place, *, timeout: float = 2.0) -> tuple[list | None, str]:
+def fetch_memories(notice, place: _brief.Place, *, timeout: float = 2.0) -> tuple[list | None, str]:
     """The direction-memory section as it renders now (None: not fetched) and M's result.
 
     A registered project reads its own bucket; a directory that is not one reads
@@ -438,54 +389,14 @@ def fetch_memories(notice, place: _Place, *, timeout: float = 2.0) -> tuple[list
         result = notice.outcome(notice.failure_reason(error), not_found_ok=True)
         if result != notice.FETCHED:
             return None, result
-    return core.render_direction_memories(items or [], header=MEMORY_HEADER), notice.FETCHED
+    return core.render_direction_memories(items or [], header=_brief.MEMORY_HEADER), notice.FETCHED
 
 
-def fetch_counts(notice, place: _Place):
+def fetch_counts(notice, place: _brief.Place):
     """The task-wall counts of a registered project (T); None for a directory that is not one, or on failure."""
     if not place.project_id:
         return None
     return _api_get(f"{notice.api_url()}/api/projects/{place.project_id}/task-wall/digest")
-
-
-def _build_unregistered_briefing(cwd: str, is_dismissed: bool, memory_lines: list) -> str:
-    """未注册目录的极简简报（2026-07-21 串线事故根治）。
-
-    只输出：① 身份说明 + 注册/忽略引导 + 必要的桌面命令路径；② 合法全局纪律（global/user 桶）+ 本目录
-    指纹临时桶记忆（``memory_lines``，API 按 X-Project-Dir 推导，绝不含其他项目的
-    project 记忆）。**刻意不输出** 协议与任务墙：那些是注册项目工作台内容，对无关
-    目录是噪音（事故实录：未注册目录的会话被灌入其他项目的框架文字）。"""
-    lines = []
-    lines.append("[AI Team OS] 当前目录未注册为 OS 项目 — 极简简报")
-    lines.append("")
-    if not is_dismissed:
-        dir_name = Path(cwd).name or cwd
-        lines.append("⚠️ 当前目录未注册到 AI Team OS 项目系统：")
-        lines.append(f"   {cwd}")
-        lines.append("")
-        lines.append("注册后可用任务墙/会议/报告/Dashboard 与项目隔离；不注册则本会话")
-        lines.append("仅继承全局纪律 + 本目录的临时记忆，不参与任何团队工作台。")
-        lines.append("")
-        lines.append(f"→ 用户说\"注册\"/\"是\"/\"好\" → 执行: project_create(name='{dir_name}', root_path='{cwd}')")
-        lines.append("→ 用户说\"不用\"/\"不注册\"/\"不要\" → 执行: dismiss_project_registration(cwd='" + cwd + "')")
-        lines.append("")
-    if hint := _desktop_cli_hint():
-        lines.extend([hint, ""])
-    lines.extend(memory_lines)
-    return "\n".join(lines)
-
-
-# The brief's first two lines: what every session does with OS, whatever its role
-# (the Leader rules that hold for any session; the ones about dispatching come
-# with the first dispatch, workflow_reminder.py).
-_PROTOCOL = (
-    "协议：有可交接进展用 task_memo_add 回写任务；研究、设计、分析产出用 report_save 留存；"
-    "同一方法失败 3 次换思路或上报；战术自己定，项目方向与重大架构请示用户。"
-)
-_ON_DEMAND = "任务墙与团队按需查：task_list_project（开头是全墙摘要）、/os-status；工具面见 /os-help。"
-# An API from before counts_text sends the whole digest; its first three lines are
-# the counts, under a header that announces rows the brief does not carry.
-_OPEN_TOTAL_RE = re.compile(r"未关 (\d+) 条")
 
 
 def _desktop_cli_hint() -> str:
@@ -508,42 +419,7 @@ def _desktop_cli_hint() -> str:
     return ""
 
 
-def _protocol_lines(project_name: str) -> list[str]:
-    name = _sanitize_inline(project_name)[:_QUOTE_CHARS]
-    first = f"[AI Team OS] 项目「{name}」。{_PROTOCOL}" if name else f"[AI Team OS] {_PROTOCOL}"
-    lines = [first, _ON_DEMAND]
-    if hint := _desktop_cli_hint():
-        lines.append(hint)
-    return [*lines, ""]
-
-
-def _counts_header(open_total: str) -> str:
-    """The counts block header (aiteam.loop.task_wall_engine.render_digest_counts says the same)."""
-    return f"=== 任务墙：未关 {open_total} 条（明细、最近动静与最优先 5 条用 task_list_project） ==="
-
-
-def _task_wall_lines(digest) -> list:
-    """The task-wall counts the API rendered (``counts_text``), cleaned line by line, then a blank line.
-
-    An API from before the counts sends only the whole digest: its two count
-    lines, under the counts header.
-    """
-    text = digest.get("counts_text") if isinstance(digest, dict) else None
-    if not isinstance(text, str) and isinstance(digest, dict) and isinstance(digest.get("text"), str):
-        head, *rest = digest["text"].split("\n")
-        found = _OPEN_TOTAL_RE.search(head)
-        text = "\n".join([_counts_header(found.group(1)) if found else head, *rest[:2]])
-    return _render_task_wall_digest(text) + [""]
-
-
-def _whole_brief(place: _Place, memory_lines: list, digest) -> str:
-    """The brief of a context that holds none of it yet: the same for every session of a project."""
-    if not place.project_id:
-        return _build_unregistered_briefing(place.cwd, place.dismissed, memory_lines)
-    return "\n".join(_protocol_lines(place.project_name) + _task_wall_lines(digest) + memory_lines)
-
-
-def brief_text(notice, place: _Place | None, send: str, memory_lines: list | None, digest, *,
+def brief_text(notice, place: _brief.Place | None, send: str, memory_lines: list | None, digest, *,
                source: str = "") -> str:
     """The text of what ``decide`` sends of the brief ("" for nothing).
 
@@ -554,9 +430,9 @@ def brief_text(notice, place: _Place | None, send: str, memory_lines: list | Non
     if place is None or not send:
         return ""
     if send == notice.WHOLE:
-        text = _whole_brief(place, memory_lines or [], digest)
+        text = _brief.whole(_sanitize_inline, place, memory_lines or [], digest, _desktop_cli_hint())
         return text + f"\n（本份生成于 {_stamp()}）" if source in ("resume", "fork") else text
-    return "\n".join(_hook_core().render_memory_resend(memory_lines, header=MEMORY_HEADER,
+    return "\n".join(_hook_core().render_memory_resend(memory_lines, header=_brief.MEMORY_HEADER,
                                                        changed=send == notice.CHANGED))
 
 
@@ -572,53 +448,15 @@ def with_notices(context: str, pending) -> tuple:
     return pending.user_text, context, pending.delivery_ids
 
 
-# Every OS-owned global hook lives under this runtime directory, whether the
-# command spells it as an absolute path or as ${CLAUDE_CONFIG_DIR:-...}/hooks/ai-team-os/.
-_MAIN_CHAIN_MARKER = "hooks/ai-team-os/"
-
-
-def _settings(config: Path) -> dict:
-    """A config folder's settings.json as an object; {} when missing or unreadable."""
-    core = _hook_core()
-    return (core._json_object(config / "settings.json") if core is not None else None) or {}
-
-
-def _main_chain_registered(settings: dict) -> bool:
-    """Does this config folder's settings.json register the OS main chain?"""
-    hooks = settings.get("hooks")
-    return isinstance(hooks, dict) and any(
-        _MAIN_CHAIN_MARKER in str(hook.get("command", "")).replace("\\", "/")
-        for groups in hooks.values() if isinstance(groups, list)
-        for group in groups if isinstance(group, dict)
-        for hook in group.get("hooks", []) if isinstance(hook, dict)
-    )
-
-
 def _orphan_main_chain(notice) -> bool:
-    """The plugin installed this config folder's hook chain, and the plugin is now removed or disabled.
-
-    Only an owner record saying "plugin" counts as evidence: a source owner is
-    never an orphan, and no record is unknown, not "plugin" (a source install
-    whose data directory had moved away was reported as orphaned, task
-    b7d973fd). With no data directory there is nothing to judge;
-    data_dir_missing speaks instead (docs/config-dir-compat-design.md §4.3).
-    Standard library and file reads only, independent of API reachability.
-    """
+    """chain_orphan.orphaned for this session; with no data directory there is nothing to judge:
+    data_dir_missing speaks instead (docs/config-dir-compat-design.md §4.3)."""
     try:
         cc_dir = notice.cc_config_dir()
         data_dir = notice.os_data_dir()
     except OSError:
         return False  # no data directory (data_dir_missing speaks), or no hook_core to find it
-    if not _main_chain_registered(_settings(cc_dir)):
-        return False
-    # The owner record, or for a chain installed before records existed the older
-    # machine-wide rule (hook_core.main_chain_owner).
-    core = _hook_core()
-    if core.main_chain_owner(data_dir).get("installed_by") != "plugin":
-        return False
-    # The chain has an owner while any one ai-team-os@* plugin is installed and not
-    # disabled (hook_core.enabled_plugin_installs).
-    return not core.enabled_plugin_installs(cc_dir)
+    return _sibling("chain_orphan").orphaned(_hook_core(), cc_dir, data_dir)
 
 
 def _data_dir_resolution(notice):
@@ -641,7 +479,8 @@ def _data_dir_missing_notice(notice, resolution, session_info: dict, source: str
     """
     if resolution is None or resolution.mode != "missing":
         return None
-    if not _main_chain_registered(_settings(_hook_core().cc_config_dir())):
+    core = _hook_core()
+    if not _sibling("chain_orphan").registered(core._json_object(core.cc_config_dir() / "settings.json") or {}):
         return None
     found = next((c for c in resolution.evidence if c.state == "database"), None)
     params = {"target": str(resolution.path),
@@ -783,6 +622,21 @@ def _ledger(notice, session_info: dict, source: str) -> tuple:
     return notice.fetch_ledger("cc", "SessionStart", source, session_info, timeout=2.0)
 
 
+def _save_session_facts(notice, session_id: str) -> None:
+    """Leave the service what only a process of this session knows (session_facts); never raises."""
+    if not session_id:
+        return
+    size = os.environ.get("CLAUDE_CONTEXT_SIZE", "").strip()
+    try:
+        shared = _sibling("session_facts")
+        shared.save(notice.os_data_dir(), notice.cc_config_dir(), session_id, shared.SessionFacts(
+            entrypoint=os.environ.get("CLAUDE_CODE_ENTRYPOINT", ""), tui_env=notice.tui_env(),
+            language=notice.system_language() or "", context_size=int(size) if size.isdigit() else 0,
+            project_dir=os.environ.get("CLAUDE_PROJECT_DIR", ""), cli_hint=_desktop_cli_hint()))
+    except Exception as exc:  # noqa: BLE001 - the brief must go out; the service then uses the defaults
+        sys.stderr.write(f"[aiteam-bootstrap] session facts not saved: {type(exc).__name__}: {exc}\n")
+
+
 def _gate(notice, resolution, session_info: dict, source: str) -> tuple | None:
     """The one output of a start that stops before any request (E25, E29, E06); None to go on."""
     for check in (lambda: _data_dir_missing_notice(notice, resolution, session_info, source),
@@ -823,6 +677,7 @@ def main() -> None:
 
     # On record before any request: what this start owes, should the host kill it.
     opening = notice.begin_start("cc", session_id, source)
+    _save_session_facts(notice, session_id)
     # Where is this session? Answering that is the reachability probe too.
     place, located = _locate(notice, os.getcwd().replace("\\", "/"))
     if isinstance(located, notice.ContractRefusal):
