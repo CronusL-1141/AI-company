@@ -58,17 +58,14 @@ CC_LIBRARY_FILES = {
     "hook_core.py": "共享事件处理与上下文清洗库，不是生命周期入口",
     "hook_delivery.py": "CC 事件分类投递与本机账本库，由入口调用",
     "user_notice.py": "用户提示单出口库，由入口调用",
-    "branch_claim.py": "分支认领（S5）的状态与存活判定库，由 workflow_reminder 调用；"
-                       "另带手动释放命令行，不注册为生命周期 hook",
-    "teardown_guard.py": "worktree/分支拆除评估（S4）库，由 workflow_reminder 调用，不注册为生命周期 hook",
-    "shell_lexer.py": "Bash 命令行的词法与归哪个守卫的判断（S3–S5 与看门狗共用），"
-                      "由 workflow_reminder 在武装看门狗前载入",
     "managed_paths.py": "受管目录写删的唯一链接规则库（D8 搬进 hook 目录），由版本库模块、插件自愈与主链清理调用",
     "hook_versions.py": "受管 hook 目录的版本目录、CURRENT 指针、入口桩与注册合并库（安装原子切换），由安装器调用",
     "http_hooks.py": "由 Claude Code 直接投递的 hook 的登记表与「为什么送不到」的判定，由安装器、插件自愈与"
                      "会话启动提示调用",
     "deep_review_link.py": "已不注册（服务端 cc_tool_followups 用它的解析）；更新前打开的会话重启前仍按旧注册运行它，"
                            "所以继续随包分发",
+    "workflow_reminder.py": "已不注册（守卫在服务端判定，aiteam.api.cc_tool_guard）；更新前打开的会话与 v1.19.0 桌面版"
+                            "写下的登记仍运行它，它把工具调用交给服务并打印结论，保留一个版本周期",
 }
 # The entry stub is the bytes every registered name at a chain root holds; the installers
 # write it there, it never goes into a version folder and is never registered itself.

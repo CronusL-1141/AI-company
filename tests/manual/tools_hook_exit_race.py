@@ -1,7 +1,7 @@
 """Stress a hook's process exit: run the real hook file many times at once, count crashes.
 
-A hook ends with a daemon thread just set free (workflow_reminder's watchdog is
-released as the guards answer) or still blocked in I/O (a worker past its
+A hook ends with a daemon thread just set free (as the watchdog was that
+workflow_reminder had up to v1.19.0) or still blocked in I/O (a worker past its
 deadline). On CPython 3.12 such a thread can re-take the GIL while Py_FinalizeEx
 is deleting thread states; it then reads its own freed state and the process dies
 of SIGSEGV after the hook has answered (macOS: "Python quit unexpectedly").
@@ -28,7 +28,7 @@ of dumping a crash report and putting a dialog in front of the user; --no-trap
 leaves the signals alone.
 
     python3 tests/manual/tools_hook_exit_race.py --runs 3000 --jobs 12
-    python3 tests/manual/tools_hook_exit_race.py --event PostToolUse --runs 3000 --jobs 12
+    python3 tests/manual/tools_hook_exit_race.py --event SessionStart --hook plugin/hooks/session_bootstrap.py
 
 Not a pytest module (tools_ prefix): it is a measurement, minutes long, and its
 verdict is a rate. Run it through testlock with --site local (it needs this
@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_HOOK = ROOT / "plugin" / "hooks" / "workflow_reminder.py"
+DEFAULT_HOOK = ROOT / "plugin" / "hooks" / "channel_unread.py"
 
 # The fatal signals' handler becomes libc's _exit: the process ends with the signal number as its status.
 _TRAP = """\
@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--hook", type=Path, default=DEFAULT_HOOK,
                         help="the hook file to run (a relative path is from this command's cwd)")
-    parser.add_argument("--event", default="PreToolUse", help="hook_event_name in the payload and argv[1]")
+    parser.add_argument("--event", default="UserPromptSubmit", help="hook_event_name in the payload and argv[1]")
     parser.add_argument("--runs", type=int, default=2000, help="hook processes in total")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4,
                         help="processes at once; more than the cores makes the scheduler preempt, and slows "

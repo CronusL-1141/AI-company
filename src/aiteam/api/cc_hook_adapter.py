@@ -65,6 +65,20 @@ def normalize(payload: dict) -> dict | None:
     return None if body is None else json.loads(body)
 
 
+def deny(reason: str, explanation: str) -> dict:
+    """Claude Code's output refusing a tool call: the user reads ``reason``, the model ``explanation`` too.
+
+    Claude Code shows the reason as the one red line of the refusal and hands it to the
+    model as well, so it goes out plain and without a systemMessage, which would repeat it.
+    """
+    specific = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "additionalContext": explanation}
+    if why := user_notice.valid_line(reason):
+        logger.warning("hook answer: refused without its user line (%s): %r", why, reason[:80])
+    else:
+        specific["permissionDecisionReason"] = reason
+    return replace_lone_surrogates({"hookSpecificOutput": specific})
+
+
 def render(event: str, user_lines: tuple[str, ...] = (), model_lines: tuple[str, ...] = ()) -> dict:
     """Claude Code's hook output for ``event``; {} when there is nothing to say.
 

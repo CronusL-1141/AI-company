@@ -111,6 +111,24 @@ def test_the_plugin_that_updates_itself_registers_the_same(box: Box) -> None:
     assert not http_hooks.registered_urls(static), "in both places each would run twice"
 
 
+@pytest.mark.parametrize("registered", [True, False], ids=["beside-this-release", "on-its-own"])
+def test_a_plugin_not_yet_updated_leaves_the_guards_to_the_service(box: Box, registered: bool) -> None:
+    """v1.19.0's plugin copies stand down for the scripts they find named in settings.json: one refusal a call."""
+    plugin = archive(RELEASE, box.tmp / RELEASE, "plugin") / "plugin"
+    config = box.config()
+    (box.home / ".aiteam").mkdir()
+    if registered:
+        _installed(box, config)
+    released = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    payload = _payload(box, "PreToolUse", tool_name="Bash", tool_input={"command": "git add config/.env"})
+    refused = {}
+    for command in (hook["command"] for group in released for hook in group["hooks"]):
+        done = box.run(["/bin/sh", "-c", command], config=config, stdin=json.dumps(payload),
+                       CLAUDE_PLUGIN_ROOT=str(plugin))
+        refused[command.partition("/hooks/")[2]] = done.returncode == 2
+    assert refused == {'workflow_reminder.py" PreToolUse': not registered, 'send_event.py" PreToolUse': False}
+
+
 def test_a_claude_code_without_http_hooks_gets_none_and_is_told(box: Box) -> None:
     config = box.config("cfg")
     _claude_is(box, "2.1.62")

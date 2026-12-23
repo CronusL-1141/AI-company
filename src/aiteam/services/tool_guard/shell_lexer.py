@@ -1,11 +1,11 @@
-"""A shell line as written, read the way the hook's guards read it (docs/worktree-teardown-guard-design.md §3.5,
+"""A shell line as written, read the way the tool guards read it (docs/worktree-teardown-guard-design.md §3.5,
 §4.0).
 
-Read without the disk and without a deadline. workflow_reminder loads it before arming its watchdog, which asks
-guards_due while the rest of the hook may still be loading; its walk builds on the rest, expanding what the line
-assigns and following where each command runs. What the walk knows of the line's variables comes in as `names`
-(Names); without them every reference is read as written. Standard library only, and nothing of the hook beside
-it. The hook uses it through __all__ alone (tests/unit/hooks/test_shell_lexer_boundary.py):
+Read without the disk and without a deadline: judge asks guards_due before anything else, and again for a
+judgement that ran out of time. The walk (line_walk) builds on the rest, expanding what the line assigns and
+following where each command runs. What the walk knows of the line's variables comes in as `names` (Names);
+without them every reference is read as written. Standard library only, and nothing of the package beside it.
+The package uses it through __all__ alone (tests/unit/tool_guard/test_shell_lexer_boundary.py):
   - the line as written (table four): its parts, the compound syntax open in it (Syntax), the words of a simple
     command with that syntax and redirections taken out, assignment words, heredocs, substitutions, references;
   - what a simple command runs (table three, the executor table): its runs, the shell lines it hands over and

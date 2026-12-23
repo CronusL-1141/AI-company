@@ -42,18 +42,6 @@
         ]
       }
     ],
-    "PreToolUse": [
-      {
-        "matcher": "Agent|Bash|Edit|Write|Workflow",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/workflow_reminder.py\" PreToolUse",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [

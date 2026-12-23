@@ -210,10 +210,6 @@ PROCESS_HOOKS: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("SubagentStart", "", [
         ("inject_subagent_context.py", "", 10),
     ]),
-    # The guard: only the tools it can act on.
-    ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [
-        ("workflow_reminder.py", "PreToolUse", 5),
-    ]),
     ("UserPromptSubmit", "", [
         ("context_tracker.py", "", 5),
         # 信道未读徽章。argv 显式带角色标识——身份不嗅探环境，也不用 session_id
@@ -248,15 +244,15 @@ HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "user_notice.py",  # the single exit for user-visible hook lines
     "hook_core.py",    # the one cleaner for quoted text injected into model context
     "hook_delivery.py",  # the one classified, ledgered POST to /api/hooks/event (I25)
-    "branch_claim.py",   # S5 branch claims: their store, liveness and release command
-    "teardown_guard.py",  # S4 teardown assessment: would tearing these targets down lose work
-    "shell_lexer.py",     # a Bash line as written, and which guards it is for (S3-S5, the watchdog)
     "managed_paths.py",   # the one link rule for every write and delete (design D8)
     "hook_versions.py",   # version folders, CURRENT, stubs: what the chain removal runs from beside itself
     "http_hooks.py",      # the hooks Claude Code posts to the service, and what keeps them from arriving
     # No longer registered: sessions opened before the update still run it until they
     # restart, and the service uses its parser (aiteam.api.cc_tool_followups).
     "deep_review_link.py",
+    # No longer registered either: the service judges tool calls (aiteam.api.cc_tool_guard). Sessions
+    # opened before the update still run it; it asks the service and prints the answer.
+    "workflow_reminder.py",
 )
 
 # Hooks that were retired from the manifest. Their runtime copies and settings.json
@@ -293,6 +289,7 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
 # a v1.19.0 desktop app.
 HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     *PROCESS_HOOKS,
+    ("PreToolUse", "Agent|Bash|Edit|Write|Workflow", [("workflow_reminder.py", "PreToolUse", 5)]),
     *((event, "", [("send_event.py", event, 5)]) for event in (
         "SubagentStart", "SubagentStop", "TaskCompleted", "TaskCreated", "TeammateIdle", "SessionEnd", "Stop",
         "PostCompact", "WorktreeRemove")),
@@ -300,7 +297,9 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("PostToolUse", "*", [("agent_watermark.py", "post-tool", 5)]),
     ("PostToolUse", "mcp__ai-team-os__report_save", [("deep_review_link.py", "", 5)]),
 ]
-HOOK_SCRIPTS: tuple[str, ...] = (*PROCESS_HOOK_SCRIPTS, "deep_review_link.py")
+HOOK_SCRIPTS: tuple[str, ...] = tuple(
+    dict.fromkeys(script for _e, _m, entries in HOOK_SURFACE for script, _a, _t in entries)
+)
 
 # Slash commands retired from plugin/commands/. The installers no longer decide by this
 # list: the asset ledger (plugin/config/asset-ledger.json, design D6) records every

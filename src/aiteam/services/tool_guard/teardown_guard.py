@@ -1,22 +1,17 @@
-#!/usr/bin/env python3
 """Worktree teardown assessment (S4): would tearing these down lose work git cannot get back?
 
-workflow_reminder reads the Bash command line and hands over what it would tear
-down: worktree directories (`git worktree remove`, a recursive `rm`) and refs
-(`git branch -d/-D`, `git update-ref -d`), each with the directory it runs in.
-This module asks git, read-only, whether any of that is the only copy of some
-work, and answers with a verdict; the hook prints it and exits.
-
-The caller owns the process: its read-only git runner (capped by the hook's
-deadline) and the deadline itself come in as arguments. The runner returns
-(code, stdout); DID_NOT_RUN means the probe never completed, any other non-zero
-code means git ran and said no.
+teardown_plan reads the command line and hands over what it would tear down: worktree
+directories (`git worktree remove`, a recursive `rm`) and refs (`git branch -d/-D`,
+`git update-ref -d`), each with the directory it runs in. This module asks git,
+read-only, whether any of that is the only copy of some work.
 
 Design: docs/worktree-teardown-guard-design.md.
 
 Entry point:
-  assess(teardowns, deletions, git=..., deadline=..., budget_s=..., note=...) -> verdict dict
+  assess(look, teardowns, deletions, ...) -> advisories; raises RefusedError when work would be lost
 """
+
+from __future__ import annotations
 
 import codecs
 import os
@@ -24,10 +19,12 @@ import re
 import shlex
 import stat
 import time
+import unicodedata
 from collections.abc import Iterator
 from typing import NamedTuple
 
-DID_NOT_RUN = -1  # the runner's code for a probe that never completed (workflow_reminder._GIT_UNAVAILABLE)
+from aiteam.services.tool_guard.look import DID_NOT_RUN, Look
+from aiteam.services.tool_guard.verdicts import Host, Limit, Refusal, RefusedError
 
 # ── S4 criterion: git reachability, NOT "did this land on the default branch" ──
 #
@@ -157,8 +154,6 @@ def _norm_ref(name: str) -> str:
     the orphan set empty for every branch - a blanket false allow. Folding wide
     can only over-exclude, i.e. over-block, which is the safe direction.
     """
-    import unicodedata
-
     return unicodedata.normalize("NFC", name).casefold()
 
 
@@ -322,7 +317,7 @@ def _scan(path: str, enter, check=_no_check) -> Iterator[os.DirEntry]:
     """Every entry under `path`, each directory read lazily; a subdirectory is entered when `enter(entry)`.
 
     `check(stage)` runs before every directory is opened and every entry is read,
-    so a slow mount answers to the hook's one deadline. Raises
+    so a slow mount answers to the judgement's one deadline. Raises
     _TooManyEntriesError at the entry past _WALK_LIMIT, having read no further;
     an unreadable directory raises OSError.
     """
@@ -505,7 +500,7 @@ def _path_is_inside(child: str, parent: str) -> bool:
 
 
 class Deletion(NamedTuple):
-    """A ref the command line deletes, as workflow_reminder plans it."""
+    """A ref the command line deletes, as teardown_plan plans it."""
 
     cwd: str  # the directory the deletion runs in
     ref: str  # the doomed full refname
@@ -520,25 +515,38 @@ class Deletion(NamedTuple):
 _TIMEOUT_MANUAL = "请本人在终端用 git status / git log 确认没有会丢的改动后手动操作，不要重放这条被拦的命令。"
 
 
-def _timeout_head(budget_s: float) -> str:
+def _timeout_head(host: Host, limit: Limit) -> str:
     return (
         "[OS BLOCK] 拒绝本次 worktree/分支拆除：安全评估超时——本 hook 必须在 "
-        f"Claude Code 的 5 秒上限内答复，{budget_s:.1f} 秒预算内没评估完，已按拦截处理。"
+        f"{host.name} 的 {limit.host_s:g} 秒上限内答复，{limit.answer_s:.1f} 秒预算内没评估完，已按拦截处理。"
     )
 
 
-def planning_timeout(budget_s: float, stage: str) -> str:
-    """The timeout message for a deadline reached while the command line was still being read."""
-    return (f"{_timeout_head(budget_s)}读命令行、核对目录时就用完了预算（命令太长或磁盘太慢）。"
-            f"{_TIMEOUT_MANUAL}（卡在：{stage}）")
+def _because(why: str) -> str:
+    """What made the line a teardown, for a timeout message ("" when nothing was said)."""
+    return f"判为拆除的依据：{why}。" if why else ""
 
 
-class _BlockedError(Exception):
-    """A verdict to block: raised where it is reached, so nothing after it is probed."""
+def out_of_time(stage: str, why: str) -> RefusedError:
+    """The refusal of a teardown whose judgement never answered: it sat in one step (`stage`) past the limit."""
+    return refuse(f"[OS BLOCK] 拒绝本次 worktree/分支拆除：安全评估超时（卡在：{stage}），已按拦截处理。"
+                  f"请本人在终端确认后手动操作，不要重放这条被拦的命令。{_because(why)}", _object_of(stage), TIMEOUT)
 
-    def __init__(self, message: str, target: str, variant: str):
-        super().__init__(message)
-        self.message, self.target, self.variant = message, target, variant
+
+def planning_timeout(host: Host, limit: Limit, stage: str, why: str) -> RefusedError:
+    """The refusal when the deadline passes while the command line is still being read."""
+    return refuse(f"{_timeout_head(host, limit)}读命令行、核对目录时就用完了预算（命令太长或磁盘太慢）。"
+                  f"{_TIMEOUT_MANUAL}（卡在：{stage}）{_because(why)}", _object_of(stage), TIMEOUT)
+
+
+def _object_of(stage: str) -> str:
+    """What a step was about, for the user's line ("列出目录 <path>" -> the path)."""
+    return stage.split(" ", 1)[-1][-32:]
+
+
+def refuse(message: str, target: str, variant: str) -> RefusedError:
+    """The refusal of a teardown: raised where it is reached, so nothing after it is probed."""
+    return RefusedError(Refusal(message, "blocked_teardown", {"target": target}, variant))
 
 
 class _Where(NamedTuple):
@@ -554,8 +562,8 @@ _LOCATE = ["rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--gi
            "--show-toplevel", "--symbolic-full-name", "HEAD"]
 
 
-def _paste_line(command: str) -> str:
-    return f"本人确认要放弃时，可在自己的终端执行（Claude 不要执行）：{command}"
+def _paste_line(host: Host, command: str) -> str:
+    return f"本人确认要放弃时，可在自己的终端执行（{host.model} 不要执行）：{command}"
 
 
 def _git_prefix(where: _Where, fallback: str) -> str:
@@ -567,12 +575,12 @@ def _git_prefix(where: _Where, fallback: str) -> str:
     return f"git -C {shlex.quote(fallback)}"
 
 
-def _ref_paste(cwd: str, ref: str, verb: str) -> str:
+def _ref_paste(host: Host, cwd: str, ref: str, verb: str) -> str:
     name = ref.split("/", 2)[-1]
     if verb == "删除引用":
-        return _paste_line(f"git -C {shlex.quote(cwd)} update-ref -d {shlex.quote(ref)}")
+        return _paste_line(host, f"git -C {shlex.quote(cwd)} update-ref -d {shlex.quote(ref)}")
     remote = " -r" if ref.startswith("refs/remotes/") else ""
-    return _paste_line(f"git -C {shlex.quote(cwd)} branch -D{remote} {shlex.quote(name)}")
+    return _paste_line(host, f"git -C {shlex.quote(cwd)} branch -D{remote} {shlex.quote(name)}")
 
 
 def _suffix_hits(paths: list[str], suffix: str, fold: bool) -> list[str]:
@@ -614,13 +622,11 @@ def _worktrees_named(paths: list[str], operand: str, path: str, check=_no_check)
 
 
 class Assessment:
-    """One command line's teardown targets, judged with the caller's git runner and deadline."""
+    """One command line's teardown targets, judged through the caller's Look."""
 
-    def __init__(self, git, deadline: float | None = None, budget_s: float = 3.5, note=None):
-        self._run = git
-        self._note = note or (lambda stage: None)  # told every step, for a caller answering before this does
-        self.deadline = deadline
-        self.budget_s = budget_s
+    def __init__(self, look: Look, host: Host, limit: Limit, why: str = ""):
+        self.look, self.host, self.limit = look, host, limit
+        self.why = why  # what made the line a teardown, for the timeout message
         self.n_targets = 0
         self.steps: list[tuple[str, float, int]] = []  # (probe, seconds, code), for the timeout message
         self.stage = ""  # what the assessment was doing last, for the timeout message
@@ -633,34 +639,27 @@ class Assessment:
     def git(self, step: str, args: list[str], cwd: str, timeout: float = 5.0,
             stdin_text: str | None = None) -> tuple[int, str]:
         self.stage = f"git {step}（{cwd}）"
-        self._note(self.stage)
         started = time.monotonic()
-        if stdin_text is None:
-            code, out = self._run(args, cwd=cwd, timeout=timeout)
-        else:
-            code, out = self._run(args, cwd=cwd, timeout=timeout, stdin_text=stdin_text)
+        code, out = self.look.git(args, cwd, timeout=timeout, stdin_text=stdin_text)
         self.steps.append((step, time.monotonic() - started, code))
         return code, out
 
-    def _remaining(self) -> float | None:
-        return None if self.deadline is None else self.deadline - time.monotonic()
-
     def check_deadline(self, target: str = "") -> None:
-        """S4 ran out of the process budget: block instead of being killed mid-probe.
+        """S4 ran out of its time: block instead of answering after the host has given up.
 
-        Being killed by Claude Code at 5s is not a neutral outcome - the tool then
-        runs unassessed, which is exactly the silent false ALLOW the asymmetry rule
-        above forbids. Reaching the deadline is "cannot determine", so it blocks.
+        A host that gets no answer in time runs the tool unassessed, which is exactly
+        the silent false ALLOW the asymmetry rule above forbids. Reaching the deadline
+        is "cannot determine", so it blocks.
 
         `n_targets` is how many distinct worktrees/refs the command tears down. With
         only one, splitting the command cannot help - git itself is too slow to be
         assessed in time - so the way out is a manual check, not a retry. The
         message says what the machine was doing: its load and every probe's time.
         """
-        remaining = self._remaining()
+        remaining = self.look.remaining()
         if remaining is None or remaining > 0:
             return
-        head = _timeout_head(self.budget_s)
+        head = _timeout_head(self.host, self.limit)
         if self.n_targets <= 1:
             message = f"{head}这条命令只拆一个目标仍然超时，git 或磁盘本身太慢，分批也过不去。{_TIMEOUT_MANUAL}"
         else:
@@ -669,12 +668,12 @@ class Assessment:
                 "请分批拆除：每条命令只带一两个 worktree 或分支，逐批重试；"
                 f"若只带一个仍超时，说明 git 或磁盘本身太慢，{_TIMEOUT_MANUAL}"
             )
-        raise _BlockedError(f"{message}{self._timing(target)}", target or "worktree", TIMEOUT)
+        raise refuse(f"{message}{self._timing(target)}{_because(self.why)}", target or "worktree", TIMEOUT)
 
     def at(self, stage: str, target: str = "") -> None:
         """Note what the assessment is doing (for a timeout message), then check the deadline."""
         self.stage = stage
-        self._note(stage)
+        self.look.note(stage)
         self.check_deadline(target)
 
     def _timing(self, target: str) -> str:
@@ -874,7 +873,7 @@ class Assessment:
     def _branch_note(self, target: str, where: _Where) -> str:
         """The advisory on an attached worktree: the branch survives, and whether it is the last reference."""
         branch = where.head.removeprefix("refs/heads/")
-        remaining = self._remaining()
+        remaining = self.look.remaining()
         if remaining is not None and remaining < _ADVISORY_RESERVE_S:
             return (
                 f"HEAD 附着在分支「{branch}」上，移除 worktree 不会删除该分支；"
@@ -911,7 +910,7 @@ class Assessment:
             code, out = self.git("worktree list", ["worktree", "list", "--porcelain"], cwd)
             self.check_deadline(operand)
             if code == DID_NOT_RUN:
-                raise _BlockedError(
+                raise refuse(
                     f"[OS BLOCK] 拒绝删除 worktree {operand}：git 探测无法完成（git 不可用/超时），"
                     f"无法确认它指向哪个 worktree。{_MANUAL}", operand, UNVERIFIED)
             self._worktree_lists[key] = (
@@ -927,12 +926,12 @@ class Assessment:
         """
         targets: list[tuple[str, str]] = []
         for cwd, operand in removals:
-            typed = operand  # as git gets it: the shell has expanded `~` already (workflow_reminder)
+            typed = operand  # as git gets it: the shell has expanded `~` already (teardown_plan)
             path = os.path.abspath(os.path.join(cwd, typed))
             listed = self._worktree_paths(cwd, operand)
             self.at(f"检查目录 {cwd}", operand)
             if listed is None and not os.path.isdir(cwd):
-                raise _BlockedError(
+                raise refuse(
                     f"[OS BLOCK] 拒绝删除 worktree {operand}：执行目录 {cwd} 在评估时还不存在，"
                     f"无法确认它指向哪个 worktree。{_MANUAL}", operand, UNVERIFIED)
             check = lambda stage, op=operand: self.at(stage, op)  # noqa: E731
@@ -941,7 +940,7 @@ class Assessment:
             if not found and not _PLAIN_OPERAND_RE.fullmatch(operand):
                 # Resolved to nothing, but the word still carries shell syntax: what git gets
                 # is not what was read, so git may well find a worktree in it.
-                raise _BlockedError(
+                raise refuse(
                     f"[OS BLOCK] 拒绝删除 worktree {operand}：解析不出它指向哪个 worktree"
                     f"（操作数里还带着 shell 语法），无法确认它没有未提交工作。请写成单独的字面路径。{_MANUAL}",
                     operand, UNVERIFIED)
@@ -969,8 +968,9 @@ class Assessment:
             if reason:
                 command = (f"rm -rf {shlex.quote(target)}" if via.startswith("用 rm")
                            else f"{_git_prefix(where, target)} worktree remove --force {shlex.quote(target)}")
-                raise _BlockedError(
-                    f"[OS BLOCK] 拒绝{via} {target}：{reason}。{_KEEP_ADVICE}{_MANUAL}{_paste_line(command)}",
+                raise refuse(
+                    f"[OS BLOCK] 拒绝{via} {target}：{reason}。{_KEEP_ADVICE}{_MANUAL}"
+                    f"{_paste_line(self.host, command)}",
                     target, _teardown_variant(reason),
                 )
             if kept:
@@ -1011,11 +1011,11 @@ class Assessment:
                 groups.setdefault(common[where], []).append(deletion)
         return groups
 
-    def _blocked_ref(self, deletion: Deletion, reason: str) -> _BlockedError:
+    def _blocked_ref(self, deletion: Deletion, reason: str) -> RefusedError:
         advice = "先合并或推送备份；" if deletion.verb != "删除引用" else "先给这些 commit 留一个分支或 tag；"
-        return _BlockedError(
+        return refuse(
             f"[OS BLOCK] 拒绝{deletion.verb} {deletion.name}：{reason}。{advice}{_MANUAL}"
-            f"{_ref_paste(deletion.cwd, deletion.ref, deletion.verb)}",
+            f"{_ref_paste(self.host, deletion.cwd, deletion.ref, deletion.verb)}",
             deletion.name, _teardown_variant(reason),
         )
 
@@ -1049,18 +1049,14 @@ class Assessment:
         return settled - probed
 
     @staticmethod
-    def _stored(items: list[Deletion], refs: list[str], skip: set[str]) -> list[tuple[Deletion, list[str]]]:
-        """Each deletion with every stored ref its name may stand for, folded wide (one ref too
-        many can only block); a ref that does not exist cannot lose anything."""
-        stored: list[tuple[Deletion, list[str]]] = []
-        seen: set[str] = set(skip)
+    def _stored(items: list[Deletion], refs: dict[str, list[str]], skip: set[str]
+                ) -> list[tuple[Deletion, list[str]]]:
+        """Each deletion with every stored ref its name may stand for (`refs`, by folded name: one ref
+        too many can only block); a ref that does not exist cannot lose anything."""
+        doomed: dict[str, Deletion] = {}
         for item in items:
-            key = _norm_ref(item.ref)
-            matches = [ref for ref in refs if _norm_ref(ref) == key] if key not in seen else []
-            seen.add(key)
-            if matches:
-                stored.append((item, matches))
-        return stored
+            doomed.setdefault(_norm_ref(item.ref), item)
+        return [(item, refs[key]) for key, item in doomed.items() if key not in skip and key in refs]
 
     def _repo_deletions(self, repository: str, items: list[Deletion], forced: set[str]) -> None:
         """One repository's doomed refs: one listing, one joint rev-list, attribution only on a finding."""
@@ -1077,8 +1073,12 @@ class Assessment:
 
         doomed = {_norm_ref(item.ref) for item in items}
         prefixes = tuple(ns + "/" for ns in _REACHABILITY_REF_NAMESPACES)
-        keep = [ref for ref in refs if ref.startswith(prefixes) and _norm_ref(ref) not in doomed]
-        probed = self._stored(items, refs, left_to_git)
+        by_name: dict[str, list[str]] = {}
+        for ref in refs:
+            by_name.setdefault(_norm_ref(ref), []).append(ref)
+        keep = [ref for name, spelled in by_name.items() if name not in doomed
+                for ref in spelled if ref.startswith(prefixes)]
+        probed = self._stored(items, by_name, left_to_git)
         if not probed:
             return
         determined, orphans = self._unreached(cwd, [ref for _item, stored in probed for ref in stored], keep)
@@ -1105,35 +1105,20 @@ class Assessment:
                                   for target, where in attached]
 
 
-def assess(
-    teardowns: list[tuple[str, str]],
-    deletions: list[tuple[str, str, str, bool]],
-    *,
-    removals: list[tuple[str, str]] = (),
-    git,
-    deadline: float | None = None,
-    budget_s: float = 3.5,
-    note=None,
-) -> dict:
-    """Judge one command line's teardown targets.
+def assess(look: Look, teardowns: list[tuple[str, str]], deletions: list[tuple[str, str, str, bool]], *,
+           removals: list[tuple[str, str]] = (), host: Host, limit: Limit, why: str = "") -> list[str]:
+    """Judge one command line's teardown targets: the advisories of a pass, or RefusedError on the first loss found.
 
     `teardowns`: (directory, how it is being torn down); `removals`: (directory
     `git worktree remove` runs in, operand as written), resolved here the way git
     resolves it; `deletions`: (directory the deletion runs in, doomed full refname,
-    how the message names it, a plain `-d`). Returns {"block": None or {"message",
-    "target", "variant"}, "advisories": [...]}; the first block found ends the
-    assessment, like the exit it turns into. `note(stage)`, when given, hears every
-    step as it starts (the hook's watchdog says where it stuck).
+    how the message names it, a plain `-d`). `why`: what made the line a teardown.
     """
-    run = Assessment(git, deadline, budget_s, note)
+    run = Assessment(look, host, limit, why)
     planned = [Deletion(*deletion) for deletion in deletions]
     run.n_targets = len({os.path.realpath(t) for t, _ in teardowns}) + len(removals) + len(
         {(os.path.realpath(d.cwd), _norm_ref(d.ref)) for d in planned}
     )
-    try:
-        attached = run.teardowns(list(teardowns) + run.removal_targets(list(removals)))
-        run.deletions(planned)
-    except _BlockedError as blocked:
-        return {"block": {"message": blocked.message, "target": blocked.target,
-                          "variant": blocked.variant}, "advisories": []}
-    return {"block": None, "advisories": run.notes(attached)}
+    attached = run.teardowns(list(teardowns) + run.removal_targets(list(removals)))
+    run.deletions(planned)
+    return run.notes(attached)

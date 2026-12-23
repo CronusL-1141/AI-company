@@ -121,11 +121,8 @@ EXEMPT: dict[tuple[str, str, str], str] = {
      "main|_tree_size|_purge|remove_data_dirs|_write_install_state|create_app", "judge|write"):
         "数据目录：安装路径与安装状态记录、卸载时的数据目录（大小、旧链接、删除）、"
         "显式 AITEAM_DATA_DIR 的创建（5160c89c）",
-    ("*hooks/user_notice.py|*hooks/permission_denied_recovery.py|*hooks/pre_compact_save.py"
-     "|*hooks/workflow_reminder.py", "*", "write"):
+    ("*hooks/user_notice.py|*hooks/permission_denied_recovery.py|*hooks/pre_compact_save.py", "*", "write"):
         "hook 自己在数据目录里的状态文件；配置目录只读来报告会话属于哪个目录（0daeae48 划界）",
-    ("*hooks/branch_claim.py", "_replace_if_unchanged", "write"):
-        "S5 分支认领账本写在数据目录（os_data_dir）；配置目录只读 sessions 登记判宿主进程死活（3adfedf9）",
     ("src/aiteam/runtime/listeners.py", "_link_target", "judge"):
         "读 /proc 下进程文件描述符的链接目标，找 API 的监听进程，不是受管目录（c064a433）",
     ("src/aiteam/runtime/center.py", "read_registration", "judge"):
@@ -135,7 +132,7 @@ EXEMPT: dict[tuple[str, str, str], str] = {
     ("src/aiteam/api/codex_launch_binding.py", "_owned_directory|_read_endpoint", "judge"):
         "只读本次显式拉起的临时 Unix 套接字。分别核对目录、Codex 发布的链接及实际套接字的属主和 inode，"
         "与配置目录里的受管副本无关（17666122）",
-    ("*hooks/teardown_guard.py", "_link_note|_real_dir|_tally|_describe|_Holdings", "judge"):
+    ("src/aiteam/services/tool_guard/teardown_guard.py", "_link_note|_real_dir|_tally|_describe|_Holdings", "judge"):
         "S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；"
         "判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7）",
     ("src/aiteam/cli/commands/external_exec_cmd.py|src/aiteam/feedback/service.py"

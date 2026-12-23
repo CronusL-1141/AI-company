@@ -3,7 +3,7 @@
 ``GET /api/projects/{id}/task-wall`` sorted every open task by score and then cut
 the page. Only pending tasks score above 0, so with more pending tasks than the
 limit every running and blocked task fell off the page: the session briefing
-(limit=20), workflow_reminder (20), task_list_project (50) and the Dashboard (50)
+(limit=20), the dispatch reminder (20), task_list_project (50) and the Dashboard (50)
 never showed one. Reproduced 2026-09-29 on the real wall: 57 pending, 21 running
 and 4 blocked, and every limited read returned pending rows only.
 """

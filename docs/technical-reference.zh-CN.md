@@ -6,7 +6,7 @@
 
 ## 系统架构
 
-概览：**127** 个 MCP 工具 · **292** 个 REST 端点 · **24** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **48** 项红线机检不变量。
+概览：**127** 个 MCP 工具 · **293** 个 REST 端点 · **24** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **48** 项红线机检不变量。
 
 ```text
 Claude Code native agents -> CC MCP / hook adapter    \
@@ -31,9 +31,9 @@ Layer 1: Storage          — SQLite（WAL 日志）· PostgreSQL 支持在路�
 
 Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一个 OS 供数。Codex 适配器位于 `plugin/harness/codex/`，观测入口必须与匹配的 helper 模块一同安装。下方事件映射只描述 Claude Code 适配器。
 
-## Hook 系统（10 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
+## Hook 系统（9 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
 
-`POST` 表示不起进程：由 Claude Code 把事件直接发给本机服务（`/api/hooks/cc`），并显示返回的内容。需要 Claude Code 2.1.63 或更高版本；版本更低时这些事件不会被记录，安装器和会话启动都会提示。服务不在时也必须能回答的部分仍然走脚本。开了 Claude Code 沙箱的话，在 `sandbox.network.allowedDomains` 里加上 `"127.0.0.1"`。
+`POST` 表示不起进程：由 Claude Code 把事件直接发给本机服务（`/api/hooks/cc`），并显示返回的内容。需要 Claude Code 2.1.63 或更高版本；版本更低时这些事件不会被记录，安装器和会话启动都会提示。服务不在时 `POST` 也不作判定：守卫放行所有命令。开了 Claude Code 沙箱的话，在 `sandbox.network.allowedDomains` 里加上 `"127.0.0.1"`。
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
@@ -42,8 +42,7 @@ SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
                    - 每次启动都不同的时间戳，避免 Claude Code 连同提示行整批去重
 SubagentStart    → inject_subagent_context.py, POST - 注入子 Agent OS 规则（2-Action 等）
 SubagentStop     → POST                          - 记录子 Agent 生命周期事件
-PreToolUse       → workflow_reminder.py (Agent/Bash/Edit/Write/Workflow), POST
-                   - Workflow 追踪提醒 + 事件转发
+PreToolUse       → POST                          - 记录工具调用；拦下会丢掉工作或带出机密的命令（拆掉还有未保存工作的 worktree 或分支、提交到别的会话占用的分支、`git add` 敏感文件）；提醒危险命令、派工与 Workflow
 PostToolUse      → POST                          - 记录工具调用；深扫报告存好后关联到它的记录；前台子 agent 返回时标上下文水位与复用建议；子 agent 越过交接线时提示它写交接 memo
 PostToolUseFailure → POST                        - 工具调用失败或被打断时收尾活动记录（状态记为 error）
 TaskCompleted    → POST                          - 记录 CC 任务完成（只观测）
@@ -101,7 +100,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（292 条路由）
+│   ├── api/           — FastAPI REST 端点（293 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

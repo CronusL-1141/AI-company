@@ -3,15 +3,13 @@
 On CPython 3.12 a daemon thread that takes the GIL back while Py_FinalizeEx is
 deleting thread states reads its own freed state: the process dies of SIGSEGV
 after the hook has answered, and macOS shows "Python quit unexpectedly". The
-report that started this (12-12) is workflow_reminder on a PreToolUse Bash call:
-its watchdog, set free as the guards answer, about 60 µs before the end. The
-crash needs that thread to stall inside a window a few instructions wide, so it
-shows only now and then (tests/manual/tools_hook_exit_race.py measures the rate);
-its precondition shows on every run, and that is what these tests pin. A probe
-registered with atexit lists the threads alive when the teardown starts: the
-list must be empty (the watchdog is stood down and joined at exit), or the
-teardown must not happen at all (a hook whose fetch may outlive its answer ends
-through hook_core.run_and_exit: os._exit once stdout and stderr are flushed).
+report that started this (12-12) is a guard's watchdog thread, set free about 60 µs
+before the end. The crash needs that thread to stall inside a window a few
+instructions wide, so it shows only now and then (tests/manual/tools_hook_exit_race.py
+measures the rate); its precondition shows on every run, and that is what these
+tests pin. A probe registered with atexit lists the threads alive when the
+teardown starts: with a fetch that outlived the answer the teardown must not
+happen at all (hook_core.run_and_exit: os._exit once stdout and stderr are flushed).
 
 Real hook files in fresh interpreters, an isolated HOME, and for the workers an
 API that answers the one request production sends with 200 and then sends its
@@ -37,7 +35,7 @@ from testlib import serve_in_background
 
 from aiteam.types import PendingRequest
 
-from ._notice_fakes import PLUGIN_HOOKS, REFUSED_URL, ROOT, hook_env
+from ._notice_fakes import PLUGIN_HOOKS, ROOT, hook_env
 
 CODEX_HOOKS = ROOT / "plugin" / "harness" / "codex" / "hooks"
 TEARDOWN = "[teardown] alive="
@@ -182,65 +180,6 @@ def dripping_api():
         thread.join()
 
 
-# The call in the 12-12 crash report: a read-only Bash line, which no guard judges and no reminder answers.
-def _bash_call(cwd: Path) -> dict:
-    return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "exit-1", "cwd": str(cwd),
-            "tool_input": {"command": "sed -n 148,162p src/terms.ts; grep -n sameValue -A 3 src/places.ts"}}
-
-
-class TestWorkflowReminderWatchdog:
-    HOOK = PLUGIN_HOOKS / "workflow_reminder.py"
-
-    def test_the_crash_reports_call_joins_the_watchdog_before_the_teardown(self, tmp_path, home):
-        status, out, alive = _run_probed(tmp_path, self.HOOK, ["PreToolUse"], _bash_call(home),
-                                         _env(home, REFUSED_URL))
-        assert (status, out) == (0, "")
-        assert alive == [], f"the interpreter tore down with {alive} alive"
-
-    def test_the_plugin_copys_yield_joins_the_watchdog_first(self, tmp_path, home):
-        """The sentinel comes first and raises SystemExit, so the interpreter ends this run: the watchdog,
-        armed before the sentinel, is stood down and joined before the teardown starts."""
-        command = '"/usr/bin/python3" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/ai-team-os/workflow_reminder.py"'
-        (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": command + " PreToolUse"}]}]}}),
-            encoding="utf-8")
-        env = _env(home, REFUSED_URL, CLAUDE_PLUGIN_ROOT=str(ROOT / "plugin"), CLAUDE_CONFIG_DIR=str(home / ".claude"))
-        status, out, alive = _run_probed(tmp_path, self.HOOK, ["PreToolUse"], _bash_call(home), env)
-        assert (status, out) == (0, "")
-        assert alive == [], "the yield ends through the interpreter, with the watchdog already gone"
-
-    def test_an_exit_while_the_watchdog_answers_ends_with_its_answer(self, tmp_path):
-        """The watchdog has taken the write right when the interpreter exits: the exit-time stand_down waits
-        for it, and its own os._exit (in _watch's finally) ends the process with its answer and code."""
-        script = tmp_path / "fired.py"
-        script.write_text(_WATCHDOG_FIRED, encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(script), str(self.HOOK)], text=True, capture_output=True,
-                              timeout=20)  # a stand_down that waits for nothing never ends: this fails it
-        assert (proc.returncode, proc.stdout) == (2, "answered"), proc.stderr
-        assert proc.stderr.startswith("[exit]"), proc.stderr
-        assert "[after retire]" not in proc.stderr, "the process went on past the watchdog's answer"
-
-
-# The watchdog fires at once; its answer waits until the main thread is in its exit handlers, so the one that
-# stands the watchdog down (registered by arm) runs while the watchdog holds the write right.
-_WATCHDOG_FIRED = """\
-import atexit, importlib.util, os, sys, threading, time
-
-spec = importlib.util.spec_from_file_location("workflow_reminder", sys.argv[1])
-wr = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(wr)
-atexit.register(lambda: os.write(2, b"[after retire]"))  # atexit is LIFO: this one runs after arm's
-exiting = threading.Event()
-watchdog = wr._Watchdog()
-watchdog._answer = lambda: (exiting.wait(10), time.sleep(0.2), (b"answered", b"", 2))[-1]
-watchdog.arm(time.monotonic())
-atexit.register(lambda: (os.write(2, b"[exit]"), exiting.set()))  # and this one before it
-while not watchdog._fired:
-    time.sleep(0.001)
-sys.exit(0)
-"""
-
-
 _TASK_ID = "6d1f3c2a-5b7e-4f80-9a41-2c3d4e5f6a7b"
 _WORKERS = {
     "cc-unread": (PLUGIN_HOOKS / "channel_unread.py", ["leader-cc"], {}, _pending_for("cc", "leader-cc")),
@@ -317,7 +256,7 @@ def test_run_and_exit_keeps_the_status_and_flushes(tmp_path, case):
     assert ("Traceback" in proc.stderr) == (case == "raises"), proc.stderr
 
 
-# ── every hook that starts a thread ends through run_and_exit or joins it ───
+# ── every hook that starts a thread ends through run_and_exit ───────────────
 
 
 def _imports_threading(tree: ast.Module) -> bool:
@@ -332,24 +271,17 @@ def _script_entry(tree: ast.Module) -> ast.If | None:
     return blocks[-1] if blocks else None
 
 
-# Hooks whose one thread can always be stood down: it is joined at interpreter exit instead
-# (TestWorkflowReminderWatchdog shows it gone when the teardown starts).
-_JOINED_AT_EXIT = {"plugin/hooks/workflow_reminder.py"}
-
-
 def _names(node: ast.AST) -> set:
     """Every name, attribute and imported name under ``node``."""
     names = {sub.attr if isinstance(sub, ast.Attribute) else getattr(sub, "id", None) for sub in ast.walk(node)}
     return names | {alias.name for sub in ast.walk(node) if isinstance(sub, ast.ImportFrom) for alias in sub.names}
 
 
-def test_every_hook_that_starts_a_thread_ends_through_run_and_exit_or_joins_it():
+def test_every_hook_that_starts_a_thread_ends_through_run_and_exit():
     ends = {}
     for path in sorted([*PLUGIN_HOOKS.glob("*.py"), *CODEX_HOOKS.glob("*.py")]):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         entry, name = _script_entry(tree), path.relative_to(ROOT).as_posix()
         if entry is not None and _imports_threading(tree):
-            ends[name] = ("atexit" in _names(tree) if name in _JOINED_AT_EXIT
-                          else "run_and_exit" in _names(entry))
-    assert _JOINED_AT_EXIT <= ends.keys(), "a hook listed as joining its thread no longer starts one"
+            ends[name] = "run_and_exit" in _names(entry)
     assert all(ends.values()), {path: ok for path, ok in ends.items() if not ok}

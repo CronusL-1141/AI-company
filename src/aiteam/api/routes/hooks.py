@@ -13,23 +13,25 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aiteam.api import background_jobs, cc_config_scope, cc_hook_adapter, cc_tool_followups, hook_ingest
+from aiteam.api import background_jobs, cc_config_scope, cc_hook_adapter, cc_tool_followups, cc_tool_guard, hook_ingest
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.contract import declared_answer
 from aiteam.api.deps import get_hook_translator, get_repository
 from aiteam.api.hook_copies import HookEntry
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
-from aiteam.api.middleware import note_hook_ingest
+from aiteam.api.middleware import database_slot, note_hook_ingest
 from aiteam.clock import utc_now
-from aiteam.hooks import agent_watermark
+from aiteam.hooks import agent_watermark, workflow_reminder
 from aiteam.paths import DEFAULT_DATA_DIR
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.tool_guard.verdicts import Limit
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.text_safety import clean_text
@@ -327,25 +329,89 @@ async def receive_claude_code_hook(
     handled the same way, without a receipt. Whatever goes wrong is logged and counted
     ("failed" in ``GET /api/hooks/ingest-stats``), and the answer is still an empty
     object: an error status would only put a red line in the user's session.
+
+    A tool about to run is judged first and foremost (``cc_tool_guard``): see ``_before_a_tool``.
     """
     payload = await _raw_payload(request)
     if payload is None:
         return {}
+    if payload["hook_event_name"] == cc_tool_guard.EVENT:
+        return await _before_a_tool(payload, request, translator)
+    with _counted("database"):
+        async with database_slot(request):
+            return await _received(payload, request, translator)
+    return {}
+
+
+# How long an answer about a tool waits for the event to be on record, from its arrival. The
+# next event of the call then finds it there; a database that is slower is not waited for.
+_RECORD_WAIT_S = 4.0
+_recording: set[asyncio.Task[None]] = set()
+
+
+async def _before_a_tool(payload: dict, request: Request, translator: HookTranslator) -> dict:
+    """Judge the tool call and record it, side by side: a busy database must not hold up the judgement."""
+    loop = asyncio.get_running_loop()
+    arrived = loop.time()
+    folder = await hook_ingest.folder_of(payload)
+    output: dict = {}
+    with cc_config_scope.bound(folder):
+        recording = asyncio.create_task(_record(payload, request, translator, folder))
+        _recording.add(recording)  # it may outlive this request, and the loop keeps no hold of it
+        recording.add_done_callback(_recording.discard)
+        with _counted("tool guard"):
+            output = await cc_tool_guard.answer(payload, request.app)
+    await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+    return output
+
+
+async def _record(payload: dict, request: Request, translator: HookTranslator, folder: Path | None) -> None:
+    with _counted(payload["hook_event_name"]):
+        async with database_slot(request):
+            await _take(payload, translator, folder)
+
+
+async def _take(payload: dict, translator: HookTranslator, folder: Path | None) -> dict | None:
+    """Handle the payload as the event the forwarding script used to send; None when there is nothing to record."""
+    event = await asyncio.to_thread(cc_hook_adapter.normalize, payload)
+    if event is None:
+        return None
+    data = HookEventPayload.model_validate(event).event()
+    return await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
+
+
+async def _received(payload: dict, request: Request, translator: HookTranslator) -> dict:
+    """Record an event that is not about a tool to come, and say what there is to say about it."""
     event_name = payload["hook_event_name"]
     folder = await hook_ingest.folder_of(payload)
     said, taken = agent_watermark.SILENT, None
     with cc_config_scope.bound(folder):
         with _counted(event_name):
-            event = await asyncio.to_thread(cc_hook_adapter.normalize, payload)
-            if event is not None:
-                data = HookEventPayload.model_validate(event).event()
-                taken = await hook_ingest.take(data, HookEntry.HTTP, translator, folder)
+            taken = await _take(payload, translator, folder)
         if event_name == "PostToolUse" and taken is not hook_ingest.COPY:
             with _counted("watermark"):
                 said = await cc_tool_followups.watermark(payload)
             with _counted("deep review link"):
                 await cc_tool_followups.link_deep_review(payload, request.app)
     return cc_hook_adapter.render(event_name, said.user, said.model)
+
+
+@router.post("/cc/guard", **declared_answer(ClaudeHookOutput))
+async def judge_tool_call(
+    request: Request,
+    answer_within: float = Query(workflow_reminder.ANSWER_S, gt=0, le=workflow_reminder.ANSWER_S),
+) -> dict:
+    """Judge a tool call for a session that still runs the guard as a process (``hooks/workflow_reminder.py``).
+
+    The raw payload in, the hook's output back, as ``/api/hooks/cc`` answers it; nothing is
+    recorded, that session's own forwarding script sends the event. Kept for one release.
+    """
+    payload = await _raw_payload(request)
+    output: dict = {}
+    if payload is not None:
+        with _counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
+            output = await cc_tool_guard.answer(payload, request.app, Limit(workflow_reminder.HOST_S, answer_within))
+    return output
 
 
 async def _raw_payload(request: Request) -> dict | None:

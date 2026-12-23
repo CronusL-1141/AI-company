@@ -33,12 +33,14 @@ PATH = "/api/hooks/cc"
 MIN_CC_VERSION = (2, 1, 63)  # the first release with http hooks
 MIN_CC_VERSION_TEXT = ".".join(map(str, MIN_CC_VERSION))
 
-# (event, matcher, timeout in seconds); matcher "" means no matcher key. Guards and
-# everything that must answer without the service stay processes (install.PROCESS_HOOKS).
+# (event, matcher, timeout in seconds); matcher "" means no matcher key. Everything that
+# must answer without the service stays a process (install.PROCESS_HOOKS).
 HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
     ("SubagentStart", "", 5),
     ("SubagentStop", "", 5),
-    ("PreToolUse", "*", 5),
+    # The guards answer here (aiteam.api.cc_tool_guard), and their time limit is counted from
+    # this one: enough for git to look a teardown over on a machine under heavy load.
+    ("PreToolUse", "*", 10),
     ("PostToolUse", "*", 5),
     # A failed or interrupted tool call gets this instead of PostToolUse.
     ("PostToolUseFailure", "*", 5),
@@ -53,6 +55,11 @@ HTTP_HOOKS: tuple[tuple[str, str, int], ...] = (
 )
 # The script that forwarded these events before; every OS release recognizes its command.
 REPLACED_SCRIPT = "send_event.py"
+# The other processes these events ran before. A plugin's hooks of an older release stand
+# down only for scripts they find named in settings.json, so an entry names them all.
+_ALSO_REPLACED: dict[str, tuple[str, ...]] = {
+    "PreToolUse": ("workflow_reminder.py",),
+}
 
 # Why these hooks do not arrive, as the user reads it: the installers print it, and the
 # session-start notice (services/notices/catalog.py) shows the same sentence.
@@ -108,11 +115,11 @@ def entries(api_url: str, command: Callable[[str, str], str]) -> list[tuple[str,
 
     ``command(script, arg)`` spells a process hook. Each entry carries the command it
     replaced; Claude Code ignores the key on an http hook. Installers up to v1.19.0 know
-    their entries by ``command`` alone: without it, going back to such a release would
-    leave these behind, posting to a service that has no such route.
+    their entries by ``command`` alone, by the first script in it: without it, going back
+    to such a release would leave these behind, posting to a service that has no such route.
     """
     return [(event, matcher, [{"type": "http", "url": api_url.rstrip("/") + PATH, "timeout": timeout,
-                               "command": command(REPLACED_SCRIPT, event)}])
+                               "command": command(REPLACED_SCRIPT, " ".join((event, *_ALSO_REPLACED.get(event, ()))))}])
             for event, matcher, timeout in HTTP_HOOKS]
 
 

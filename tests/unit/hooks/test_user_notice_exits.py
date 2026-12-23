@@ -7,10 +7,10 @@ fake that validates the production request model, or a refused port.
 
 Covers design §5.8: session start (ledger lines, or locally E24 / E01 / E02 /
 E06), the resume/fork tick, the prompt exit (ledger lines, E01 fallback after an
-unreliable start, the legacy channel badge for a pre-ledger API), blocks
-E18-E21 as a deny whose reason is the user line (§14), E17 on a switched
-branch, and the permission-denied hook filing nothing. (E22 went with the Stop
-guard; wake design §9.2.)
+unreliable start, the legacy channel badge for a pre-ledger API) and the
+permission-denied hook filing nothing. Blocks (E18-E20, §14) and the switched
+branch (E17) are the service's: tests/unit/api/test_cc_tool_guard.py. (E22 went
+with the Stop guard; wake design §9.2.)
 """
 
 from __future__ import annotations
@@ -307,141 +307,6 @@ def test_prompt_after_recovery_shows_e01_again_on_the_next_outage(home):
     with FakeApi() as api:
         assert _prompt(home, hook_env(home, api.url)).returncode == 0
     assert output(_prompt(home, env_down).stdout)["systemMessage"] == E01_ZH
-
-
-# ---------------------------------------------------------------------------
-# PreToolUse blocks (E18-E21) and the switched branch (E17)
-# ---------------------------------------------------------------------------
-
-
-def _tool(home: Path, env: dict, tool_name: str, tool_input: dict, cwd: Path, session: str = "s1"):
-    payload = {"session_id": session, "cwd": str(cwd), "tool_name": tool_name, "tool_input": tool_input,
-               "hook_event_name": "PreToolUse"}
-    return run_hook("workflow_reminder.py", payload, env, "PreToolUse", cwd=cwd)
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
-@pytest.fixture()
-def repo(tmp_path) -> Path:
-    path = tmp_path / "repo"
-    path.mkdir()
-    _git(path, "init", "-q", "-b", "main")
-    _git(path, "config", "user.email", "t@example.invalid")
-    _git(path, "config", "user.name", "t")
-    (path / "a.txt").write_text("a")
-    _git(path, "add", "a.txt")
-    _git(path, "commit", "-q", "-m", "init")
-    return path
-
-
-def _assert_block(result, reason: str) -> dict:
-    """CC 2.1.281 (design §14): exit 2 with a JSON deny. The reason is the user
-    line, plain (the host shows it as the block's red line and gives it to the
-    model); the [OS BLOCK] explanation is model-only context and also the stderr
-    fallback CC reads only when the JSON is unusable. No systemMessage."""
-    assert result.returncode == 2, result.stderr
-    doc = output(result.stdout)
-    assert set(doc) == {"hookSpecificOutput"}, "no systemMessage: it would repeat the reason"
-    specific = doc["hookSpecificOutput"]
-    assert specific["hookEventName"] == "PreToolUse" and specific["permissionDecision"] == "deny"
-    assert specific["permissionDecisionReason"] == reason
-    assert specific["additionalContext"].startswith("[OS BLOCK]")
-    assert result.stderr == specific["additionalContext"], "stderr is the same explanation, nothing else"
-    return specific
-
-
-def test_s3_block_states_its_reason_every_time_and_tells_the_model(home, repo):
-    reason = "[AI Team OS] 已拦截这条 git add：含敏感文件 config/.env，命令未执行"
-    with FakeApi() as api:
-        env = hook_env(home, api.url)
-        _assert_block(_tool(home, env, "Bash", {"command": "git add config/.env"}, repo), reason)
-        _assert_block(_tool(home, env, "Bash", {"command": "git add config/.env"}, repo), reason)
-        assert api.requests == [], "a block makes no HTTP call"
-    blocks = [r for r in local_records(home) if r.get("catalog_id") == "blocked_secret_add"]
-    assert len(blocks) == 1, "one Dashboard record per key and session"
-
-
-def test_block_falls_back_to_stderr_when_the_notice_module_is_missing(home, repo, tmp_path):
-    """Without user_notice the hook still blocks: exit 2 and the explanation on stderr."""
-    hooks = tmp_path / "hooks-without-notice"
-    hooks.mkdir()
-    source = Path(__file__).resolve().parents[3] / "plugin" / "hooks"
-    for name in ("workflow_reminder.py", "shell_lexer.py"):  # the hook and the reader it cannot run without
-        (hooks / name).write_bytes((source / name).read_bytes())
-    payload = {"session_id": "s1", "cwd": str(repo), "tool_name": "Bash",
-               "tool_input": {"command": "git add config/.env"}, "hook_event_name": "PreToolUse"}
-    result = subprocess.run([sys.executable, str(hooks / "workflow_reminder.py"), "PreToolUse"],
-                            input=json.dumps(payload), text=True, capture_output=True,
-                            env=hook_env(home), cwd=str(repo), timeout=30)
-    assert result.returncode == 2 and result.stdout == ""
-    assert result.stderr.startswith("[OS BLOCK]")
-
-
-def test_a_dispatch_without_model_or_reason_is_not_blocked(home, repo):
-    """The dispatch-model gate is gone: no deny, and no block record for the Dashboard."""
-    env = hook_env(home)
-    for tool_input in ({"prompt": "do it", "subagent_type": "general-purpose"},
-                       {"prompt": "do it", "model": "fable"},
-                       {"prompt": "do it", "subagent_type": "fork"}):
-        result = _tool(home, env, "Agent", tool_input, repo)
-        assert result.returncode == 0, result.stderr
-        assert "permissionDecision" not in result.stdout and "[OS BLOCK]" not in result.stderr
-    assert [r for r in local_records(home) if r.get("catalog_id") == "blocked_dispatch_model"] == []
-
-
-def test_s4_block_on_unsaved_work_and_on_an_undeterminable_target(home, repo):
-    worktree = repo / ".worktrees" / "wip"
-    _git(repo, "worktree", "add", "-q", str(worktree), "-b", "wip")
-    (worktree / "dirty.txt").write_text("unsaved")
-    env = hook_env(home)
-    unsaved = _tool(home, env, "Bash", {"command": f"git worktree remove --force {worktree}"}, repo)
-    reason = output(unsaved.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
-    _assert_block(unsaved, reason)
-    assert reason.startswith("[AI Team OS] 已拦截删除：") and "有未保存的工作" in reason
-    unknown = _tool(home, env, "Bash", {"command": 'git branch -D "$BRANCH"'}, repo)
-    reason = output(unknown.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
-    _assert_block(unknown, reason)
-    assert "没能确认" in reason and "有未保存的工作" not in reason
-
-
-def _seed_claims(home: Path, checkout: Path, claims: dict) -> None:
-    """S5 claims as branch_claim.py stores them (unverified: no host process recorded)."""
-    store = data_dir(home) / "branch-claims.json"
-    store.parent.mkdir(parents=True, exist_ok=True)
-    records = {sid: {**claim, "host": None, "agent": ""} for sid, claim in claims.items()}
-    store.write_text(json.dumps({"claims": {str(checkout): records}}))
-
-
-def test_s5_foreign_branch_block(home, repo):
-    _seed_claims(home, repo, {"other-agent": {"branch": "main", "ts": time.time() - 60}})
-    result = _tool(home, hook_env(home), "Bash", {"command": "git commit -m x"}, repo)
-    _assert_block(result, "[AI Team OS] 已拦截提交：分支 main 正被另一个会话使用，命令未执行")
-
-
-def test_switched_branch_shows_e17_once_next_to_the_model_warning(home, repo):
-    _seed_claims(home, repo, {"s1": {"branch": "feature", "ts": time.time() - 60}})
-    env = hook_env(home)
-    result = _tool(home, env, "Bash", {"command": "git commit -m x"}, repo)
-    assert result.returncode == 0, result.stderr
-    doc = output(result.stdout)
-    assert doc["systemMessage"] == (
-        "[AI Team OS] \x1b[33mrepo 的分支已从 feature 换成 main，可能有别的会话在用这个目录。"
-        "对 Claude 说「查分支变更」\x1b[39m")
-    context = doc["hookSpecificOutput"]["additionalContext"]
-    assert "[安全] 分支所有权警告" in context and "reflog" in context
-    again = output(_tool(home, env, "Bash", {"command": "git commit -m y"}, repo).stdout)
-    assert "systemMessage" not in again, "once per session"
-    assert "[安全] 分支所有权警告" in again["hookSpecificOutput"]["additionalContext"]
-
-
-def test_workflow_reminder_source_has_no_direct_user_output():
-    source = (Path(__file__).resolve().parents[3] / "plugin/hooks/workflow_reminder.py").read_text(encoding="utf-8")
-    assert "systemMessage" not in source and "permissionDecisionReason" not in source
-    exits = [line for line in source.splitlines() if line.strip().startswith("sys.exit(2)")]
-    assert len(exits) == 1, "every block goes through _block"
 
 
 # ---------------------------------------------------------------------------

@@ -6024,6 +6024,10 @@ class ClaudeHookSpecificOutput(BaseModel):
 
     hookEventName: str  # noqa: N815 - Claude Code's spelling
     additionalContext: str | None = None  # noqa: N815
+    # A tool call refused, and why as the user reads it. Never allow or ask: they would
+    # override the permission mode the user chose.
+    permissionDecision: Literal["deny"] | None = None  # noqa: N815
+    permissionDecisionReason: str | None = None  # noqa: N815
 
 
 class ClaudeHookOutput(BaseModel):

@@ -8,6 +8,7 @@ reject fails here too.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -17,12 +18,15 @@ import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from pydantic import ValidationError
 from testlib import home_env
 
 import aiteam
+from aiteam.api import cc_config_scope, cc_tool_guard
+from aiteam.hooks import hook_core
 from aiteam.types import PendingRequest, PendingResponse
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -152,6 +156,17 @@ def run_hook(script: str, payload: dict, env: dict, *args: str, cwd: Path | None
         input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, env=env,
         cwd=str(cwd) if cwd else None, timeout=timeout,
     )
+
+
+def tool_answer(payload: dict, home: Path, config: Path | None = None) -> dict:
+    """What the service of this HOME answers Claude Code before a tool runs (POST /api/hooks/cc), judged here."""
+    with mock.patch.dict(os.environ, hook_env(home), clear=True), cc_config_scope.bound(config or home / ".claude"):
+        held, sys.modules["hook_core"] = sys.modules.get("hook_core"), hook_core  # as in the service (cc_config_scope)
+        try:
+            return asyncio.run(cc_tool_guard.answer(payload, None))
+        finally:
+            if held is not None:
+                sys.modules["hook_core"] = held
 
 
 def data_dir(home: Path) -> Path:
