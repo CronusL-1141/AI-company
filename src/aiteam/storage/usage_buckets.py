@@ -30,6 +30,7 @@ Two writers:
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -475,24 +476,22 @@ async def _tally_window(session: AsyncSession, window: int, result: CodexRecompu
 
 
 async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict[str, str | None]:
-    """Owner thread -> its parent thread, asked of every response record of the thread.
+    """Owner thread -> its parent thread, from one response record of the thread.
 
     A log names its thread's parent on the same session line that names the session,
     so a record carries both or, read after an unparsable line dropped the file's
-    context, neither: there the parent is unknown, not absent. Asking the whole
-    journal by session makes the answer the thread's own, the same in every pass
-    whichever windows it recomputes together. Should records disagree, the least wins.
+    context, neither: there the parent is unknown, not absent. Any record found by its
+    session therefore gives the thread's own answer, the same in every pass whichever
+    windows it recomputes together. Only the first is read: a pass holds the write lock,
+    and a thread can have tens of thousands.
     """
-    parent = _Obs.payload["parent_thread_id"].as_string()
-    found: dict[str, str | None] = dict.fromkeys(owners)
-    for chunk in id_chunks(owners):
-        found.update((await session.execute(
-            select(_Obs.session_id, func.min(parent))
-            .where(own(_Obs.origin_node), _Obs.kind == "ledger",
-                   _Obs.session_id.in_(chunk), parent.is_not(None))
-            .group_by(_Obs.session_id)
-        )).tuples().all())
-    return found
+    threads = func.json_each(json.dumps(list(owners))).table_valued("value", name="threads")
+    parent = (
+        select(_Obs.payload["parent_thread_id"].as_string())
+        .where(own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.session_id == threads.c.value)
+        .order_by(_Obs.seq).limit(1).correlate(threads).scalar_subquery()
+    )
+    return dict((await session.execute(select(threads.c.value, parent))).tuples().all())
 
 
 async def _codex_projects(session: AsyncSession, parents: dict[str, str | None]) -> dict[str, str | None]:

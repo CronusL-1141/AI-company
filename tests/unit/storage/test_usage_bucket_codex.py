@@ -232,6 +232,33 @@ async def test_a_thread_keeps_its_parents_project_after_its_records_lose_the_par
 
 
 @pytest.mark.asyncio
+async def test_a_pass_reads_one_record_for_a_threads_parent_however_long_the_thread(ledger):
+    """The pass holds the write lock, so its cost must not grow with the thread's history.
+
+    2026-12-22: it read every record of the thread for its parent. Threads of 20,000
+    records kept the lock for seconds, and the hooks of all sessions waited for it.
+    The history here is made unreadable to show that it is not read.
+    """
+    team = await ledger.repo.create_team(name="codex-team", mode="coordinate")
+    lead = await ledger.repo.create_agent(team_id=team.id, name="lead", role="leader", source="hook",
+                                          session_id="parent", harness="codex")
+    await ledger.repo.update_agent(lead.id, project_id="proj-p")
+    await tick(ledger)
+    history = [response(f"c{n}", 20 * n, thread="child") for n in range(1, 5)]
+    child = log(ledger.home, "child", [meta("child", parent="parent"), *history])
+    await tick(ledger)
+    with sqlite3.connect(ledger.database) as conn:
+        spoiled = conn.execute("UPDATE codex_usage_observations SET payload = 'unreadable' WHERE kind = 'ledger' "
+                               "AND seq > (SELECT min(seq) FROM codex_usage_observations WHERE kind = 'ledger')")
+        assert spoiled.rowcount == 3
+
+    with child.open("ab") as fh:
+        fh.write(json.dumps(response("c5", 100, thread="child")).encode() + b"\n")
+    assert (await tick(ledger))["bucket_facts_projected"] == 1
+    assert {(row[0], row[1]): row[10] for row in ledger.rows()}[("child", window(100))] == "proj-p"
+
+
+@pytest.mark.asyncio
 async def test_a_failed_pass_leaves_the_position_and_no_gap(ledger, monkeypatch):
     await tick(ledger)
     start = ledger.cursor()
