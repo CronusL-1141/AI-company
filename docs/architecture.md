@@ -41,6 +41,7 @@ dashboard/               React 19 + Vite 前端（23 页面，Zustand 状态管�
 | `src/aiteam/cli/` | Typer CLI（`aiteam` 入口，commands/ 子命令） |
 | `src/aiteam/runtime/` | 本机 API 的共享发现、地址登记、启动来源选择及启停。stdio MCP、Codex 连接助手与 CLI 共用 |
 | `src/aiteam/storage/local_service.py` | 按解析后的数据库文件持有服务锁，并在数据库旁保存运行记录。API 取锁后才打开数据库 |
+| `src/aiteam/storage/lock_hold.py` | 一个事务占着数据库写锁超过 1 秒时记一行日志：占了多久、其中多少在数据库里、最慢的是哪条语句。请求日志里的「Slow」只是等锁的一方 |
 | `src/aiteam/config/` | pydantic-settings 配置（settings.py） |
 | `src/aiteam/integrations/` | 外部集成（notifier.py Slack webhook 等） |
 | `scripts/check_invariants.sh` | 红线机检的唯一编排器。**条数与条目清单不在本表维护**——这一行此前腐烂了两个大版本（写着 11 条到 I10，实为 14 条到 I14），凡是手抄一份就必然如此。真相源是脚本里的 I 段头：`grep -cE '^# ── I[0-9]+:' scripts/check_invariants.sh`；双语 README 顶部的条数由 I6 对着同一条命令核。字母后缀的子编号（I1b 遗留副本禁令 / I1c hook 入口哈希冻结）不占号。I1–I10 每条在脚本内都带着它的事故出处，此处不复述；I11 时钟约定 / I12 用量量纲白名单 / I13 覆盖率同屏 / I14 回采红线 / I15 Codex hook 清单 schema（`check_codex_hook_surface.py`）/ I16 execpolicy 校验（`check_codex_execpolicy.py`，本期 warn 级）/ I17 hook 授信锁（`check_codex_trust_lock.py`）/ I18 AGENTS.md 恒等（`check_agents_md.py`）/ I19 Codex 夹具接 golden（`check_codex_fixtures.py`）/ I20 适配器安装隔离（`check_codex_isolation.py`） |

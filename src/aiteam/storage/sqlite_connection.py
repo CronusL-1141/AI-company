@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import time
 import weakref
 from collections.abc import Callable
 from functools import partial
@@ -26,6 +27,8 @@ from typing import Any
 
 import aiosqlite
 from sqlalchemy.engine import Dialect
+
+from aiteam.storage.lock_hold import WriteLockHold
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,10 @@ class _Driver(aiosqlite.Connection):
 
     _stopped = False
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._hold = WriteLockHold()
+
     def stop(self) -> asyncio.Future | None:
         if self._stopped:  # the thread ends at the first stop; a later one would never be answered
             return None
@@ -79,11 +86,26 @@ class _Driver(aiosqlite.Connection):
         it reports the result of ``fn``, which may just have got the write lock: waiting
         for that is the one thing SQLite does not interrupt.
         """
+        began = time.monotonic()
         try:
             return fn(*args, **kwargs)
         finally:
             if self._stopped and self._connection is not None:
                 self._connection.close()
+            self._hold.ran(_statement(fn, args), time.monotonic() - began, in_transaction=self._in_transaction())
+
+    def _in_transaction(self) -> bool:
+        try:
+            return self._connection is not None and self._connection.in_transaction
+        except sqlite3.ProgrammingError:  # closed
+            return False
+
+
+def _statement(fn: Callable[..., Any], args: tuple[Any, ...]) -> str | None:
+    """What a call to the connection's thread runs; None for one that reads on or closes."""
+    if args and isinstance(args[0], str):
+        return args[0]
+    return {"commit": "COMMIT", "rollback": "ROLLBACK"}.get(getattr(fn, "__name__", ""))
 
 
 def _open(database: str, **options: Any) -> _Driver:
