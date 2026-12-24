@@ -12,13 +12,14 @@ Assertions read ``usage_time_buckets`` back from the database. What they pin:
   thread's own, asked of the whole journal, so no pass relabels what another one wrote;
 * the position advances only with the buckets: a failed pass leaves no gap;
 * reading and tallying keep no other writer waiting; under the write lock a pass only
-  asks whether what it read still holds, and writes: what does not hold is tallied again;
+  asks whether the journal has grown since, and writes: a tally it has outgrown is made again;
 * on the center only its own facts are projected; another node's buckets come by sync.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import closing, contextmanager
@@ -179,13 +180,19 @@ async def test_a_forks_replayed_history_counts_under_the_parent_only(ledger):
     }
 
 
-@pytest.mark.asyncio
-async def test_the_project_comes_from_the_threads_row_else_its_parents(ledger):
+async def parent_with_a_project(ledger: Ledger) -> str:
+    """The Codex session "parent" has an agents row, in project proj-p. Returns its team."""
     team = await ledger.repo.create_team(name="codex-team", mode="coordinate")
     lead = await ledger.repo.create_agent(team_id=team.id, name="lead", role="leader", source="hook",
                                           session_id="parent", harness="codex")
     await ledger.repo.update_agent(lead.id, project_id="proj-p")
-    worker = await ledger.repo.create_agent(team_id=team.id, name="w", role="worker", source="hook",
+    return team.id
+
+
+@pytest.mark.asyncio
+async def test_the_project_comes_from_the_threads_row_else_its_parents(ledger):
+    team_id = await parent_with_a_project(ledger)
+    worker = await ledger.repo.create_agent(team_id=team_id, name="w", role="worker", source="hook",
                                             cc_tool_use_id="own", harness="codex")
     await ledger.repo.update_agent(worker.id, project_id="proj-w")
     await tick(ledger)
@@ -216,10 +223,7 @@ async def test_a_thread_keeps_its_parents_project_after_its_records_lose_the_par
     run (2026-11-27: the backfill left such threads unlabelled and relabelled them on
     every run, as its last window of a thread happened to lack the parent).
     """
-    team = await ledger.repo.create_team(name="codex-team", mode="coordinate")
-    lead = await ledger.repo.create_agent(team_id=team.id, name="lead", role="leader", source="hook",
-                                          session_id="parent", harness="codex")
-    await ledger.repo.update_agent(lead.id, project_id="proj-p")
+    await parent_with_a_project(ledger)
     await tick(ledger)
     child = log(ledger.home, "child", [meta("child", parent="parent"), response("c1", 1, thread="child")])
     await tick(ledger)
@@ -244,10 +248,7 @@ async def test_a_pass_reads_one_record_for_a_threads_parent_however_long_the_thr
     records kept the lock for seconds, and the hooks of all sessions waited for it.
     The history here is made unreadable to show that it is not read.
     """
-    team = await ledger.repo.create_team(name="codex-team", mode="coordinate")
-    lead = await ledger.repo.create_agent(team_id=team.id, name="lead", role="leader", source="hook",
-                                          session_id="parent", harness="codex")
-    await ledger.repo.update_agent(lead.id, project_id="proj-p")
+    await parent_with_a_project(ledger)
     await tick(ledger)
     history = [response(f"c{n}", 20 * n, thread="child") for n in range(1, 5)]
     child = log(ledger.home, "child", [meta("child", parent="parent"), *history])
@@ -338,24 +339,27 @@ def under_the_lock(ledger: Ledger) -> Iterator[list[tuple[str, tuple]]]:
 async def test_what_runs_under_the_lock_does_not_grow_with_the_threads(ledger):
     """Every statement waits for its turn on the event loop with the lock held: ten threads' worth took
     170 calls, seconds on a busy loop. And none of them reads a whole table."""
+    await parent_with_a_project(ledger)
     await tick(ledger)
     ran = []
     for threads, replies in ((1, 1), (9, 1), (9, 2)):  # a new thread; many new ones beside it; all of them go on
-        for number in range(threads):
+        for number in range(threads):  # every other one has a project, through its parent
             log(ledger.home, f"t{number}", [
-                meta(f"t{number}", parent="lead"),
+                meta(f"t{number}", parent="stranger" if number % 2 else "parent"),
                 *(response(f"r{number}-{n}", n, thread=f"t{number}") for n in range(1, replies + 1))])
         await record_all(ledger.journal, ledger.home)
         with under_the_lock(ledger) as statements:
             await ledger.store.project_codex()
-        assert {(source, epoch): facts[-1] for (source, epoch), facts in ledger.facts().items()} == {
-            (f"t{number}", window(1)): replies for number in range(threads)}
+        assert {row[0]: (row[8], row[10]) for row in ledger.rows()} == {
+            f"t{number}": (replies, None if number % 2 else "proj-p") for number in range(threads)}
         ran.append(statements)
     assert len(ran[0]) == len(ran[1]) == len(ran[2]) > 0
     with closing(sqlite3.connect(ledger.database)) as conn:
+        tables = {name for name, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         plans = [row[-1] for statement, parameters in ran[2]
                  for row in conn.execute(f"EXPLAIN QUERY PLAN {statement}", parameters)]
-    assert not [step for step in plans if step.startswith("SCAN") and "VALUES CLAUSE" not in step]
+    scanned = {found[1] for step in plans if (found := re.match(r"SCAN (?:TABLE )?(\w+)", step))}
+    assert not scanned & tables
 
 
 @pytest.fixture
@@ -388,6 +392,64 @@ async def test_a_backfill_keeps_what_was_recorded_and_projected_while_it_tallied
     result = await ledger.backfill()
     assert ledger.facts() == {("live", window(1)): (120, 18, 0, 80, 2)}
     assert result.write.unchanged == 1 and result.write.updated == 0
+
+
+@pytest.mark.asyncio
+async def test_a_backfill_keeps_the_project_a_thread_got_from_another_window(ledger, before_the_lock):
+    """Up to v1.18.2 a fork's log was read as its parent's: such records name the fork, but no parent of it.
+    The fork's next record, in a window of today, does, and the pass for it labels the whole thread."""
+    await parent_with_a_project(ledger)
+    log(ledger.home, "old-fork", [meta("parent"), response("c1", 1, thread="child")])
+    await record_all(ledger.journal, ledger.home)
+    await ledger.backfill()
+    await tick(ledger)
+    assert {(row[0], row[10]) for row in ledger.rows()} == {("child", None)}
+
+    async def goes_on() -> None:
+        log(ledger.home, "child", [meta("child", parent="parent"), response("c2", 40, thread="child")])
+        assert (await tick(ledger))["bucket_facts_projected"] == 1
+
+    before_the_lock(goes_on)
+    await ledger.store.recompute_codex([window(1)], apply=True)
+    assert {(row[0], row[1]): row[10] for row in ledger.rows()} == {
+        ("child", window(1)): "proj-p", ("child", window(40)): "proj-p"}
+
+
+@pytest.mark.asyncio
+async def test_a_backfill_keeps_the_responses_that_count_since_their_parent_answered(ledger, before_the_lock):
+    """A child's record that names no thread counts once its parent has a record, in whichever window."""
+    await tick(ledger)
+    log(ledger.home, "child", [meta("child", parent="parent"), response("a", 1, thread="child"), response("b", 2)])
+    await record_all(ledger.journal, ledger.home)
+
+    async def parent_answers() -> None:
+        log(ledger.home, "parent", [meta("parent"), response("p", 40, thread="parent")])
+        assert (await tick(ledger))["bucket_facts_projected"] == 3
+
+    before_the_lock(parent_answers)
+    await ledger.store.recompute_codex([window(1)], apply=True)
+    assert ledger.facts() == {("child", window(1)): (120, 14, 0, 80, 2), ("parent", window(40)): (60, 7, 0, 40, 1)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["project", "backfill"])
+async def test_a_journal_that_never_stops_growing_is_still_written(ledger, before_the_lock, write):
+    await tick(ledger)
+    session = log(ledger.home, "live", [meta("live"), response("r0", 1)])
+    await record_all(ledger.journal, ledger.home)
+    grown = []
+
+    async def grows() -> None:
+        grown.append(f"r{len(grown) + 1}")
+        with session.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(response(grown[-1], 2)) + "\n")
+        await record_all(ledger.journal, ledger.home)
+
+    for _ in range(20):
+        before_the_lock(grows)
+    await (ledger.store.project_codex() if write == "project" else ledger.backfill())
+    assert 0 < len(grown) < 20  # it did not wait for the growing to end
+    assert {key: facts[-1] for key, facts in ledger.facts().items()} == {("live", window(1)): 1 + len(grown)}
 
 
 @pytest.mark.asyncio

@@ -22,13 +22,15 @@ Two writers:
   usage journal (``codex_usage_observations``). It reads the journal by recording
   position and commits that position (``usage_projection_cursors``) with the
   buckets it wrote, so every fact is projected even across a crash. Everything is
-  read and tallied from one snapshot, before the write lock is taken; with it held,
-  a tally the journal has outgrown is dropped and made again, and any other one
-  written in a number of statements that does not grow with the threads. Recomputing
-  from the journal rather than adding to a bucket makes the realtime pass and the
-  backfill (:meth:`UsageBucketStore.recompute_codex`) agree, whichever runs first
-  or twice. Only this node's facts are projected (aiteam.storage.partition); the
-  buckets of another node arrive by sync.
+  read and tallied from one snapshot, before the write lock is taken. With the lock
+  held, the tally is made again if any fact was recorded since, in whichever window:
+  a fact can tell whose child a thread is, or that a response of another window
+  counts. What is written is therefore what the whole journal gives at that moment,
+  in a number of statements that does not grow with the threads. Recomputing from the
+  journal rather than adding to a bucket makes the realtime pass and the backfill
+  (:meth:`UsageBucketStore.recompute_codex`) agree, whichever runs first or twice.
+  Only this node's facts are projected (aiteam.storage.partition); the buckets of
+  another node arrive by sync.
 """
 
 from __future__ import annotations
@@ -389,22 +391,21 @@ class UsageBucketStore:
         The windows those facts fall in are recomputed whole, and the position
         advances in the transaction that writes them.
         """
-        while True:
-            async with snapshot(self._db_url) as session:
-                position = await session.scalar(select(_Cursor.seq).where(_Cursor.name == CODEX_CURSOR))
-                if position is None:
-                    return None
-                facts = await _recorded_after(session, position, limit=max(1, limit))
-                if not facts:
-                    return CodexRecompute()
-                tally = await _tally_codex(session, {bucket_of(at) for _, at in facts if at is not None})
-            async with get_session(self._db_url) as session:
-                await begin_write(session)
-                if await _outgrown(session, tally) or not await _advance(session, position, facts[-1].seq):
-                    continue  # another recorder of this database got further meanwhile
-                await _write_codex(session, tally, apply=True, ledger_present=True, labelled=set())
-            tally.result.facts = len(facts)
+        async with snapshot(self._db_url) as session:
+            position = await _position(session)
+            if position is None:
+                return None
+            reached, tally = await _tally_after(session, position, limit)
+        if reached == position:
             return tally.result
+        async with get_session(self._db_url) as session:
+            await begin_write(session)
+            if await _grown(session, tally.journal_end) or not await _advance(session, position, reached):
+                position = await _position(session)
+                reached, tally = await _tally_after(session, position, limit)
+                await _advance(session, position, reached)
+            await _write_codex(session, tally, apply=True, ledger_present=True, labelled=set())
+        return tally.result
 
     async def codex_windows(self) -> list[int]:
         """Every window holding one of this node's response records, oldest first."""
@@ -426,54 +427,64 @@ class UsageBucketStore:
         project, added to here. A thread's rows are all labelled with its first window; a
         preview, which writes nothing, would count them again with each one.
         """
-        while True:
-            async with snapshot(self._db_url) as session:
-                tally = await _tally_codex(session, set(windows))
-            async with get_session(self._db_url) as session:
-                if apply:
-                    await begin_write(session)
-                if await _outgrown(session, tally):
-                    continue
-                await _write_codex(session, tally, apply=apply, ledger_present=ledger_present,
-                                   labelled=set() if labelled is None else labelled)
-            return tally.result
+        async with snapshot(self._db_url) as session:
+            tally = await _tally_codex(session, windows)
+        async with get_session(self._db_url) as session:
+            if apply:
+                await begin_write(session)
+            if await _grown(session, tally.journal_end):
+                tally = await _tally_codex(session, windows)
+            await _write_codex(session, tally, apply=apply, ledger_present=ledger_present,
+                               labelled=set() if labelled is None else labelled)
+        return tally.result
 
 
 class _CodexTally(NamedTuple):
     """Codex windows as the journal gave them at one moment, still to be written."""
 
-    windows: set[int]
-    journal_end: int  # the last fact recorded by then
+    journal_end: int
     parents: dict[str, str | None]  # every thread in the result -> its parent
     result: CodexRecompute
 
 
 async def _journal_end(session: AsyncSession) -> int:
-    return await session.scalar(select(func.max(_Obs.seq)).where(own(_Obs.origin_node))) or 0
+    """The last position given in the journal, whichever node's fact it went to.
+
+    Asked for this node's last one, a center whose edges alone have worked for a while
+    would read back through all they sent.
+    """
+    return await session.scalar(select(func.max(_Obs.seq))) or 0
 
 
-async def _recorded_after(session: AsyncSession, seq: int, *, limit: int | None = None) -> Sequence[Row]:
-    """``(seq, occurred_at)`` of this node's response records after a position, in recording order."""
-    return (await session.execute(
-        select(_Obs.seq, _Obs.occurred_at)
-        .where(own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.seq > seq)
-        .order_by(_Obs.seq).limit(limit)
-    )).all()
+async def _grown(session: AsyncSession, end: int) -> bool:
+    """Whether this node recorded a fact since the journal ended there. Facts never change: if not, nor did a tally."""
+    return await session.scalar(select(_Obs.seq).where(own(_Obs.origin_node), _Obs.seq > end).limit(1)) is not None
 
 
-async def _tally_codex(session: AsyncSession, windows: set[int]) -> _CodexTally:
-    """Recompute these windows from the journal as the session's snapshot has it."""
+async def _tally_codex(session: AsyncSession, windows: Collection[int]) -> _CodexTally:
+    """Recompute these windows from the journal as the session has it: in a snapshot, or with the write lock held."""
+    windows = sorted(set(windows))
     result = CodexRecompute(windows=len(windows))
-    for window in sorted(windows):
+    for window in windows:
         await _tally_window(session, window, result)
     parents = await _codex_parents(session, {owner for owner, _ in result.buckets})
-    return _CodexTally(windows, await _journal_end(session), parents, result)
+    return _CodexTally(await _journal_end(session), parents, result)
 
 
-async def _outgrown(session: AsyncSession, tally: _CodexTally) -> bool:
-    """Whether its windows got facts since: another writer may have projected them, and the tally lacks them."""
-    return any(at is not None and bucket_of(at) in tally.windows
-               for _, at in await _recorded_after(session, tally.journal_end))
+async def _position(session: AsyncSession) -> int | None:
+    return await session.scalar(select(_Cursor.seq).where(_Cursor.name == CODEX_CURSOR))
+
+
+async def _tally_after(session: AsyncSession, position: int, limit: int) -> tuple[int, _CodexTally]:
+    """Recompute the windows of the first ``limit`` response records after a position; the position they reach, too."""
+    facts = (await session.execute(
+        select(_Obs.seq, _Obs.occurred_at)
+        .where(own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.seq > position)
+        .order_by(_Obs.seq).limit(max(1, limit))
+    )).all()
+    tally = await _tally_codex(session, {bucket_of(at) for _, at in facts if at is not None})
+    tally.result.facts = len(facts)
+    return facts[-1].seq if facts else position, tally
 
 
 async def _advance(session: AsyncSession, position: int, to: int) -> bool:
@@ -522,7 +533,8 @@ async def _write_codex(
 
 async def _write_changed(session: AsyncSession, rows: list[dict]) -> None:
     """Insert these rows; one that is there gets their facts and keeps its project."""
-    statement = sqlite_insert(_Bucket)
+    # render_nulls: left out, a missing project would split the rows into a statement per run of equal columns.
+    statement = sqlite_insert(_Bucket).execution_options(render_nulls=True)
     await session.execute(statement.on_conflict_do_update(
         index_elements=[_Bucket.source_id, _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier],
         set_={name: statement.excluded[name] for name in (*_FACTS, "harness", "measured_at")}), rows)
@@ -553,9 +565,9 @@ async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict
     A log names its thread's parent on the same session line that names the session,
     so a record carries both or, read after an unparsable line dropped the file's
     context, neither: there the parent is unknown, not absent. Any record found by its
-    session therefore gives the thread's own answer, the same in every pass whichever
-    windows it recomputes together. Only the first is read: a thread can have tens of
-    thousands.
+    session therefore gives the thread's own answer, the same whichever windows are
+    recomputed together. There may be none yet: up to v1.18.2 a fork's log was read as
+    its parent's. Only the first is read: a thread can have tens of thousands.
     """
     threads = func.json_each(json.dumps(list(owners))).table_valued("value", name="threads")
     parent = (
