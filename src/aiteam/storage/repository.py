@@ -3030,7 +3030,7 @@ class StorageRepository:
         """近期高频 MCP 工具频次聚合（工具加载 P1 alwaysLoad 轮换的唯一取数）。
 
         一条 SQL：近 ``days`` 天 agent_activities 中 OS 自己的工具（Claude Code 的叫法，``CC_TOOL_PREFIXES``），
-        按去掉前缀的裸名分组（源码安装与插件安装的叫法合计），本地自然日数（COUNT DISTINCT date(timestamp, 'localtime')）
+        按去掉前缀的裸名分组（两种安装的叫法合计），本地自然日数（COUNT DISTINCT date(timestamp, 'localtime')）
         ≥ ``min_distinct_days``；转换使用每条 UTC 时间戳当时的宿主时区偏移（含 DST），
         以挡时段性爆发，按总频次降序返回。
 
