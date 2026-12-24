@@ -200,7 +200,7 @@ LOCAL_CATALOG = {
     "install_done": {
         "kind": "done",
         "frame": "notice",
-        "params": {"ver": 12},
+        "params": {"ver": 12, "dir": 40},
         "tail_params": (),
         "variants": {
             "": {
@@ -216,6 +216,29 @@ LOCAL_CATALOG = {
                     "en": (
                         "Until the restart the OS tools are missing from the tool list, which is "
                         "expected; after it, /os-help shows what OS can do."
+                    ),
+                },
+            },
+            "user": {
+                "user": {
+                    "zh": "{ver} 已装进你的用户目录 {dir}，重启 Claude Code 后生效",
+                    "en": (
+                        "{ver} installed in your user directory, {dir}. Restart Claude Code to "
+                        "load it"
+                    ),
+                },
+                "model": {
+                    "zh": (
+                        "系统 Python 不接受 pip 装包（PEP 668），所以装在用户目录，没有改动系统 Python "
+                        "的文件。aiteam 命令在 {dir}/bin 里，不一定在 PATH 上。重启之前 OS "
+                        "工具不在工具列表里，属正常；重启后可以用 /os-help 看 OS 能做什么。"
+                    ),
+                    "en": (
+                        "The system Python takes no packages from pip (PEP 668), so they went into "
+                        "the user's own directory and nothing of that Python's was changed. The "
+                        "aiteam command is in {dir}/bin, which may not be on PATH. Until the "
+                        "restart the OS tools are missing from the tool list, which is expected; "
+                        "after it, /os-help shows what OS can do."
                     ),
                 },
             },
@@ -303,13 +326,13 @@ LOCAL_CATALOG = {
                 },
                 "model": {
                     "zh": (
-                        "换一个允许安装的 Python 解释器；只有在用户明确同意、并讲清风险之后，"
-                        "才可以用 --break-system-packages。诊断本身只读，任何修复都要用户确认。"
+                        "插件已改装到用户目录重试过，仍被拒绝。换一个允许安装的 Python 解释器。"
+                        "诊断本身只读，任何修复都要用户确认。"
                     ),
                     "en": (
-                        "Switch to a Python interpreter that allows installs; use "
-                        "--break-system-packages only after the user explicitly agrees and the risk "
-                        "is explained. Diagnosis is read-only; any fix needs the user's confirmation."
+                        "The plugin already tried the user's own directory and was refused again. "
+                        "Switch to a Python interpreter that allows installs. Diagnosis is "
+                        "read-only; any fix needs the user's confirmation."
                     ),
                 },
             },

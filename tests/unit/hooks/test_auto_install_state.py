@@ -9,10 +9,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import site
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from testlib import use_home
@@ -127,45 +129,76 @@ def test_a_running_install_is_not_started_twice(ai, monkeypatch, capsys):
         installer.wait()
 
 
-@pytest.mark.parametrize(("error", "marker", "reason"), [
-    pytest.param("error: externally-managed-environment\n× This environment is externally managed", False,
-                 "pep668", id="pep668-output"),
-    pytest.param("ERROR: something else", True, "pep668", id="pep668-marker"),
-    pytest.param("ERROR: Package requires a different Python: 3.10.4 not in '>=3.11'", False, "python_old",
+_REFUSED = "error: externally-managed-environment\n\n× This environment is externally managed"
+
+
+@pytest.mark.parametrize(("error", "reason"), [
+    pytest.param(_REFUSED, "pep668", id="pep668"),
+    pytest.param("ERROR: Package requires a different Python: 3.10.4 not in '>=3.11'", "python_old",
                  id="requires-python"),
-    pytest.param("ERROR: Cannot find command 'git' - do you have 'git' installed?", False, "no_git", id="git"),
-    pytest.param("fatal: unable to access 'https://github.com/x': Could not resolve host: github.com", False,
+    pytest.param("ERROR: Cannot find command 'git' - do you have 'git' installed?", "no_git", id="git"),
+    pytest.param("fatal: unable to access 'https://github.com/x': Could not resolve host: github.com",
                  "network", id="network"),
-    pytest.param("Traceback: weird", False, "unknown", id="unknown"),
+    pytest.param("/opt/homebrew/bin/python3.13: No module named pip", "unknown", id="unknown"),
 ])
-def test_failure_reasons(ai, monkeypatch, error, marker, reason):
-    monkeypatch.setattr(ai, "_externally_managed", lambda: marker)
+def test_failure_reasons(ai, error, reason):
     assert ai._failure_reason(error) == reason
 
 
-def test_pep668_marker_is_read_next_to_the_stdlib(ai, monkeypatch, tmp_path):
-    import sysconfig
+class _Pip:
+    """What `python -m pip` answers, one answer per run; the arguments of each run."""
 
-    stdlib = tmp_path / "stdlib"
-    stdlib.mkdir()
-    monkeypatch.setattr(sysconfig, "get_path", lambda name: str(stdlib))
-    monkeypatch.setattr(sys, "base_prefix", sys.prefix)
-    assert ai._externally_managed() is False
-    (stdlib / "EXTERNALLY-MANAGED").write_text("[externally-managed]\n")
-    assert ai._externally_managed() is True
-    monkeypatch.setattr(sys, "base_prefix", "/elsewhere")  # inside a virtual environment
-    assert ai._externally_managed() is False
+    def __init__(self, ai, monkeypatch, *answers: str) -> None:
+        self.runs, left = [], list(answers)
+
+        def run(args, **_kwargs):
+            self.runs.append(args[3:])
+            error = left.pop(0)
+            return SimpleNamespace(returncode=1 if error else 0, stdout="", stderr=error)
+
+        monkeypatch.setattr(ai, "subprocess", SimpleNamespace(run=run))
+        monkeypatch.setattr(ai, "_preflight_failure", lambda: None)
+
+
+def test_a_python_that_takes_no_packages_gets_them_in_the_users_own_directory(ai, monkeypatch, capsys):
+    """Homebrew's, or a Linux distribution's (PEP 668): no command to type, and the user reads where it went."""
+    _versions(ai, monkeypatch, installed=None)
+    monkeypatch.setenv("PYTHONUSERBASE", str(ai.test_home / "Library" / "Python" / "3.14"))
+    monkeypatch.setattr(site, "USER_BASE", None)
+    pip = _Pip(ai, monkeypatch, _REFUSED, "")
+    ai.main()
+    assert pip.runs == [["install", ai.GITHUB_URL],
+                        ["install", ai.GITHUB_URL, "--user", "--break-system-packages"]]
+    where = os.path.join("~", "Library", "Python", "3.14")
+    assert _line(capsys) == f"[AI Team OS] v1.14.0 已装进你的用户目录 {where}，重启 Claude Code 后生效"
+    assert _state(ai)["phase"] == "installed"
+
+
+def test_only_that_refusal_is_answered_with_the_users_directory(ai, monkeypatch, capsys):
+    _versions(ai, monkeypatch)
+    pip = _Pip(ai, monkeypatch, "ERROR: something else")
+    ai.main()
+    assert pip.runs == [["install", "--upgrade", ai.GITHUB_URL]]
+    assert _state(ai)["reason"] == "unknown"
+
+
+def test_the_second_try_says_why_it_failed(ai, monkeypatch, capsys):
+    _versions(ai, monkeypatch, installed=None)
+    pip = _Pip(ai, monkeypatch, _REFUSED, "fatal: Could not resolve host: github.com")
+    ai.main()
+    assert len(pip.runs) == 2 and _state(ai)["reason"] == "network"
+    assert _line(capsys) == "[AI Team OS] 依赖安装失败：网络不通。对 Claude 说「诊断 OS 安装」"
 
 
 def test_failure_is_not_retried_every_session(ai, monkeypatch, capsys):
     _versions(ai, monkeypatch)
-    _pip(ai, monkeypatch, ok=False, error="error: externally-managed-environment")
+    _pip(ai, monkeypatch, ok=False, error="fatal: Could not resolve host: github.com")
     _next_run(ai, "s1")
     ai.main()
     first = _line(capsys)
-    assert first == "[AI Team OS] 依赖安装失败：系统 Python 禁止 pip 安装（PEP 668）。对 Claude 说「诊断 OS 安装」"
+    assert first == "[AI Team OS] 依赖安装失败：网络不通。对 Claude 说「诊断 OS 安装」"
     state = _state(ai)
-    assert (state["phase"], state["reason"], len(state["err_hash"])) == ("failed", "pep668", 8)
+    assert (state["phase"], state["reason"], len(state["err_hash"])) == ("failed", "network", 8)
     # Next session start: no pip, same line.
     _next_run(ai, "s2")
     ai.main()

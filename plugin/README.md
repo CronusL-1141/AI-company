@@ -15,8 +15,6 @@ claude plugin install ai-team-os
 
 Restart Claude Code. The first start installs the Python packages; restart once more when it asks. Then run `/mcp` and check that `ai-team-os` is connected.
 
-Python from Homebrew, and from some Linux distributions, does not let `pip` install packages by default. In that case start Claude Code as `PIP_BREAK_SYSTEM_PACKAGES=1 claude` the first time.
-
 Installing from source, connecting Codex, updating and uninstalling: [Installation and maintenance](../docs/installation.md).
 
 ## First steps
@@ -25,7 +23,7 @@ Installing from source, connecting Codex, updating and uninstalling: [Installati
 2. Ask it to put your current work on the task wall, with the decisions made so far.
 3. Next time, in a new session, ask what is open and what comes next.
 
-The local service has a Dashboard. `/ai-team-os:os-up` checks that it is running, and `aiteam service status` prints its address.
+The local service has a Dashboard. `/ai-team-os:os-up` checks that it is running and tells you its address.
 
 ## Commands
 
@@ -42,8 +40,8 @@ The local service has a Dashboard. `/ai-team-os:os-up` checks that it is running
 
 ## If something is wrong
 
-- **The tools do not show up.** If the first start said that the dependency install failed, follow [the note on Homebrew and PEP 668](../INSTALL.md#homebrew--pep-668-externally-managed-environment). Otherwise restart Claude Code once more, then run `/ai-team-os:os-doctor`.
-- **The service does not answer.** Run `aiteam service status`, then `aiteam service restart` in a terminal.
+- **The tools do not show up.** Restart Claude Code once more, then run `/ai-team-os:os-doctor`.
+- **The service does not answer.** Run `/ai-team-os:os-up`: it checks the service and restarts it the right way.
 - **Hooks do not run.** Run `/ai-team-os:os-hooks`.
 
 [Full README](../README.md) · [Issues](https://github.com/CronusL-1141/AI-company/issues) · [MIT License](LICENSE)
