@@ -117,7 +117,7 @@ pip install 'ai-team-os[langgraph]'
 
 Homebrew's Python and those of some Linux distributions refuse packages from `pip` with an `externally-managed-environment` error. There is nothing to set: both tracks try again by themselves. AI Team OS is **designed** to live in system Python (the global hook scripts depend on it, see the venv warning below), so do **not** work around the error by installing into a venv.
 
-- **Track A** installs into your own user directory (`pip install --user --break-system-packages`) and names it when it is done; that Python's own files are not touched. The `aiteam` command is in the `bin` folder there, which may not be on your `PATH`: `python3 -m aiteam` does the same. A copy you once forced into that Python with `PIP_BREAK_SYSTEM_PACKAGES=1` is updated where it is, and still takes that variable: start Claude Code as `PIP_BREAK_SYSTEM_PACKAGES=1 claude` once after an update.
+- **Track A** installs into your own user directory (`pip install --user --break-system-packages`) and names it when it is done; that Python's own files are not touched. The `aiteam` command is in the `bin` folder there, which may not be on your `PATH`: `python3 -m aiteam` does the same. A copy you once forced into that Python with `PIP_BREAK_SYSTEM_PACKAGES=1` stays where it is and is not updated by itself: after a plugin update run `<python> -m pip install --upgrade --break-system-packages git+https://github.com/CronusL-1141/AI-company.git` with that Python, then restart Claude Code.
 - **Track B** installs the working tree with `--break-system-packages`.
 
 ---

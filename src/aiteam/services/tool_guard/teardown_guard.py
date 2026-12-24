@@ -24,7 +24,6 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from aiteam.services.tool_guard.look import DID_NOT_RUN, Look
-from aiteam.services.tool_guard.teardown_plan import container_in
 from aiteam.services.tool_guard.verdicts import Host, Limit, Refusal, RefusedError
 
 # ── S4 criterion: git reachability, NOT "did this land on the default branch" ──
@@ -800,13 +799,9 @@ class Assessment:
         whose changes are not what the deletion takes. No worktree of any repository is around it, or in it: that is
         read off the disk (`.git`), git's own list knows one repository and one spelling of each path. The list adds
         a registered worktree that lost its `.git`. In Claude Code's own container what is left was a worktree."""
-        folder = os.path.realpath(path)
-        container = container_in(folder)
-        if container is None or container.group(1) != ".worktrees":
-            return False
-        around = folder
-        while len(around) >= container.end():
-            if os.path.exists(os.path.join(around, ".git")):
+        folder = around = os.path.realpath(path)
+        while os.path.basename(around) != ".worktrees":
+            if os.path.exists(os.path.join(around, ".git")) or os.path.dirname(around) == around:
                 return False
             around = os.path.dirname(around)
         try:

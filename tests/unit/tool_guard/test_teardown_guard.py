@@ -176,6 +176,16 @@ class TestA1FalseAllowsClosed:
         blocked, err, _ = _guard(cmd, repo)
         assert not blocked, err
 
+    @pytest.mark.parametrize("container", [".worktrees", ".claude/worktrees"])
+    def test_a_plain_folder_kept_inside_a_worktree_is_no_worktree(self, tmp_path, container):
+        """Work goes on in worktrees: the container that counts is the nearest one, not the one around the worktree."""
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, f"{container}/a", "a", dirty=True)
+        (wt / ".worktrees/notes").mkdir(parents=True)
+        (wt / ".worktrees/notes/a.txt").write_text("scratch\n")
+        blocked, err, _ = _guard("rm -rf .worktrees/notes", wt)
+        assert not blocked, err
+
     @pytest.mark.parametrize("operand", [".worktrees/cc", ".worktrees/cc/wt1", ".worktrees/cc/wt1/src", ".worktrees"])
     def test_a_folder_around_a_worktree_or_inside_one_is_still_assessed(self, tmp_path, operand):
         repo = _repo(tmp_path / "main")
@@ -2054,7 +2064,7 @@ class TestSecondReview:
     ])
     def test_rm_handed_its_targets_from_dot_worktrees_blocks(self, tmp_path, cmd):
         """What hands rm its operands at runtime (xargs' upstream, find's words) is read the way an rm operand is
-        (container_in): `.worktrees` counts there as `.claude/worktrees` does."""
+        (_container_in): `.worktrees` counts there as `.claude/worktrees` does."""
         repo, wt = self._dirty(tmp_path)
         blocked, err, notes = _guard(cmd, repo)
         assert blocked and "交给它的命令提到了 .worktrees" in err, err
