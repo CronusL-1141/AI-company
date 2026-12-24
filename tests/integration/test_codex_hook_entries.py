@@ -31,6 +31,7 @@ from aiteam.mcp.codex_hooks import EVENTS, TOOL
 from aiteam.services import codex_hook_readiness
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from tests.codex_rollouts import CodexCall, Rollout, command
 from tests.integration.test_cc_hook_entries import Side, heard, kept_files, snapshot
 from tests.mcp_wire import McpWire
 
@@ -333,6 +334,43 @@ def test_a_folder_that_is_no_project_gets_no_error_and_other_tools_still_ask_for
     refused = one.wire.call("task_status", {"task_id": "x"})
     assert refused["isError"] and "not a registered project" in refused["content"][0]["text"]
     assert _counts(one)["failed"] == 0
+
+
+def test_calls_cut_off_by_a_killed_service_are_filled_in_once_it_is_back(side) -> None:
+    """One call was running when the service was killed, one ran while it was gone; the session's file has both."""
+    one = side("only")
+    session = Rollout(one.codex, ROOT_THREAD, ROOT_THREAD, str(one.project)).begin()
+    with closing(sqlite3.connect(one.codex / "state_5.sqlite")) as state, state:
+        state.execute("UPDATE threads SET rollout_path = ? WHERE id = ?", (str(session.path), ROOT_THREAD))
+
+    def deliver(event: str, call: CodexCall | None = None) -> None:
+        said = {"stop_hook_active": False, "last_assistant_message": "ok"} if call is None else {
+            "tool_name": call.tool, "tool_input": call.input, "tool_use_id": call.id, "tool_response": call.response}
+        one.by_connection({**one.event(event, **said), "transcript_path": str(session.path)})
+
+    whole, cut_off, unheard = (command(f"exec-{name}", f"echo {name}") for name in ("whole", "cut-off", "unheard"))
+    deliver("PreToolUse", whole)
+    session.run(whole)
+    deliver("PostToolUse", whole)
+    deliver("PreToolUse", cut_off)
+    one.api.proc.kill()
+    one.api.proc.wait(timeout=30)
+    session.run(cut_off)
+    session.run(unheard)
+    one.restart()
+    one.wire = None  # Codex connects anew
+    deliver("Stop")
+
+    def stored() -> list[tuple]:
+        return one.rows("select input_summary, status from agent_activities order by input_summary")
+
+    one.wait_until(lambda: len(stored()) == 3 and {status for _, status in stored()} == {"completed"},
+                   "the calls were not filled in")
+    assert ["cut-off" in stored()[0][0], "unheard" in stored()[1][0], "whole" in stored()[2][0]] == [True] * 3
+    before = stored()
+    deliver("Stop")
+    one.restart()
+    assert stored() == before
 
 
 # The answer to a call is held until its client has closed the connection, and then written as ever.
