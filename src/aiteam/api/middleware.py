@@ -32,7 +32,7 @@ from aiteam.surrogates import has_lone_surrogate
 logger = logging.getLogger(__name__)
 
 # Paths that don't hit the database (skip throttling)
-_SKIP_PATHS = frozenset({"/api/health", "/docs", "/openapi.json", "/favicon.ico"})
+_SKIP_PATHS = frozenset({"/api/health", "/api/mcp/http-readiness", "/docs", "/openapi.json", "/favicon.ico"})
 
 # Methods that carry a JSON body worth inspecting
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})

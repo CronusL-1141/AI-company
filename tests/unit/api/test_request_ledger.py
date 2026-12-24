@@ -18,8 +18,13 @@
 
 from __future__ import annotations
 
-import pytest
+import asyncio
 
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from aiteam.api import request_ledger as module
 from aiteam.api.request_ledger import RequestLedger
 
 
@@ -75,7 +80,7 @@ async def test_no_flush_while_inside_same_bucket():
     bus = _Bus()
     ledger = RequestLedger(bus)
     ledger.record("GET", "/api/health", "hook", bucket="b1")
-    await ledger.observe_bucket("b1")
+    ledger.observe_bucket("b1")
     assert bus.rollups() == []
 
 
@@ -84,8 +89,7 @@ async def test_empty_bucket_writes_nothing():
     """没有请求就不该留下空账页。"""
     bus = _Bus()
     ledger = RequestLedger(bus)
-    await ledger.observe_bucket("b2")
-    assert bus.rollups() == []
+    assert ledger.observe_bucket("b2") is None and bus.rollups() == []
 
 
 @pytest.mark.asyncio()
@@ -112,6 +116,35 @@ async def test_emit_failure_never_breaks_the_request_path():
     await ledger.observe_bucket("b2")  # 不抛
 
 
+@pytest.mark.asyncio()
+async def test_the_first_request_of_an_hour_does_not_wait_for_the_last_ones_rollup(monkeypatch):
+    """数据库忙时也一样：答复先走，汇总在后台写；写的期间来的请求算在新的一小时，退出前写完。"""
+    free, hour = asyncio.Event(), ["b1"]
+
+    class _Busy(_Bus):
+        async def emit(self, event_type, source, data, **_kw):
+            if data["bucket"] == "b1":
+                await free.wait()
+            await super().emit(event_type, source, data)
+
+    bus = _Busy()
+    ledger = RequestLedger(bus)
+    monkeypatch.setattr(module, "hour_bucket", lambda now=None: hour[0])
+    app = FastAPI()
+    app.add_middleware(module.RequestLedgerMiddleware, ledger=ledger)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        await client.get("/asked")
+        hour[0] = "b2"
+        for _ in range(2):
+            await asyncio.wait_for(client.get("/asked"), 1)
+    leaving = asyncio.create_task(ledger.flush_all())
+    await asyncio.sleep(0)
+    assert bus.rollups() == [] and not leaving.done()
+    free.set()
+    await leaving
+    assert [(rollup["bucket"], rollup["total"]) for rollup in bus.rollups()] == [("b1", 1), ("b2", 2)]
+
+
 def test_source_classification():
     """来源分桶:MCP 工具/hook 都走 urllib,浏览器走 UA;拿不准就 unknown。"""
     from aiteam.api.request_ledger import classify_source
@@ -126,8 +159,6 @@ def test_source_classification():
 async def test_contract_declarations_roll_up_with_their_hour(monkeypatch):
     """接口代号的声明计数（aiteam.api.contract 记）跟当小时的请求、hook 入库计数落在同一条 rollup，
     翻过小时才落库，退出时补落；过时的小时单独成行。"""
-    from aiteam.api import request_ledger as module
-
     hour = iter(["b1", "b1", "b1", "b2"])
     monkeypatch.setattr(module, "hour_bucket", lambda now=None: next(hour))
     bus = _Bus()
@@ -136,7 +167,7 @@ async def test_contract_declarations_roll_up_with_their_hour(monkeypatch):
     ledger.note_contract("undeclared|hook-or-mcp")
     ledger.note_contract("2|hook-or-mcp")
     ledger.note_hook_ingest("slow")
-    await ledger.observe_bucket("b1")
+    ledger.observe_bucket("b1")
     assert bus.rollups() == []
     ledger.note_contract("0 refused|hook-or-mcp")  # already in b2
     await ledger.flush_all()

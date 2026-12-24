@@ -354,3 +354,22 @@ async def test_configurable_reservation_limits_normal_lane(reserved):
             middleware._normal_semaphore.release()
     assert middleware._semaphore._value == 5
     assert (await middleware.dispatch(_request(), _ok)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_whether_the_service_answers_hooks_is_told_while_the_database_takes_nobody():
+    """Codex's connection waits for this answer, and its hooks for the connection."""
+    middleware, release = SQLiteConcurrencyMiddleware(FastAPI()), asyncio.Event()
+
+    async def held(request):
+        await release.wait()
+        return await _ok(request)
+
+    busy = [asyncio.create_task(middleware.dispatch(_request("/api/hooks/event", "POST"), held)) for _ in range(5)]
+    await asyncio.sleep(0)
+    try:
+        told = await asyncio.wait_for(middleware.dispatch(_request("/api/mcp/http-readiness"), _ok), 1)
+        assert told.status_code == 200
+    finally:
+        release.set()
+        await asyncio.gather(*busy)
