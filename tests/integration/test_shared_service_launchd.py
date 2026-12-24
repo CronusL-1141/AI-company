@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from testlib import script_module
 
+from aiteam.paths import API_CONTRACT
 from tests.integration.service_machine import (
     FROZEN_V1_18_2_AUTOSTART,
     ROOT,
@@ -29,6 +30,7 @@ from tests.integration.service_machine import (
     wait_until,
 )
 from tests.integration.service_machine import machine as machine  # noqa: F401 - pytest fixture
+from tests.integration.test_restart_contract import VERSION, _install, _replace_source
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin" or os.environ.get("AITEAM_TEST_LAUNCHD") != "1",
                                 reason="real temporary LaunchAgent: AITEAM_TEST_LAUNCHD=1")
@@ -39,6 +41,17 @@ _INSTALL = (
     "installer, label, target, *args = sys.argv[1:]\n"
     "assert label.startswith('com.aiteam.test.') and str(target).startswith(str(Path.home()) + '/')\n"
     "sys.exit(runpy.run_path(installer)['main'](args, label=label, target=Path(target)))\n"
+)
+
+# `aiteam service restart`, on the job of this test instead of the machine's own center.
+_RESTART = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from aiteam.runtime import apply, center\n"
+    "center.LABEL, target = sys.argv[1:]\n"
+    "assert center.LABEL.startswith('com.aiteam.test.')\n"
+    "center.plist_path = lambda home: Path(target)\n"
+    "print(apply('restart').model_dump_json())\n"
 )
 
 # Hold the new Python process before it imports the application on kickstart.
@@ -55,7 +68,7 @@ _STARTUP_GATE = (
 )
 
 
-def _gated_import_path(machine: Machine) -> str:
+def _gated_import_path(machine: Machine, source: Path) -> str:
     startup = machine.root / "startup"
     startup.mkdir()
     sitecustomize = find_spec("sitecustomize")
@@ -63,7 +76,7 @@ def _gated_import_path(machine: Machine) -> str:
     # Homebrew's sitecustomize establishes its installed dependency paths and interpreter prefix.
     before_gate = f"import runpy\nrunpy.run_path({str(platform_hook)!r})\n" if platform_hook else ""
     (startup / "sitecustomize.py").write_text(before_gate + _STARTUP_GATE, encoding="utf-8")
-    return f"{SOURCE}{os.pathsep}{startup}"
+    return f"{source}{os.pathsep}{startup}"
 
 
 @dataclass
@@ -88,11 +101,11 @@ class TemporaryLaunchAgent:
         result = self.launchctl("bootstrap", self.domain, str(self.target))
         assert result.returncode == 0, (result.stdout, result.stderr)
 
-    def installed(self, *args: str) -> str:
+    def installed(self, *args: str, source: Path = SOURCE) -> str:
         result = subprocess.run(
             [sys.executable, "-c", _INSTALL, str(ROOT / "scripts" / "install_center_launchd.py"),
              self.label, str(self.target), *args],
-            env=self.machine.env("tmp-installer"), cwd=self.machine.root,
+            env=self.machine.env("tmp-installer", pythonpath=source), cwd=self.machine.root,
             capture_output=True, text=True, timeout=120,
         )
         center_log = self.machine.data / "center-api.launchd.log"
@@ -112,7 +125,7 @@ class TemporaryLaunchAgent:
         self.target.parent.mkdir(parents=True)
         self.target.write_bytes(plistlib.dumps(config))
 
-    def write_plist(self, *, legacy: bool) -> None:
+    def write_plist(self, *, legacy: bool, source: Path = SOURCE) -> None:
         values = dict(python=sys.executable, repo=ROOT, port=self.machine.port,
                       log=self.machine.root / "api-stderr.log", path=os.defpath, label=self.label)
         if legacy:
@@ -124,7 +137,7 @@ class TemporaryLaunchAgent:
             content = script_module("install_center_launchd").render(
                 **values, data_dir=self.machine.data, db_path=self.machine.database)
         config = plistlib.loads(content.encode())
-        pythonpath = SOURCE if legacy else _gated_import_path(self.machine)
+        pythonpath = source if legacy else _gated_import_path(self.machine, source)
         env = self.machine.env("tmp-job", pythonpath=pythonpath)
         config["EnvironmentVariables"].update(env)
         self.target.parent.mkdir(parents=True)
@@ -256,6 +269,28 @@ def test_launchd_kept_service_is_neither_stopped_nor_duplicated_by_clients(machi
     assert machine.events("api.termination.requested") == []
     assert machine.events("api.autostart.skipped", pid=client_pid) == []
     assert channel_messages(machine.port, "team:launchd") == ["first client is v1.18.2", "connected during kickstart"]
+
+
+def test_a_center_updated_across_an_interface_change_is_restarted_by_launchd(machine, launch_agent):
+    """Task 7ef5d706: the restart command refused the center it had just been told to restart."""
+    node = _center_identity(machine)
+    source = _install(machine.root / "installation", VERSION, API_CONTRACT, "original")
+    launch_agent.write_plist(legacy=False, source=source)
+    launch_agent.installed("--apply", source=source)
+    pid = _center_pid(machine, node)
+
+    _replace_source(source, VERSION, API_CONTRACT + 1)
+    result = subprocess.run([sys.executable, "-c", _RESTART, launch_agent.label, str(launch_agent.target)],
+                            env=machine.env("tmp-restart", pythonpath=source), cwd=machine.root,
+                            capture_output=True, text=True, timeout=90)
+    reply = json.loads(result.stdout)
+    assert reply["ok"] is True and reply["manager"] == "center", reply
+
+    successor = _center_pid(machine, node, after=pid)
+    assert reply["pid"] == successor
+    launch_agent.assert_loaded("aiteam.runtime.serve", successor)
+    assert machine.wait_answering()["contract"]["current"] == API_CONTRACT + 1
+    assert machine.api_processes() == machine.listeners() == {successor}
 
 
 def test_loaded_legacy_launchd_job_is_migrated_only_on_apply(machine, launch_agent):
