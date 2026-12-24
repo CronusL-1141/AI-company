@@ -12,6 +12,7 @@ from aiteam.session_env import scrub_process_env
 scrub_process_env()
 
 import asyncio
+import gc
 import logging
 import multiprocessing
 import os
@@ -306,9 +307,11 @@ async def _service_lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Callable[[
                 async with source_snapshot.serving("api"), _application_lifespan(app):
                     record_lifecycle_event("api.startup.complete", startup_process=startup_process)
                     phase = "running"
+                    gc.freeze()  # what the start left stays: a full collection of it held every request up
                     try:
                         yield {"publish_runtime_address": publication.ready}
                     finally:
+                        gc.unfreeze()
                         await publication.close()
                         app.state.runtime_publication = None
                     phase = "shutdown"
