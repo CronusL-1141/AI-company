@@ -17,6 +17,7 @@ from aiteam.api.codex_threads import Thread
 from aiteam.api.turns.facts import Answer, Brief, Refused, Wake
 from aiteam.api.wake_push import template
 from aiteam.hooks import hook_core, user_notice
+from aiteam.services.tool_call_records import SENT_ONCE
 from aiteam.surrogates import replace_lone_surrogates
 from aiteam.types import HarnessId
 
@@ -28,7 +29,7 @@ _IGNORED_TOOL, _IGNORED_SERVER = "update_plan", "mcp__codex_app__"
 _ESSENTIAL_FIELDS = hook_core.ESSENTIAL_FIELDS | {
     "harness", "codex_observation", "model", "agent_name", "agent_id", "agent_type", "parent_thread_id",
     "tool_use_id", "turn_id", "source_observed_at", "_codex_completion_observed_at", "codex_home_dir",
-    "codex_parent_pid",
+    "codex_parent_pid", SENT_ONCE,
 }
 
 # What a start of a Codex session says of the brief, as plugin/harness/codex/hooks/session_bootstrap_codex.py does.
@@ -61,7 +62,7 @@ def normalize(payload: dict, origin: Origin, observed_at: str) -> dict | None:
     Cut to size before OS's own fields go in, which must arrive whole.
     """
     event = {**hook_core.trim_payload(payload), "harness": HarnessId.CODEX.value, "source_observed_at": observed_at,
-             "codex_home_dir": origin.home, "codex_parent_pid": origin.host_pid}
+             "codex_home_dir": origin.home, "codex_parent_pid": origin.host_pid, SENT_ONCE: True}
     if event["hook_event_name"] == "PostToolUse":
         event["_codex_completion_observed_at"] = observed_at
     if origin.thread is not None:
@@ -70,8 +71,13 @@ def normalize(payload: dict, origin: Origin, observed_at: str) -> dict | None:
 
 
 def _whose(thread: Thread, own: dict) -> dict:
-    """``own``: the payload of a call the thread made itself, whose model and log are the thread's."""
-    transcript = thread.transcript or text(own, "transcript_path")
+    """``own``: the payload of a call the thread made itself, whose model and log are the thread's.
+
+    A session set back to an earlier turn goes on in another file, which its payload names. The end
+    of a sub-agent names its session's.
+    """
+    said = text(own, "transcript_path")
+    transcript = (thread.transcript or said) if thread.parent_id else (said or thread.transcript)
     return {
         "session_id": thread.session_id, "agent_id": thread.id if thread.parent_id else "",
         "parent_thread_id": thread.parent_id, "agent_name": thread.name, "transcript_path": transcript,

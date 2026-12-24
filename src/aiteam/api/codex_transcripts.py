@@ -34,7 +34,7 @@ from aiteam.types import Agent, HarnessId, TranscriptBatch, TranscriptCallEvent
 
 
 class CodexTranscripts:
-    """The session files of this machine's Codex home."""
+    """The session files of this machine's Codex homes."""
 
     cutoff = 2
 
@@ -53,9 +53,11 @@ class CodexTranscripts:
                               if agent.transcript_path and agent.role != LEADER_ROLE)]
 
     async def every(self, known: Collection[str]) -> list[Path]:
+        homes = {paths.codex_home(), *map(Path, await self._repo.list_codex_homes())}
+
         def list_them() -> list[Path]:
-            found = [path for folder in journal_directories(paths.codex_home())
-                     for path in folder.rglob("rollout-*.jsonl")]
+            folders = {folder for home in homes for folder in journal_directories(home)}
+            found = [path for folder in folders for path in folder.rglob("rollout-*.jsonl")]
             return sorted(found, key=lambda path: path.name)  # named after when its thread started
 
         return await asyncio.to_thread(list_them)

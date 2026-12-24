@@ -613,8 +613,7 @@ class HookTranslator:
             with _handling(replay, arrived):
                 return await self._handle_event(payload)
         finally:
-            if payload.get("hook_event_name") in _ENDS:  # known or not: all events of whose it is may be lost
-                self._reconcile_tool_calls(payload.get("agent_transcript_path") or payload.get("transcript_path"))
+            self.catch_up_at_its_end(payload)
 
     async def _handle_event(self, payload: dict) -> dict:
         """Dispatch one hook payload to its handler."""
@@ -2386,7 +2385,9 @@ class HookTranslator:
         activity_id = None
         if cc_call := self._cc_tool_use_id(payload):
             activity_id = row_ids.cc_tool_activity_id(session_id, cc_call)
-        elif caller and (codex_call := self._codex_tool_call_id(payload)):
+        elif codex_call := self._codex_tool_call_id(payload):
+            if caller is None:
+                return  # its row's id is of the caller too: both are filled in from the transcript once that is known
             activity_id = row_ids.codex_tool_activity_id(caller.id, session_id, codex_call)
         records = dispatch_records(
             payload, caller_agent_id=caller.id if caller else None, activity_id=activity_id, at=self._event_time(),
@@ -3350,6 +3351,11 @@ class HookTranslator:
         hosts = [ClaudeCodeTranscripts(self.repo.db_url, self._transcript_owner), CodexTranscripts(self.repo)]
         return ToolCallReconciler(self.repo.db_url, hosts, self._record_lost_event)
 
+    def catch_up_at_its_end(self, payload: dict) -> None:
+        """At the end of a turn or a sub-agent, known or not: all events of whose it is may be lost."""
+        if payload.get("hook_event_name") in _ENDS:
+            self._reconcile_tool_calls(payload.get("agent_transcript_path") or payload.get("transcript_path"))
+
     def _reconcile_tool_calls(self, transcript: object) -> None:
         """Fill in, in the background, the tool calls of this transcript that no event brought
         (aiteam.api.tool_call_reconcile). A path that is no transcript is left alone."""
@@ -3393,7 +3399,7 @@ class HookTranslator:
         rest of handling an event speaks of the present and is left out: no sign of life, no
         wake, no notice, no file conflict, nothing shown live.
         """
-        payload = {**payload, tool_call_records.READ_BACK: True}
+        payload = {**payload, tool_call_records.SENT_ONCE: True}
         with _handling(HookReplay(at, from_transcript=True), at):
             if bare_tool_name(payload["tool_name"]) == tool_call_records.CHANNEL_IDENTITY_TOOL:
                 await self._channel_identity.observe(payload, main="agent_id" not in payload, at=at)

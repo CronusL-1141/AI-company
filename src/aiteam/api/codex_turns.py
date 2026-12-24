@@ -173,6 +173,7 @@ class CodexTurns:
             total = note_hook_ingest("unplaced")
             logger.info("%s %s of thread %s not recorded: whose it is, is not known (total %d)",
                         HOST, call.event, call.thread_id or "(none)", total)
+            get_hook_translator().catch_up_at_its_end(call.payload)
             return None
         data = HookEventPayload.model_validate(internal).event()
         if call.thread_id == data["session_id"]:

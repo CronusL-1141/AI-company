@@ -16,6 +16,7 @@ from aiteam.api.wake_push import template
 from aiteam.hooks import user_notice
 from aiteam.hooks.agent_watermark import Said
 from aiteam.mcp.codex_hooks import EVENTS
+from aiteam.services.tool_call_records import SENT_ONCE
 
 SCHEMA = json.loads((Path(__file__).parents[1] / "hooks" / "codex_hook_output.schema.json").read_text())
 SESSION, CHILD, TURN, WAKE = (f"01a2a000-0000-7000-8000-{digit * 12}" for digit in "1234")
@@ -48,12 +49,23 @@ def test_a_sub_agents_call_is_its_own_under_its_session() -> None:
     assert "_codex_completion_observed_at" not in normalize(_payload("PreToolUse"), _origin(SENT_OUT), AT)
 
 
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+def test_an_event_says_that_nobody_sends_it_again(event) -> None:
+    assert normalize(_payload(event), _origin(ROOT), AT)[SENT_ONCE] is True
+
+
 def test_a_reviews_model_and_log_are_not_its_sessions() -> None:
     unlogged = ROOT._replace(transcript="")
     helped = normalize(_payload(), _origin(unlogged, helper=True), AT)
     assert (helped["agent_id"], helped["codex_observation"]["model"], helped["transcript_path"]) == ("", "", "")
     own = normalize(_payload(), _origin(unlogged), AT)
     assert (own["codex_observation"]["model"], own["transcript_path"]) == ("current", "/logs/said.jsonl")
+
+
+def test_a_session_set_back_to_an_earlier_turn_is_read_on_in_the_file_it_writes_now() -> None:
+    """Its thread stays the one known, whose file was looked up before; a sub-agent's end names its session's file."""
+    assert normalize(_payload("Stop"), _origin(ROOT), AT)["transcript_path"] == "/logs/said.jsonl"
+    assert normalize(_payload("SubagentStop"), _origin(SENT_OUT), AT)["transcript_path"] == "/logs/child.jsonl"
 
 
 def test_a_session_nothing_is_known_of_yet_still_reports_what_the_payload_says() -> None:
@@ -67,7 +79,8 @@ def test_what_is_too_large_goes_and_whose_it_is_stays() -> None:
     event = normalize(_payload(tool_response={"parts": ["r" * 40_000]}, tool_input=command),
                       _origin(SENT_OUT)._replace(home=long_home), AT)
     assert "tool_response" not in event and event["_stripped"] is True and event["tool_input"] == command
-    for field in ("codex_observation", "agent_id", "turn_id", "tool_use_id", "_codex_completion_observed_at"):
+    for field in ("codex_observation", "agent_id", "turn_id", "tool_use_id", "_codex_completion_observed_at",
+                  SENT_ONCE):
         assert event[field] == normalize(_payload(), _origin(SENT_OUT), AT)[field], field
     assert event["codex_home_dir"] == long_home
 

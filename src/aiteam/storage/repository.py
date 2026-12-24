@@ -4101,6 +4101,12 @@ class StorageRepository:
             result = await session.execute(stmt)
             return [r.to_pydantic() for r in result.scalars().all()]
 
+    async def list_codex_homes(self) -> list[str]:
+        """Every Codex home a session reported itself to run with."""
+        async with get_session(self._db_url) as session:
+            homes = select(AgentModel.codex_home_dir).where(AgentModel.codex_home_dir != "").distinct()
+            return list((await session.execute(homes)).scalars())
+
     async def find_session_primary_agent(self, session_id: str) -> Agent | None:
         """The row a main-session tool call belongs to, picked in SQL.
 

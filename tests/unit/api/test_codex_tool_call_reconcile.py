@@ -19,7 +19,7 @@ from sqlalchemy.exc import OperationalError
 from aiteam.api import codex_transcripts, tool_call_reconcile
 from aiteam.clock import parse_utc, utc_now
 from aiteam.ids import codex_tool_activity_id
-from aiteam.services import codex_rollout_calls
+from aiteam.services import codex_rollout_calls, tool_call_records
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.transcript_tool_calls import TranscriptToolCallStore
@@ -263,6 +263,21 @@ async def test_a_start_fills_in_what_was_missed_while_no_service_ran(world):
     assert (world.rows(), world.agents()) == (first, agents)
 
 
+async def test_a_start_reads_the_files_of_every_codex_home_a_session_reported(world, tmp_path):
+    """``CODEX_HOME`` is of the session: the service may run with another."""
+    elsewhere = Rollout(tmp_path / "another-codex", cwd=str(world.root)).begin()
+    first = command("exec-first")
+    await world.post({**elsewhere.live("PreToolUse", first), "codex_home_dir": str(elsewhere.folder)})
+    elsewhere.run(first)
+    await world.post(elsewhere.live("PostToolUse", first))
+    missed = elsewhere.run(command("exec-down"))
+    await world.start()
+    assert _row(world, missed, elsewhere)["status"] == "completed"
+    positions = world.query("SELECT * FROM cc_transcript_positions")
+    await world.start()
+    assert world.query("SELECT * FROM cc_transcript_positions") == positions != []
+
+
 async def test_what_was_left_running_before_codex_files_were_read_is_not_swept_up(world):
     """The first start of a version that reads them goes back to no earlier session, and the time it
     takes calls from is not Claude Code's, which is older."""
@@ -344,6 +359,32 @@ async def test_a_dispatch_the_database_refused_while_filling_in_is_filled_in_the
     await world.post(session.live("Stop"))
     assert _row(world, call, session)["status"] == "completed"
     assert [row["call_id"] for row in world.query("SELECT call_id FROM agent_dispatches")] == [call.id]
+
+
+async def test_a_dispatch_the_database_refused_live_is_filled_in_where_codex_does_not_send_it_again(world, monkeypatch):
+    session, call = await _began(world), spawn()
+    await world.post(session.live("PreToolUse", call))
+    session.run(call)
+
+    async def refuse(self, record):
+        raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as patch, pytest.raises(OperationalError):
+        patch.setattr(AgentDispatchRepository, "record", refuse)
+        await world.post({**session.live("PostToolUse", call), tool_call_records.SENT_ONCE: True})
+    await world.post(session.live("Stop"))
+    assert _row(world, call, session)["status"] == "completed"
+    assert [row["call_id"] for row in world.query("SELECT call_id FROM agent_dispatches")] == [call.id]
+
+
+async def test_a_dispatch_told_before_its_caller_is_known_is_recorded_once(world):
+    session = world.codex().begin()
+    call = session.run(spawn())
+    await world.post({**session.live("PostToolUse", call, observed=False), "cwd": "/nowhere"})
+    await world.post(session.live("PreToolUse", command("exec-1")))
+    await world.post(session.live("Stop"))
+    [dispatch] = world.query("SELECT call_id, caller_agent_id FROM agent_dispatches")
+    assert dispatch == {"call_id": call.id, "caller_agent_id": world.agents()["Codex Leader"]["id"]}
 
 
 async def test_a_name_declared_while_no_event_came_is_held_all_the_same(world):

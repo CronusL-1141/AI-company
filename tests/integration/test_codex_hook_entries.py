@@ -336,6 +336,17 @@ def test_a_folder_that_is_no_project_gets_no_error_and_other_tools_still_ask_for
     assert _counts(one)["failed"] == 0
 
 
+def test_the_calls_of_a_sub_agent_codex_has_no_record_of_are_filled_in_when_it_ends(side) -> None:
+    one = side("only")
+    one.by_connection(one.event("PreToolUse", tool_name="Bash", tool_use_id="exec-1", tool_input={"command": "ls"}))
+    child = Rollout(one.codex, ROOT_THREAD, ROOT_THREAD, str(one.project)).subagent(UNKNOWN)
+    child.run(command("exec-2", "echo of the sub-agent"))
+    ended = one.event("SubagentStop", thread=UNKNOWN, agent_id=UNKNOWN, agent_type="default", stop_hook_active=False,
+                      agent_transcript_path=str(child.path), last_assistant_message="ok")
+    one.by_connection(ended, UNKNOWN)
+    one.wait_until(lambda: one.tool_calls() == 2, "the sub-agent's call was not filled in")
+
+
 def test_calls_cut_off_by_a_killed_service_are_filled_in_once_it_is_back(side) -> None:
     """One call was running when the service was killed, one ran while it was gone; the session's file has both."""
     one = side("only")
