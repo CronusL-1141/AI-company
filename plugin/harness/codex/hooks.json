@@ -5,10 +5,22 @@
         "matcher": "*",
         "hooks": [
           {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/send_event_codex.py' PreToolUse",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/send_event_codex.py\" PreToolUse",
-            "timeout": 5
+            "type": "mcp_tool",
+            "server": "ai-team-os",
+            "tool": "os_hook_event",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "transcript_path": "${transcript_path}",
+              "cwd": "${cwd}",
+              "hook_event_name": "${hook_event_name}",
+              "model": "${model}",
+              "permission_mode": "${permission_mode}",
+              "tool_name": "${tool_name}",
+              "tool_input": "${tool_input}",
+              "tool_use_id": "${tool_use_id}"
+            },
+            "timeout": 10
           }
         ]
       }
@@ -18,9 +30,22 @@
         "matcher": "*",
         "hooks": [
           {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/send_event_codex.py' PostToolUse",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/send_event_codex.py\" PostToolUse",
+            "type": "mcp_tool",
+            "server": "ai-team-os",
+            "tool": "os_hook_event",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "transcript_path": "${transcript_path}",
+              "cwd": "${cwd}",
+              "hook_event_name": "${hook_event_name}",
+              "model": "${model}",
+              "permission_mode": "${permission_mode}",
+              "tool_name": "${tool_name}",
+              "tool_input": "${tool_input}",
+              "tool_use_id": "${tool_use_id}",
+              "tool_response": "${tool_response}"
+            },
             "timeout": 5
           }
         ]
@@ -35,12 +60,6 @@
             "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/session_bootstrap_codex.py\"",
             "timeout": 15,
             "additionalContextLimit": 0
-          },
-          {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/send_event_codex.py' SessionStart",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/send_event_codex.py\" SessionStart",
-            "timeout": 5
           }
         ]
       }
@@ -49,17 +68,21 @@
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/inject_subagent_context_codex.py'",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/inject_subagent_context_codex.py\"",
-            "timeout": 10,
-            "additionalContextLimit": 0
-          },
-          {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/send_event_codex.py' SubagentStart",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/send_event_codex.py\" SubagentStart",
-            "timeout": 5
+            "type": "mcp_tool",
+            "server": "ai-team-os",
+            "tool": "os_hook_event",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "transcript_path": "${transcript_path}",
+              "cwd": "${cwd}",
+              "hook_event_name": "${hook_event_name}",
+              "model": "${model}",
+              "permission_mode": "${permission_mode}",
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}"
+            },
+            "timeout": 10
           }
         ]
       }
@@ -68,9 +91,23 @@
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/send_event_codex.py' SubagentStop",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/send_event_codex.py\" SubagentStop",
+            "type": "mcp_tool",
+            "server": "ai-team-os",
+            "tool": "os_hook_event",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "transcript_path": "${transcript_path}",
+              "cwd": "${cwd}",
+              "hook_event_name": "${hook_event_name}",
+              "model": "${model}",
+              "permission_mode": "${permission_mode}",
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "agent_transcript_path": "${agent_transcript_path}",
+              "stop_hook_active": "${stop_hook_active}",
+              "last_assistant_message": "${last_assistant_message}"
+            },
             "timeout": 5
           }
         ]
@@ -80,9 +117,20 @@
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/send_event_codex.py' Stop",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/send_event_codex.py\" Stop",
+            "type": "mcp_tool",
+            "server": "ai-team-os",
+            "tool": "os_hook_event",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "transcript_path": "${transcript_path}",
+              "cwd": "${cwd}",
+              "hook_event_name": "${hook_event_name}",
+              "model": "${model}",
+              "permission_mode": "${permission_mode}",
+              "stop_hook_active": "${stop_hook_active}",
+              "last_assistant_message": "${last_assistant_message}"
+            },
             "timeout": 5
           }
         ]
@@ -92,11 +140,21 @@
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "\"{{PY}}\" '{{CODEX_HOOKS_DIR}}/channel_unread_codex.py' leader-codex",
-            "command_windows": "\"{{PY}}\" \"{{CODEX_HOOKS_DIR}}/channel_unread_codex.py\" leader-codex",
-            "timeout": 3,
-            "additionalContextLimit": 0
+            "type": "mcp_tool",
+            "server": "ai-team-os",
+            "tool": "os_hook_event",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "transcript_path": "${transcript_path}",
+              "cwd": "${cwd}",
+              "hook_event_name": "${hook_event_name}",
+              "model": "${model}",
+              "permission_mode": "${permission_mode}",
+              "prompt": "${prompt}",
+              "reader": "leader-codex"
+            },
+            "timeout": 10
           }
         ]
       }

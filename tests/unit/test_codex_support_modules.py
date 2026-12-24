@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from aiteam.mcp import codex_hooks
+
 ROOT = Path(__file__).resolve().parents[2]
 CODEX = ROOT / "plugin/harness/codex"
 SHARED = "session_facts.py"
@@ -64,7 +66,7 @@ def test_support_files_pass_i1_without_becoming_handlers(packaging_tree):
                   for script, _, _, _ in entries}
     assert not registered.intersection(SUPPORT)
     assert set(surface.CODEX_HOOK_SCRIPTS) == registered
-    assert (CODEX / "hooks.json").read_text() == surface.render()
+    assert (CODEX / "hooks.json").read_text() == surface.render(codex_hooks)
     manifest = json.loads((CODEX / "hooks.json").read_text())
     assert (CODEX / "hook-trust.lock").read_text() == surface.render_trust_lock(manifest)
 

@@ -77,23 +77,80 @@ def _directions(edits: list[dict], forward: bool) -> tuple:
     return (edits, "before", "after") if forward else (reversed(edits), "after", "before")
 
 
-def _registration(document: dict, edits: list[dict], forward: bool) -> dict:
-    def perform(data: dict, direction: bool) -> dict:
+def manifest_document(raw: bytes | None) -> dict:
+    """The registration file as an object; one that is not there registers nothing."""
+    try:
+        document = json.loads(raw) if raw is not None else {}
+    except (UnicodeError, ValueError) as exc:
+        raise PackageError("codex_hooks_invalid", "Codex hooks.json 无法解析。") from exc
+    if not isinstance(document, dict) or not isinstance(document.get("hooks", {}), dict):
+        raise PackageError("codex_hooks_invalid", "Codex hooks.json 的结构无效。")
+    return document
+
+
+def manifest_bytes(raw: bytes | None, document: dict) -> bytes | None:
+    """``document`` written out, or the file as it is when that is what it holds."""
+    if manifest_document(raw) == document:
+        return raw
+    return (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def registration_edit(before: bytes | None, after: bytes | None) -> dict:
+    """The part of an edit that changes the registration file: position by position, and whole.
+
+    The whole file is what the edit puts back while nobody else has written to it since.
+    """
+    return {"registration": codex_registration.journal(manifest_document(before), manifest_document(after)),
+            "manifest": {"before": _encoded(before), "after": _encoded(after)}}
+
+
+def _turned(raw: bytes | None, edit: dict, forward: bool) -> bytes | None:
+    current, desired = ("before", "after") if forward else ("after", "before")
+    whole = edit.get("manifest")  # a record of an earlier release has none
+    if whole is not None and raw in (_decoded(whole[current]), _decoded(whole[desired])):
+        return _decoded(whole[desired])
+    document = manifest_document(raw)
+    return manifest_bytes(raw, codex_registration.apply(document, edit["registration"], forward=forward))
+
+
+def rendered_registration(raw: bytes | None, edits: list[dict], forward: bool) -> bytes | None:
+    """The registration file with ``edits`` made or taken back; None when there is none then."""
+    def perform(data: bytes | None, direction: bool) -> bytes | None:
         for edit in _directions(edits, direction)[0]:
-            data = codex_registration.apply(data, edit["registration"], forward=direction)
+            data = _turned(data, edit, direction)
         return data
 
     try:
-        return perform(document, forward)
+        return perform(raw, forward)
     except PackageError as conflict:
         # After a full disconnect was published, an intermediate package command
         # need no longer be on disk. Verify the already-restored endpoint as a unit.
         try:
-            if perform(perform(document, not forward), forward) == document:
-                return document
+            if manifest_document(perform(perform(raw, not forward), forward)) == manifest_document(raw):
+                return raw
         except PackageError:
             pass
         raise conflict
+
+
+def before_calls(raw: bytes | None, active: list[dict]) -> tuple[bytes | None, list[dict], list[dict]]:
+    """The registration file as it was before the first edit about Codex calling the service itself.
+
+    Returned with it: the edits of before that one, and the rest. A release that knows
+    no calls goes on from there, and can read no record of the rest (``combined``).
+    """
+    first = next((index for index, edit in enumerate(active)
+                  if codex_registration.concerns_calls(edit["registration"])), len(active))
+    return rendered_registration(raw, active[first:], False), active[:first], active[first:]
+
+
+def combined(edits: list[dict], registration: dict) -> dict:
+    """One record in place of consecutive ``edits``, whose registrations together come to ``registration``."""
+    def changed(section: str) -> dict:
+        found = _collapse((edit[section] for edit in edits), repaired_files=section == "files")
+        return {key: change for key, change in found.items() if change["before"] != change["after"]}
+
+    return {**edits[0], **registration, "mcp": changed("mcp"), "files": changed("files")}
 
 
 def _mcp(server: dict, edits: list[dict], forward: bool) -> tuple[dict, set[str]]:
@@ -132,9 +189,9 @@ def _files(root: Path, edits: list[dict], forward: bool, *, repairing: bool = Fa
     return writes
 
 
-def check_active(root: Path, document: dict, server: dict, edits: list[dict], *, repairing: bool = False) -> None:
+def check_active(root: Path, raw: bytes | None, server: dict, edits: list[dict], *, repairing: bool = False) -> None:
     incomplete = _files(root, edits, True, repairing=repairing)
-    if (_registration(document, edits, True) != document or any(_mcp(server, edits, True))
+    if (rendered_registration(raw, edits, True) != raw or any(_mcp(server, edits, True))
             or (incomplete and not repairing)):
         raise _conflict("接入状态")
 
@@ -160,14 +217,17 @@ def _source_mcp_removal(server: dict, edits: list[dict], receipt: dict) -> dict:
     return removal
 
 
-def detach_edits(document: dict, server: dict, active: list[dict], receipt: dict, observer: Path) -> list[dict]:
+def detach_edits(raw: bytes | None, server: dict, active: list[dict], receipt: dict, observer: Path) -> list[dict]:
     """Extend the journal's original endpoint with a removal of the taken-over source."""
     files = _collapse((edit["files"] for edit in active), repaired_files=True)
-    restored = _registration(document, active, False)
-    registration = codex_registration.source_removal(restored, [edit["registration"] for edit in active])
+    restored = rendered_registration(raw, active, False)
+    document = manifest_document(restored)
+    registration = codex_registration.source_removal(document, [edit["registration"] for edit in active])
+    without = manifest_bytes(restored, codex_registration.apply(document, registration, forward=False))
     mcp = _source_mcp_removal(server, active, receipt)
     removal = {
         "registration": registration,
+        "manifest": {"before": _encoded(without), "after": _encoded(restored)},
         "mcp": mcp,
         "mcp_table_present": not mcp and active[0].get("mcp_table_present", False),
         "files": {
@@ -177,13 +237,6 @@ def detach_edits(document: dict, server: dict, active: list[dict], receipt: dict
         },
     }
     return [removal, *active]
-
-
-def render_registration(document: dict, edits: list[dict], forward: bool) -> bytes | None:
-    rendered = _registration(document, edits, forward)
-    if rendered == document:
-        return None
-    return (json.dumps(rendered, ensure_ascii=False, indent=2) + "\n").encode()
 
 
 def render_mcp(policy: dict, text: str, server: dict, edits: list[dict], forward: bool) -> bytes | None:
@@ -216,7 +269,7 @@ def file_writes(root: Path, edits: list[dict], forward: bool, policy: dict, *,
     return sorted(writes, key=restore_order)
 
 
-def write_file(root: Path, path: Path, observed: bytes | None, content: bytes | None, mode: int) -> None:
+def write_file(root: Path, path: Path, observed: bytes | None, content: bytes | None, mode: int | None = None) -> None:
     latest = _file_bytes(root, path)
     if latest == content:
         return

@@ -1,8 +1,39 @@
 {
-  "schema": "codex-hook-trust-lock/1",
-  "hashed": "snake_case event, group index, handler index, command, timeout - placeholder form",
+  "schema": "codex-hook-trust-lock/2",
+  "hashed": "snake_case event, group index, handler index, then command and timeout, or the whole handler of an mcp_tool - placeholder form",
   "excludes": "hook script contents (replacing a script body costs no trust)",
   "entries": [
+    {
+      "key": "pre_tool_use:0:0",
+      "handler_sha256": "sha256:d51a7d57a7d19ae020e40bfd11686afa5ca1400d5c71c43110f7022d74f07d82"
+    },
+    {
+      "key": "post_tool_use:0:0",
+      "handler_sha256": "sha256:175ae5af3be8d71f0bbdc64e2eb51135f8f166ca5c045e6103f38afdc87d83fa"
+    },
+    {
+      "key": "session_start:0:0",
+      "command_sha256": "sha256:0a712ae096267c9fbbafc297d575f2573adaa66f3070d207bdc4eef151e30b1f",
+      "command_windows_sha256": "sha256:c29deb455a9399e58bea50bf5928a8e6b8d11c26cb385f121588cf0610668f14"
+    },
+    {
+      "key": "subagent_start:0:0",
+      "handler_sha256": "sha256:00eb9935afddf412d9bb8187b74fc285e8b58a62623f12a70ea7d6085b993ef5"
+    },
+    {
+      "key": "subagent_stop:0:0",
+      "handler_sha256": "sha256:fa8dbde3ab9baf74b5a848b7a9939a47740f214e0c8bd0af20275f33c3de2c7f"
+    },
+    {
+      "key": "stop:0:0",
+      "handler_sha256": "sha256:8f39e537f71a059ee4c1ea62ed45cf6a33a4b24e5f7cd49f3232ce6dd491093f"
+    },
+    {
+      "key": "user_prompt_submit:0:0",
+      "handler_sha256": "sha256:38b1aa290085983570074bf62cf61e53ffc48a6f18b76145f7c07d7f3515ae32"
+    }
+  ],
+  "command_entries": [
     {
       "key": "pre_tool_use:0:0",
       "command_sha256": "sha256:a2f3a9eb8fb119589b021e7a249defeef4dfafee28b94b8a6a8eb5a0dde69dee",

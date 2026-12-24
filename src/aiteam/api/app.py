@@ -468,10 +468,14 @@ def create_app() -> FastAPI:
     if mcp_app is not None:
         from fastapi.responses import RedirectResponse
 
+        from aiteam.mcp import codex_hooks
+        from aiteam.services.codex_hook_readiness import READINESS_FIELD
+
         @app.get("/api/mcp/http-readiness", tags=["mcp"])
         async def _http_mcp_readiness():
             return {"status": "ok", "transport": "streamable-http",
-                    "project_context": "connection-cwd-v1", "session_context": "unavailable"}
+                    "project_context": "connection-cwd-v1", "session_context": "unavailable",
+                    READINESS_FIELD: codex_hooks.TOOL}
 
         @app.api_route("/mcp", methods=["GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS"],
                        include_in_schema=False)

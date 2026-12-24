@@ -132,6 +132,30 @@ class TestMainExit:
         assert drift.main() == 0
         assert "stop:0:1" in capsys.readouterr().out, "a new slot must reach the release notes"
 
+    @pytest.mark.parametrize(("declared", "command", "code", "said"), [
+        (["stop:0:0"], "same", 0, "声明要重新授信 1 条"),
+        ([], "same", 1, "stop:0:0  注册已变，而基线的 retrust 没有声明它"),
+        (["stop:0:0", "pre_tool_use:0:0"], "same", 1, "pre_tool_use:0:0  基线的 retrust 声明了它，但注册没有变"),
+        (["stop:0:0"], "other", 1, "stop:0:0  命令形态的注册已变"),
+    ], ids=["declared", "not-declared", "declared-but-unchanged", "command-form-changed"])
+    def test_only_what_the_release_declares_may_change(
+            self, tmp_path: Path, monkeypatch, capsys, declared, command, code, said):
+        """A release that changes a registration on purpose names it, slot by slot, and tells the user."""
+        kept = _entry("pre_tool_use:0:0")
+        self._plant(tmp_path, monkeypatch, [kept, _entry("stop:0:0", "process")], [])
+        drift.BASELINE_PATH.write_text(json.dumps({
+            "released_version": "9.9.9", "retrust": declared, "entries": [kept, _entry("stop:0:0", "process")],
+        }), encoding="utf-8")
+        drift.LOCK_PATH.write_text(json.dumps({
+            "entries": [kept, {"key": "stop:0:0", "handler_sha256": "sha256:call"}],
+            "command_entries": [kept, _entry("stop:0:0", "process" if command == "same" else command)],
+        }), encoding="utf-8")
+        assert drift.main() == code
+        out = capsys.readouterr().out
+        assert said in out
+        if code == 0:
+            assert "Release notes" in out and "· stop:0:0" in out
+
     def test_missing_baseline_fails_loudly(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr(drift, "BASELINE_PATH", tmp_path / "nope.lock")
         monkeypatch.setattr(drift, "LOCK_PATH", tmp_path / "also-nope.lock")
@@ -145,11 +169,12 @@ class TestAdvance:
         base = tmp_path / "hook-trust.baseline.lock"
         lock = tmp_path / "hook-trust.lock"
         base.write_text(
-            json.dumps({"released_version": "1.0.0", "entries": [_entry("stop:0:0")]}),
+            json.dumps({"released_version": "1.0.0", "retrust": ["stop:0:0"], "entries": [_entry("stop:0:0")]}),
             encoding="utf-8",
         )
         lock.write_text(
-            json.dumps({"entries": [_entry("stop:0:0"), _entry("stop:0:1", "new")]}),
+            json.dumps({"entries": [_entry("stop:0:0"), _entry("stop:0:1", "new")],
+                        "command_entries": [_entry("stop:0:0", "process")]}),
             encoding="utf-8",
         )
         monkeypatch.setattr(drift, "BASELINE_PATH", base)
@@ -157,6 +182,8 @@ class TestAdvance:
         assert drift.advance() == 0
         adopted = json.loads(base.read_text(encoding="utf-8"))
         assert [e["key"] for e in adopted["entries"]] == ["stop:0:0", "stop:0:1"]
+        assert adopted["command_entries"] == [_entry("stop:0:0", "process")]
+        assert adopted["retrust"] == [], "a declaration holds for the one release it was made for"
         # The version is not guessed: the release step has to set it deliberately.
         assert adopted["released_version"] == "1.0.0"
         assert "released_version" in capsys.readouterr().out
@@ -170,8 +197,6 @@ class TestRepoState:
         assert baseline["released_version"], "baseline must name the release it came from"
         keys = {e["key"] for e in baseline["entries"]}
         assert keys, "an empty baseline would make every slot look brand new"
-        # Every surviving slot must still mean what the published release meant.
-        assert not drift.classify(
-            {e["key"]: e for e in baseline["entries"]},
-            {e["key"]: e for e in lock["entries"]},
-        )["changed"]
+        # Every surviving slot must still mean what the published release meant, but for the declared ones.
+        verdict = drift.classify(_as_map(baseline["entries"]), _as_map(lock["entries"]))
+        assert verdict["changed"] == sorted(baseline["retrust"])

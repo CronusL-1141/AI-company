@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from aiteam.mcp import codex_hooks
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "codex_adapter.py"
 
@@ -70,7 +72,8 @@ def test_install_update_status_and_uninstall_preserve_foreign_hooks(tmp_path, ca
     installed = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert installed["custom"] == {"keep": True}
     assert installed["hooks"]["PreToolUse"][0]["matcher"] == "Bash"
-    assert any("ai-team-os-observer" in json.dumps(group) for group in installed["hooks"]["PreToolUse"])
+    assert installed["hooks"]["PreToolUse"][1]["hooks"] == [codex_hooks.handler("PreToolUse")]
+    assert any("ai-team-os-observer" in json.dumps(group) for group in installed["hooks"]["SessionStart"])
 
     capsys.readouterr()
     assert module.uninstall(ROOT, codex_home, Path(sys.executable), dry_run=True) == 0
@@ -115,7 +118,7 @@ def test_update_keeps_existing_observer_slot_and_does_not_reorder_foreign_group(
     updated = json.loads(hooks_path.read_text(encoding="utf-8"))
     pre = updated["hooks"]["PreToolUse"]
     assert pre[0]["matcher"] == "Bash"
-    assert "ai-team-os-observer" in json.dumps(pre[1])
+    assert pre[1] == {"hooks": [codex_hooks.handler("PreToolUse")]}
     assert len(pre) == 2
 
 
@@ -145,8 +148,7 @@ def test_mixed_group_custom_arguments_and_foreign_indices_are_unchanged(tmp_path
     path = home / "hooks.json"
     document = json.loads(path.read_text())
     group = document["hooks"]["UserPromptSubmit"][0]
-    group["hooks"][0]["command"] += " actual-project-id"
-    group["hooks"][0]["command"] = group["hooks"][0]["command"].replace("leader-codex", "custom-reader")
+    group["hooks"][0]["input"].update(reader="custom-reader", project_id="actual-project-id")
     group["hooks"].append({"type": "command", "command": "/custom/guard.sh"})
     document["hooks"]["UserPromptSubmit"].append({"hooks": [{"type": "command", "command": "/custom/last.sh"}]})
     path.write_text(json.dumps(document))
@@ -244,12 +246,11 @@ def test_fresh_command_quotes_apostrophe_and_space_in_install_path(tmp_path):
     home = tmp_path / "Codex user's directory"
     module.install(ROOT, home, Path(sys.executable), dry_run=False)
     document = json.loads((home / "hooks.json").read_text())
-    for groups in document["hooks"].values():
-        for group in groups:
-            for handler in group["hooks"]:
-                tokens = shlex.split(handler["command"])
-                assert tokens[0] == sys.executable
-                assert Path(tokens[1]).is_file()
+    [group] = document["hooks"]["SessionStart"]
+    [handler] = group["hooks"]
+    tokens = shlex.split(handler["command"])
+    assert tokens[0] == sys.executable
+    assert Path(tokens[1]).is_file()
 
 
 def test_status_reports_stale_helper_without_showing_credentials(tmp_path, monkeypatch, capsys):

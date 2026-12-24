@@ -7,7 +7,6 @@ import json
 import os
 import runpy
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -15,65 +14,19 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from unit.desktop.codex_program import apply as _apply
+from unit.desktop.codex_program import hooks as _hooks
+from unit.desktop.codex_program import installed
 
 from aiteam.desktop import layout
 from aiteam.types import AdapterTarget
 
 ROOT = Path(__file__).resolve().parents[3]
-MATERIALS = [
-    "pyproject.toml",
-    "scripts/codex_adapter.py",
-    "scripts/codex_runtime.py",
-    "src/aiteam/session_env.py",
-    "src/aiteam/mcp/http_headers.py",
-    "src/aiteam/hooks/entry_stub.py",
-    "src/aiteam/hooks/hook_core.py",
-    "src/aiteam/hooks/hook_versions.py",
-    "src/aiteam/hooks/http_hooks.py",
-    "src/aiteam/hooks/managed_paths.py",
-    "src/aiteam/services/codex_receipt.py",
-    "src/aiteam/services/codex_release.py",
-    "plugin/harness/codex",
-]
 
 
 @pytest.fixture
 def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AdapterTarget:
-    for name in ("HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "AITEAM_DATA_DIR",
-                 "AITEAM_DB_PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
-        monkeypatch.setenv(name, str(tmp_path / name.lower()))
-    root = tmp_path / "指定 配置"
-    root.mkdir()
-    program = tmp_path / "安装 程序"
-    version = program / "versions" / "one"
-    materials = version / "materials"
-    for item in MATERIALS:
-        source, destination = ROOT / item, materials / item
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__"))
-        else:
-            shutil.copyfile(source, destination)
-    policy = runpy.run_path(str(materials / "scripts/codex_adapter.py"), run_name="_aiteam_desktop_codex_policy")
-    release = policy["hook_release"](materials)
-    (version / "build.json").write_text(json.dumps({"hook_releases": {"codex": release.name}}), encoding="utf-8")
-    (program / "CURRENT").write_text("one\n", encoding="ascii")
-    launcher = layout.executable(program, "aiteam-host")
-    launcher.write_bytes(b"fixture launcher; do not execute\n")
-    launcher.chmod(0o700)
-    with socket.socket() as address:
-        address.bind(("127.0.0.1", 0))
-        port = address.getsockname()[1]
-    return AdapterTarget(host="codex", root=root, program_root=program, version_dir=version,
-                         api_url=f"http://127.0.0.1:{port}", hooks_only=os.name == "nt")
-
-
-def _apply(target: AdapterTarget, action: str, operation: str) -> None:
-    from aiteam.desktop.codex_adapter import execute
-
-    for phase in ("prepare", "commit", "finish"):
-        result = execute(target, action, phase, operation)
-        assert result.ok, (phase, result.reason, result.message)
+    return installed(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("action", ["disconnect", "detach"])
@@ -133,10 +86,6 @@ def _old_install(target: AdapterTarget, *, hooks_only: bool, source: Path = ROOT
     preview = adapter["preview_update"](source, target.root, python, **options)
     adapter["apply_update"](source, target.root, python, expected_preview=preview, **options)
     return adapter
-
-
-def _hooks(target: AdapterTarget) -> dict:
-    return json.loads((target.root / "hooks.json").read_text(encoding="utf-8"))
 
 
 def _write_hooks(target: AdapterTarget, document: dict) -> None:
@@ -217,16 +166,15 @@ def test_legacy_http_helper_and_toml_comments_survive_package_round_trip(target:
     assert config.read_text(encoding="utf-8") == source_config + "# 用户尾注\n"
 
 
-def test_third_party_group_added_after_connect_blocks_moving_its_slot(target: AdapterTarget) -> None:
-    from aiteam.desktop.codex_adapter import execute
-
+def test_third_party_group_added_after_connect_keeps_its_place_after_a_disconnect(target: AdapterTarget) -> None:
+    # Codex keys the user's approval by position: a group that moved up would lose it.
     _apply(target, "connect", "connect")
     document = _hooks(target)
-    document["hooks"]["SessionStart"].append({"hooks": [{"type": "command", "command": "later"}]})
+    later = {"hooks": [{"type": "command", "command": "later"}]}
+    document["hooks"]["SessionStart"].append(later)
     _write_hooks(target, document)
-    result = execute(target, "disconnect", "prepare", "disconnect")
-    assert not result.ok and result.reason == "codex_slot_conflict"
-    assert _hooks(target) == document
+    _apply(target, "disconnect", "disconnect")
+    assert _hooks(target) == {"hooks": {"SessionStart": [{"hooks": []}, later]}}
 
 
 def test_external_edit_of_managed_command_is_kept_when_commit_or_undo_is_retried(target: AdapterTarget) -> None:
@@ -283,7 +231,7 @@ print(result.reason, result.message)
     assert execute(target, action, resume, operation).ok
     assert execute(target, action, "finish", operation).ok
     connected = (action == "connect") == (resume == "commit")
-    assert bool(_hooks(target)["hooks"]) == connected
+    assert ((target.root / "hooks.json").exists() and bool(_hooks(target)["hooks"])) == connected
     status = execute(target, "status")
     assert status.ok and status.provider == ("package" if connected else "none")
     assert status.transport == ("http" if connected and not target.hooks_only else "none")
@@ -318,18 +266,19 @@ def test_package_registration_executes_the_distributed_hook_with_equivalent_argv
     from aiteam.hooks.hook_versions import command_args
 
     _apply(target, "connect", "package")
-    command = _hooks(target)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    launcher, action, host, script, event = command_args(command)
-    assert [launcher, action, host, event] == [
-        str(layout.executable(target.program_root, "aiteam-host")), "hook", "codex", "PreToolUse",
-    ]
+    # A session opened before the update still runs the command of a tool call.
+    script = target.root / "hooks/ai-team-os-observer/send_event_codex.py"
+    command = _hooks(target)["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    launcher, action, host, bootstrap = command_args(command)
+    assert [launcher, action, host] == [str(layout.executable(target.program_root, "aiteam-host")), "hook", "codex"]
+    assert Path(bootstrap).parent == script.parent
     state_dir = tmp_path / "观测 状态"
     monkeypatch.setenv("XDG_STATE_HOME", str(state_dir))
     monkeypatch.setenv("AITEAM_API_URL", target.api_url)
     payload = b'{"tool_name":"update_plan","session_id":"fixture"}'
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
     build = json.loads((target.version_dir / "build.json").read_text(encoding="utf-8"))
-    assert run_hook(host, Path(script), [event], build["hook_releases"]["codex"]) == 0
+    assert run_hook(host, script, ["PreToolUse"], build["hook_releases"]["codex"]) == 0
     with sqlite3.connect(state_dir / "ai-team-os/codex/hook-counts.sqlite3") as db:
         assert db.execute("SELECT event, session_id, status FROM invocations").fetchall() == [
             ("PreToolUse", "fixture", "inert_dropped"),
@@ -349,10 +298,14 @@ def test_strict_installed_hook_check_and_trust_read_actual_package_registration(
     document = _hooks(target)
     config = (target.root / "config.toml").read_bytes() if (target.root / "config.toml").is_file() else b""
     assert _trust_state(target.root, tomllib.loads(config.decode()), document) == "untrusted"
-    document["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "not-the-package"
-    _write_hooks(target, document)
-    assert tool["main"](argv) == 1
-    assert "缺少预期的 Codex 桌面固定入口注册" in capsys.readouterr().out
+    for event, field in (("SessionStart", "command"), ("PreToolUse", "input")):
+        changed = _hooks(target)
+        handler = changed["hooks"][event][0]["hooks"][0]
+        changed["hooks"][event][0]["hooks"][0] = {**handler, field: {"command": "not-the-package", "input": {}}[field]}
+        _write_hooks(target, changed)
+        assert tool["main"](argv) == 1
+        assert "缺少预期的 Codex 桌面固定入口注册" in capsys.readouterr().out
+        _write_hooks(target, document)
     config_path = target.root / "config.toml"
     assert (config_path.read_bytes() if config_path.is_file() else b"") == config
 

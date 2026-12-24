@@ -26,7 +26,7 @@ import sys
 import time
 import tomllib
 import types
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ADAPTER_SCRIPT = Path("scripts/codex_adapter.py")
 RUNTIME_SCRIPT = Path("scripts/codex_runtime.py")
 ADAPTER_SCRIPTS = (ADAPTER_SCRIPT, RUNTIME_SCRIPT)
+CALLS_SOURCE = "mcp/codex_hooks.py"
 if __name__ == "__main__":
     # Library callers already provide aiteam; do not change a long-lived MCP
     # process's import precedence just by loading an adapter from a source tree.
@@ -43,15 +44,15 @@ if __name__ == "__main__":
 from aiteam.clock import utc_now  # noqa: E402
 
 
-def _load_tree_module(relative: str, name: str) -> types.ModuleType:
-    """A module from this script's own tree, not from an installed aiteam.
+def _load_tree_module(relative: str, name: str, root: Path = ROOT) -> types.ModuleType:
+    """A module from this script's own tree (or ``root``'s), not from an installed aiteam.
 
     The interpreter's installed aiteam may be another checkout or version: what a
     launched API must not inherit (session_env), where the folders are (hook_core)
     and how files land in them (managed_paths) are decided by the tree the script
     belongs to. Compiled from source, so loading leaves no __pycache__ in the tree.
     """
-    path = ROOT / "src/aiteam" / relative
+    path = root / "src/aiteam" / relative
     module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[module.__name__] = module
@@ -73,6 +74,9 @@ else:
     _orca_rule = _load_tree_module("services/codex_orca.py", "aiteam_codex_orca")
     _receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
     _release_rule = _load_tree_module("services/codex_release.py", "aiteam_adapter_codex_release")
+# Always this tree's: a desktop program older than these two files can be the one that runs its successor's rules.
+_call_rule = _load_tree_module(CALLS_SOURCE, "aiteam_adapter_codex_hooks")
+_readiness = _load_tree_module("services/codex_hook_readiness.py", "aiteam_adapter_codex_hook_readiness")
 
 _managed = _versions.managed_paths
 _orca = _orca_rule.Mirrors(_managed)
@@ -95,6 +99,13 @@ def _surface(repo_root: Path):
     # A preview must not create even a source-side __pycache__ directory.
     exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
+
+
+def service_calls(repo_root: Path) -> types.ModuleType | None:
+    """What Codex calls this checkout's service with; None for a release whose service does not answer yet."""
+    if not (repo_root / "src/aiteam" / CALLS_SOURCE).is_file():
+        return None
+    return _load_tree_module(CALLS_SOURCE, "aiteam_adapter_installed_codex_hooks", repo_root)
 
 
 def _hook_files(surface: Any) -> tuple[str, ...]:
@@ -183,116 +194,210 @@ def _config_toml(codex_home: Path) -> str:
     return raw.decode("utf-8") if raw is not None else ""
 
 
-def _installed_manifest(
-    surface: Any, install_dir: Path, interpreter: Path, *, package: bool = False,
-) -> dict[str, list[dict[str, Any]]]:
-    rendered = surface.render_manifest()
-    result: dict[str, list[dict[str, Any]]] = {}
-    for event, groups in rendered["hooks"].items():
-        result[event] = []
-        for group in groups:
-            item = copy.deepcopy(group)
-            for handler in item.get("hooks", []):
-                tokens = _versions.command_args(handler["command"], windows=False)
-                executable, script, *arguments = tokens
-                script = script.replace(surface.PLACEHOLDER_HOOKS_DIR, str(install_dir))
-                executable = executable.replace(surface.PLACEHOLDER_PY, str(interpreter))
-                prefix = [executable, "hook", "codex"] if package else [executable]
-                handler["command"] = _versions.command_line([*prefix, script, *arguments])
-                handler.pop("command_windows", None)
-            result[event].append(item)
-    return result
+class _Form(NamedTuple):
+    """What hooks.json is to hold of OS, by event."""
+
+    groups: dict[str, list[dict[str, Any]]]
+    # Where Codex calls the service itself: the commands that makes redundant, by event, each with the
+    # limit OS registered it with, and what a command's arguments become in the call.
+    replaced: dict[str, dict[str, int]] = {}
+    constants: Callable[[str, list[str]], dict[str, str]] = lambda _script, _args: {}
 
 
-def _hook_commands(group: dict[str, Any]) -> Iterable[list[str]]:
-    for handler in group.get("hooks", []) if isinstance(group, dict) else []:
-        command = _release_rule.handler_command(handler) if isinstance(handler, dict) else None
-        if not isinstance(command, str):
-            continue
-        try:
-            yield _versions.command_args(command)
-        except ValueError:
-            continue
+def _form(repo_root: Path, install_dir: Path, executable: Path, *,
+          calls: types.ModuleType | None = None, package: bool = False) -> _Form:
+    """The registration of one distribution: every event a command, or with ``calls`` the service's own events calls."""
+    surface = _surface(repo_root)
+    # A release from before the calls renders without them.
+    rendered = surface.render_manifest() if calls is None else surface.render_manifest(calls)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for event, declared in rendered["hooks"].items():
+        groups[event] = [copy.deepcopy(group) for group in declared]
+        for handler in (handler for group in groups[event] for handler in group["hooks"]):
+            if handler["type"] != "command":
+                continue
+            python, script, *arguments = _versions.command_args(handler["command"], windows=False)
+            script = script.replace(surface.PLACEHOLDER_HOOKS_DIR, str(install_dir))
+            python = python.replace(surface.PLACEHOLDER_PY, str(executable))
+            prefix = [python, "hook", "codex"] if package else [python]
+            handler["command"] = _versions.command_line([*prefix, script, *arguments])
+            handler.pop("command_windows", None)
+    if calls is None:
+        return _Form(groups)
+    kept = {event: {name for group in declared for handler in group["hooks"] for name in _command_files(handler)}
+            for event, declared in groups.items()}
+    replaced = {event: {script: timeout for script, _arg, timeout, _limit in entries if script not in kept[event]}
+                for event, _matcher, _kind, entries in surface.CODEX_HOOK_SURFACE}
+    return _Form(groups, replaced, lambda script, args: surface.call_constants(calls, script, args))
 
 
-def _command_files(group: dict[str, Any]) -> list[str]:
-    return [path.name for args in _hook_commands(group) for token in args
-            if (path := Path(token)).suffix == ".py"]
+def _command_args(handler: Any) -> list[str]:
+    """The arguments of a command handler; none for any other handler and for a command that cannot be split."""
+    command = _release_rule.handler_command(handler) if isinstance(handler, dict) else None
+    if not isinstance(command, str):
+        return []
+    try:
+        return _versions.command_args(command)
+    except ValueError:
+        return []
 
 
-def _is_owned(group: dict[str, Any], install_dir: Path) -> bool:
-    """Recognize the source installer's script path even with a custom interpreter."""
-    marker = install_dir.resolve()
-    return any((path := Path(token)).suffix in (".py", ".sh") and path.parent.resolve() == marker
-               for args in _hook_commands(group) for token in args)
+def _command_files(handler: Any) -> list[str]:
+    return [path.name for token in _command_args(handler) if (path := Path(token)).suffix == ".py"]
 
 
-def _canonical_group(group: dict[str, Any]) -> dict[str, Any]:
-    """Compare the host's empty matcher spelling with the omitted spelling."""
-    value = copy.deepcopy(group)
-    if value.get("matcher") == "":
-        value.pop("matcher", None)
-    return value
+def _own_command(handler: Any, install_dir: Path) -> tuple[str, list[str]]:
+    """(the OS script a command starts, its arguments), whatever interpreter starts it; "" for another's command."""
+    marker, args = install_dir.resolve(), _command_args(handler)
+    for index, token in enumerate(args):
+        if (path := Path(token)).suffix in (".py", ".sh") and path.parent.resolve() == marker:
+            return path.name, args[index + 1:]
+    return "", []
 
 
-def _groups_equivalent(left: list[dict[str, Any]], right: list[dict[str, Any]]) -> bool:
-    return [_canonical_group(group) for group in left] == [_canonical_group(group) for group in right]
+def _is_owned(handler: Any, install_dir: Path) -> bool:
+    return _call_rule.owns(handler) or bool(_own_command(handler, install_dir)[0])
 
 
-def _withdraw(event: str, groups: list[dict[str, Any]], install_dir: Path) -> list[dict[str, Any]]:
-    """``groups`` without the adapter's handlers: only tails are trimmed, and only what the adapter emptied goes.
+def _handlers(document: dict[str, Any]) -> Iterable[dict[str, Any]]:
+    for groups in document.get("hooks", {}).values():
+        for group in groups if isinstance(groups, list) else []:
+            yield from group.get("hooks", []) if isinstance(group, dict) else []
 
-    Removing an interior slot would move another command into the previous one's
-    position-based trust key, so that is refused. Groups (and so events) that were
-    empty before are the user's and stay as they are.
+
+def _withdraw(groups: list[dict[str, Any]], doomed: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+    """Take the handlers ``doomed`` picks out of ``groups``; returned are those that have to stay.
+
+    Codex keeps trust by position, so nothing else may move. A handler goes only from
+    the end of its group: one with another's behind it stays. A group this empties goes
+    from the end of the list and is left empty anywhere else. One that was empty
+    before is the user's and stays as it is.
     """
-    emptied: set[int] = set()
-    for index in reversed(range(len(groups))):
-        handlers = groups[index].get("hooks", [])
-        trimmed = False
-        while handlers and _is_owned({"hooks": [handlers[-1]]}, install_dir):
+    emptied, stay = set(), []
+    for index, group in enumerate(groups):
+        handlers = group.get("hooks", [])
+        before = len(handlers)
+        while handlers and doomed(handlers[-1]):
             handlers.pop()
-            trimmed = True
-        if any(_is_owned({"hooks": [handler]}, install_dir) for handler in handlers):
-            raise RuntimeError(f"{event}: 无法安全卸载中间 handler；会移动第三方授信槽位。"
-                               "请先在 Codex 管理界面审阅注册")
-        if trimmed and not handlers:
+        if before and not handlers:
             emptied.add(index)
-    kept = len(groups)
-    while kept and kept - 1 in emptied:
-        kept -= 1
-    if any(index < kept for index in emptied):
-        raise RuntimeError(f"{event}: 无法安全卸载中间 group；会移动第三方授信槽位。"
-                           "请先在 Codex 管理界面审阅注册")
-    return groups[:kept]
+        stay += [handler for handler in handlers if doomed(handler)]
+    while groups and len(groups) - 1 in emptied:
+        groups.pop()
+    return stay
 
 
-def _merge_hooks(
-    document: dict[str, Any], desired: dict[str, list[dict[str, Any]]],
-    install_dir: Path, *, remove: bool = False,
-) -> tuple[dict[str, Any], bool]:
-    """(hooks.json with the adapter's registration added, or withdrawn with ``remove``; whether it changed)."""
-    result = copy.deepcopy(document)
-    hooks = result.setdefault("hooks", {})
+def _event_groups(document: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    hooks = document.setdefault("hooks", {})
     for event, groups in hooks.items():
         if not isinstance(groups, list):
             raise RuntimeError(f"无效的 Hook 事件列表: {event}")
-    if remove:
-        withdrawn = {event: _withdraw(event, groups, install_dir) for event, groups in hooks.items()}
-        result["hooks"] = {event: groups for event, groups in withdrawn.items() if groups or not hooks[event]}
-        return result, result != document
-    for event, groups in desired.items():
+    return hooks
+
+
+def _unregister(document: dict[str, Any], install_dir: Path) -> dict[str, Any]:
+    """hooks.json without anything of OS, and with everything else where it was."""
+    result = copy.deepcopy(document)
+    hooks = _event_groups(result)
+    for event, groups in list(hooks.items()):
+        if groups and _withdraw(groups, lambda handler: _is_owned(handler, install_dir)):
+            raise RuntimeError(f"{event}: 无法安全卸载中间 handler；同一组里 OS 的后面还有别人的，"
+                               "撤掉会移动第三方授信槽位。请先在 hooks.json 里把别人的那条移到它自己的组，再重新卸载")
+        if not groups and document["hooks"][event]:
+            del hooks[event]
+    return result
+
+
+def _as_call(handler: dict[str, Any], call: dict[str, Any], event: str, form: _Form,
+             install_dir: Path) -> dict[str, Any]:
+    """``call`` in the place of an OS handler, with what the user set on it: whose inbox, and a limit of their own."""
+    script, args = _own_command(handler, install_dir)
+    if not script:  # a call already: only its fields follow this release
+        chosen = {key: value for key, value in (handler.get("input") or {}).items()
+                  if key in (_call_rule.READER, _call_rule.PROJECT)}
+        fields = {**call["input"], **chosen}
+        return handler if handler.get("input") == fields else {**handler, "input": fields}
+    result = {**call, "input": {**call["input"], **form.constants(script, args)}}
+    if handler.get("timeout", form.replaced[event][script]) != form.replaced[event][script]:
+        result["timeout"] = handler["timeout"]
+    return result
+
+
+def _switch(event: str, groups: list[dict[str, Any]], form: _Form, install_dir: Path) -> None:
+    """Put the event's call where OS already is, and withdraw the commands it makes redundant."""
+    places = [(group["hooks"], index) for group in groups for index in range(len(group.get("hooks", [])))]
+    ours = [place for place in places if _call_rule.owns(place[0][place[1]])] or [
+        place for place in places if _own_command(place[0][place[1]], install_dir)[0] in form.replaced[event]]
+    call = next((handler for group in form.groups[event] for handler in group["hooks"] if _call_rule.owns(handler)),
+                None)
+    kept = None
+    if call and ours:
+        handlers, index = ours[0]
+        kept = handlers[index] = _as_call(handlers[index], call, event, form, install_dir)
+    _withdraw(groups, lambda handler: handler is not kept and (
+        _call_rule.owns(handler) or _own_command(handler, install_dir)[0] in form.replaced[event]))
+
+
+def _merge_hooks(document: dict[str, Any], form: _Form, install_dir: Path) -> dict[str, Any]:
+    """hooks.json with the registration of ``form`` in it.
+
+    What is there stays as the user has it, and what is missing goes to the end of its
+    event. Commands become calls in their own places (``_switch``). Where Codex already
+    calls the service, no event with anything of OS in it is given commands back.
+    """
+    result = copy.deepcopy(document)
+    hooks = _event_groups(result)
+    keep_switched = not form.replaced and any(map(_call_rule.owns, _handlers(document)))
+    for event, groups in form.groups.items():
         current = hooks.setdefault(event, [])
-        present = {name for group in current for handler in group.get("hooks", [])
-                   if _is_owned({"hooks": [handler]}, install_dir)
-                   for name in _command_files({"hooks": [handler]})}
+        if form.replaced:
+            _switch(event, current, form, install_dir)
+        here = [handler for group in current for handler in group.get("hooks", [])]
+        if any(_is_owned(handler, install_dir) if keep_switched else _call_rule.owns(handler) for handler in here):
+            continue
+        present = {_own_command(handler, install_dir)[0] for handler in here}
         for group in groups:
-            addition = copy.deepcopy(group)
-            addition["hooks"] = [handler for handler in addition["hooks"]
-                                 if not set(_command_files({"hooks": [handler]})) & present]
-            if addition["hooks"]:
-                current.append(addition)
-    return result, result != document
+            missing = [handler for handler in group["hooks"] if not set(_command_files(handler)) & present]
+            if missing:
+                current.append({**group, "hooks": missing})
+    return result
+
+
+def plan_registration(repo_root: Path, home: Path, executable: Path, document: dict[str, Any],
+                      server: dict[str, Any], *, package: bool = False,
+                      replacing_service: bool = False) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """(hooks.json with this distribution's registration, why Codex is not calling the service itself).
+
+    ``server``: the OS entry of config.toml as the installation leaves it.
+    ``replacing_service``: the running service gives way to this distribution's, so
+    what it answers now does not matter. Nothing is asked when nothing would change.
+    """
+    install_dir = home / "hooks" / OBSERVER_DIRNAME
+    calls = service_calls(repo_root)
+    commands = _form(repo_root, install_dir, executable, package=package)
+    if calls is None:
+        return _merge_hooks(document, commands, install_dir), ()
+    calling = _merge_hooks(document, _form(repo_root, install_dir, executable, calls=calls, package=package),
+                           install_dir)
+    minimum = _surface(repo_root).CODEX_MIN_VERSION
+    if calling == document:
+        return calling, ()
+    blocker = _call_blocker(home, server, minimum, calls.TOOL, ask_service=not replacing_service)
+    if blocker is None:
+        return calling, ()
+    return (_merge_hooks(document, commands, install_dir),
+            _readiness.explain(blocker, minimum=minimum, tool=calls.TOOL))
+
+
+def _call_blocker(home: Path, server: dict[str, Any], minimum: str, tool: str, *, ask_service: bool) -> Any:
+    """What keeps Codex from calling the service itself here (codex_hook_readiness.Blocker), or None."""
+    try:
+        url = _local_api(server.get("url") or "")
+    except (RuntimeError, ValueError):  # none, or not on this machine
+        url = ""
+    blocker = (_readiness.connection({**server, "url": url}, tool, http_supported=os.name == "posix")
+               or _readiness.codex_versions(_paths.codex_state_db_path(home), minimum, time.time()))
+    return blocker or (_readiness.service(url, tool, _paths.open_api) if ask_service else None)
 
 
 def _backup(root: Path, path: Path) -> Path | None:
@@ -595,8 +700,7 @@ def _update_options(codex_home: Path, interpreter: Path | None = None, *,
         # Preserve an existing connection even if the invoking API has a different
         # AITEAM_API_URL. The environment is only a fresh-install fallback.
         if not chosen_url:
-            data = tomllib.loads(_config_toml(codex_home))
-            chosen_url = data.get("mcp_servers", {}).get("ai-team-os", {}).get("url")
+            chosen_url = _server(_config_toml(codex_home)).get("url")
         chosen_url = _connection(codex_home, chosen_url)[0]
     return {
         "interpreter": chosen_python.expanduser().absolute(),
@@ -625,11 +729,10 @@ def _check_transaction(codex_home: Path, paths: Iterable[Path]) -> None:
 
 
 def _manual_registration(document: dict[str, Any], merged: dict[str, Any]) -> str:
-    """The handler groups the adapter would append to hooks.json, as JSON a user can add by hand."""
-    added = {event: groups[len(document.get("hooks", {}).get(event, [])):]
-             for event, groups in merged.get("hooks", {}).items()}
-    return json.dumps({"hooks": {event: groups for event, groups in added.items() if groups}},
-                      ensure_ascii=False, indent=2)
+    """The events the adapter would change in hooks.json, whole, as JSON a user can put there by hand."""
+    before = document.get("hooks", {})
+    changed = {event: groups for event, groups in merged.get("hooks", {}).items() if groups != before.get(event)}
+    return json.dumps({"hooks": changed}, ensure_ascii=False, indent=2)
 
 
 def _check_writes(codex_home: Path, paths: Iterable[Path], *, manual: str = "") -> None:
@@ -642,7 +745,8 @@ def _check_writes(codex_home: Path, paths: Iterable[Path], *, manual: str = "") 
         seen = _user_link(codex_home, path)
         if seen is None:
             continue
-        how = (f"要用这次的注册，请手动把下面这些组加到链接指向的文件里对应事件的末尾，再重新运行：\n{manual}"
+        how = (f"要用这次的注册，请手动把链接指向的文件里下面这些事件整段换成这样（你自己的条目已在里面），"
+               f"再重新运行：\n{manual}"
                if path.name == MANIFEST_NAME and manual else "请把它换回普通文件，或手动同步后重新运行")
         raise RuntimeError(f"{_TRANSACTION}，要写的{path.name}{_refusal(path, seen)}；整批未写入。{how}")
 
@@ -683,19 +787,15 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
     mcp_files = [] if hooks_only else [codex_home / "config.toml", codex_home / "bin/aiteam-http-headers.py"]
     _check_transaction(codex_home, [*(install_dir / name for name in files), install_dir / META_NAME,
                                     install_dir / _versions.CURRENT, hooks_path, *mcp_files])
-    desired = _installed_manifest(surface, install_dir, interpreter)
     document, hooks_bytes = _load_hooks(codex_home)
+    _event_groups(document)
     registered: set[str] = set()  # the scripts the adapter's registrations run, retired ones included
-    for groups in document.get("hooks", {}).values():
-        for group in groups if isinstance(groups, list) else []:
-            for handler in group.get("hooks", []):
-                item = {"hooks": [handler]}
-                if _is_owned(item, install_dir):
-                    registered.update(_command_files(item))
-                elif set(_command_files(item)) & set(files):
-                    raise RuntimeError("发现旧路径或另一安装目录的同名 Hook；请先在 Codex 管理界面核对，"
-                                       "不会自动追加重复注册")
-    merged, registration_changed = _merge_hooks(document, desired, install_dir)
+    for handler in _handlers(document):
+        if _is_owned(handler, install_dir):
+            registered.update(_command_files(handler))
+        elif set(_command_files(handler)) & set(files):
+            raise RuntimeError("发现旧路径或另一安装目录的同名 Hook；请先在 Codex 管理界面核对，"
+                               "不会自动追加重复注册")
     missing = [name for name in files if not (source_dir / name).is_file()]
     if missing:
         raise RuntimeError(f"仓库缺少 Codex 文件: {', '.join(missing)}")
@@ -711,6 +811,10 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
     else:
         pending, mcp_meta = _mcp_plan(repo_root, codex_home, interpreter, api_url, runtime_dir)
         api_url = mcp_meta["mcp_installed"]["url"].removesuffix("/mcp/")
+    config = pending.get(codex_home / "config.toml")
+    server = _server(config.decode() if config is not None else _config_toml(codex_home))
+    merged, kept_commands = plan_registration(repo_root, codex_home, interpreter, document, server)
+    registration_changed = merged != document
     agent_pending, agent_meta, agent_warnings = _agent_plan(repo_root, codex_home, receipt)
     pending.update(agent_pending)
     release = _release(repo_root, surface)
@@ -743,7 +847,7 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
     baseline["state_sha256"] = hashlib.sha256(json.dumps(
         {"state": state, "options": options, "codex_home": physical_home},
         sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    warnings = list(agent_warnings)
+    warnings = [*kept_commands, *agent_warnings]
     for name in metadata["retired_files"]:
         warnings.append(f"保留退役追踪: {install_dir / name}；普通 update 和确认更新均不会删除该副本"
                         "或其旧注册声明，请另行核查。")
@@ -837,7 +941,7 @@ def _hook_plan(codex_home: Path, install_dir: Path, source_dir: Path, release: A
 
 def installed_manifest(repo_root: Path, home: Path, executable: Path, *, package: bool = False) -> dict:
     """Render Codex commands from one distribution, with a fixed launcher for desktop installs."""
-    return _installed_manifest(_surface(repo_root), home / "hooks" / OBSERVER_DIRNAME, executable, package=package)
+    return _form(repo_root, home / "hooks" / OBSERVER_DIRNAME, executable, package=package).groups
 
 
 def desktop_hook_plan(
@@ -1201,9 +1305,7 @@ def _has_legacy_registration(home: Path) -> bool:
     """The primary home can still update an older release's registered observer."""
     try:
         document, _ = _load_hooks(home)
-        observer = home / "hooks" / OBSERVER_DIRNAME
-        return any(_is_owned(group, observer) for groups in document.get("hooks", {}).values()
-                   if isinstance(groups, list) for group in groups)
+        return any(_is_owned(handler, home / "hooks" / OBSERVER_DIRNAME) for handler in _handlers(document))
     except (RuntimeError, ValueError, OSError):
         return False
 
@@ -1279,12 +1381,12 @@ def _ordinary_primary(home: Path) -> Path:
 
 def _report_orca_hooks(repo_root: Path, result: dict[str, Any], mirrors: list[Path], *, dry_run: bool) -> None:
     """Account launch prepares its declarations. An existing shared script is visible right away."""
-    default_observer = _default_home() / "hooks" / OBSERVER_DIRNAME
-    desired = _installed_manifest(_surface(repo_root), default_observer, Path(sys.executable))
+    default = _default_home()
+    server = _server(_config_toml(default))
     for home in mirrors:
         try:
             document, _ = _load_hooks(home)
-            _, missing = _merge_hooks(document, desired, default_observer)
+            missing = plan_registration(repo_root, default, Path(sys.executable), document, server)[0] != document
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             missing = True
         if missing:
@@ -1529,7 +1631,7 @@ def _name_aside(judged: list[tuple[str, Path, str, Any]], *, kept: bool) -> None
             print(f"无法判定的{what}（读不出）{'，保留未删' if kept else ''}: {path}")
 
 
-def _registration_problems(surface: Any, codex_home: Path, install_dir: Path, interpreter: Path,
+def _registration_problems(repo_root: Path, codex_home: Path, interpreter: Path,
                            names: tuple[str, ...]) -> tuple[list[str], list[str]]:
     """(why the registration is not the adapter's, notes); no problems when it is.
 
@@ -1538,40 +1640,41 @@ def _registration_problems(surface: Any, codex_home: Path, install_dir: Path, in
     one that lacks it is a problem, with the groups to add by hand. A command path
     under the Codex home is read through ``managed_paths.inspect`` with ``follow``:
     nothing there is a problem, and so is the user's link that leads nowhere (left as
-    it is, but Codex fails on every call of that hook).
+    it is, but Codex fails on every call of that hook). A registration still in the
+    command form is only noted, with why, while Codex cannot call the service here.
     """
     try:
         document, _raw = _load_hooks(codex_home)
     except RuntimeError as refused:
         return [f"注册文件{refused}"], []
+    try:
+        server = _server(_config_toml(codex_home))
+    except (RuntimeError, ValueError) as refused:
+        return [f"MCP 配置读不出，判断不了 hook 该怎么注册: {refused}"], []
     linked = _user_link(codex_home, codex_home / MANIFEST_NAME)
     notes = [f"注册文件是你的链接（{_managed.describe_link(linked.link)}），OS 只读不改写"] if linked else []
-    desired = _installed_manifest(surface, install_dir, interpreter)
-    registered = any(_is_owned(group, install_dir) for groups in document.get("hooks", {}).values()
-                     if isinstance(groups, list) for group in groups)
-    merged = _merge_hooks(document, desired, install_dir)[0]
-    problems = [] if registered and merged == document else [
-        "注册声明不是适配器装的那一份（未登记，或少了 handler）" + (
-            f"；注册文件是你的链接，update 不改写它，请手动把下面这些组加到对应事件的末尾：\n"
+    merged, kept_commands = plan_registration(repo_root, codex_home, interpreter, document, server)
+    notes += kept_commands
+    problems = [] if merged == document else [
+        "注册声明不是适配器装的那一份（未登记，少了 handler，或还是每次起进程的旧写法）" + (
+            f"；注册文件是你的链接，update 不改写它，请手动把下面这些事件整段换成这样：\n"
             f"{_manual_registration(document, merged)}" if linked else "；运行 update 补上")]
-    for groups in document.get("hooks", {}).values():
-        for group in groups if isinstance(groups, list) else []:
-            for tokens in _hook_commands(group):
-                if not any(Path(token).suffix == ".py" and Path(token).name in names for token in tokens):
-                    continue
-                for index, token in enumerate(tokens):
-                    if not (index == 0 or token.endswith(".py")):
-                        continue
-                    path = Path(token)
-                    seen = (_managed.inspect(codex_home, path, follow=True)
-                            if path.is_absolute() and path.is_relative_to(codex_home) else None)
-                    if seen is not None and seen.link is not None and not seen.present:
-                        problems.append(f"注册的 hook 指向你的链接 {_managed.describe_link(seen.link)}，目标不存在："
-                                        "Codex 每次调用它都会出错。OS 不删也不改这个链接；把它指回存在的文件，"
-                                        "或自己删掉它后运行 update 装回 OS 的副本")
-                    elif (seen.kind == "absent" if seen is not None
-                          else not path.is_file() and not (index == 0 and shutil.which(token))):
-                        problems.append(f"Hook 命令路径不存在: {token}")
+    for tokens in map(_command_args, _handlers(document)):
+        if not any(Path(token).suffix == ".py" and Path(token).name in names for token in tokens):
+            continue
+        for index, token in enumerate(tokens):
+            if not (index == 0 or token.endswith(".py")):
+                continue
+            path = Path(token)
+            seen = (_managed.inspect(codex_home, path, follow=True)
+                    if path.is_absolute() and path.is_relative_to(codex_home) else None)
+            if seen is not None and seen.link is not None and not seen.present:
+                problems.append(f"注册的 hook 指向你的链接 {_managed.describe_link(seen.link)}，目标不存在："
+                                "Codex 每次调用它都会出错。OS 不删也不改这个链接；把它指回存在的文件，"
+                                "或自己删掉它后运行 update 装回 OS 的副本")
+            elif (seen.kind == "absent" if seen is not None
+                  else not path.is_file() and not (index == 0 and shutil.which(token))):
+                problems.append(f"Hook 命令路径不存在: {token}")
     return problems, notes
 
 
@@ -1594,7 +1697,7 @@ def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
         recorded_hooks.get(name), *_versions.STUB_SHA256], stub)) for name in entries]
     states = [state for _what, _path, state, _seen in hooks]
     _name_aside(hooks, kept=False)
-    problems, notes = _registration_problems(surface, codex_home, install_dir, interpreter, files)
+    problems, notes = _registration_problems(repo_root, codex_home, interpreter, files)
     for line in [*notes, *problems]:
         print(line)
     chain = _versions.current(codex_home, install_dir, known=files)
@@ -1786,14 +1889,14 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
     except RuntimeError as refused:
         raise RuntimeError(f"卸载要先撤掉注册，但{refused}；整批未改动。修好它的权限或内容后重新运行卸载，"
                            f"或手动删掉其中命令指向 {install_dir} 的 handler 后再运行") from None
-    merged, changed = _merge_hooks(document, {}, install_dir, remove=True)
+    merged = _unregister(document, install_dir)
+    changed = merged != document
     linked = _user_link(codex_home, hooks_path)
     if changed and linked is not None:
-        commands = [handler["command"] for groups in document.get("hooks", {}).values() if isinstance(groups, list)
-                    for group in groups for handler in group.get("hooks", [])
-                    if _is_owned({"hooks": [handler]}, install_dir)]
+        ours = [handler for handler in _handlers(document) if _is_owned(handler, install_dir)]
         raise RuntimeError(f"卸载要撤掉注册，但注册文件{_refusal(hooks_path, linked)}；整批未改动。请手动在链接指向的"
-                           f"文件里删掉下面这些 handler，再重新运行卸载：\n" + "\n".join(commands))
+                           f"文件里删掉下面这些 handler，再重新运行卸载：\n" + "\n".join(
+                               handler.get("command") or json.dumps(handler, ensure_ascii=False) for handler in ours))
     receipt = _receipt(install_dir)
     config = _withdrawn_config(codex_home, receipt)
     files, kept, folders = _uninstall_files(repo_root, codex_home, names, receipt, config)
@@ -1835,12 +1938,21 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
     return 0
 
 
+def _server(config: str) -> dict[str, Any]:
+    """The OS entry among the MCP servers of a config.toml."""
+    return tomllib.loads(config).get("mcp_servers", {}).get(_call_rule.SERVER, {})
+
+
 def _connection(codex_home: Path, explicit_url: str | None) -> tuple[str, dict[str, Any]]:
-    data = tomllib.loads(_config_toml(codex_home))
-    mcp = data.get("mcp_servers", {}).get("ai-team-os", {})
+    mcp = _server(_config_toml(codex_home))
     url = explicit_url or os.environ.get("AITEAM_API_URL") or mcp.get("url")
     if not url:
         raise RuntimeError("缺少 HTTP MCP 地址；配置 mcp_servers.ai-team-os.url 或传 --api-url http://127.0.0.1:端口")
+    return _local_api(url), mcp
+
+
+def _local_api(url: str) -> str:
+    """The address of the service an API or MCP URL names; refused unless it is this machine's."""
     parsed = urlsplit(url)
     if (parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
             or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
@@ -1850,7 +1962,7 @@ def _connection(codex_home: Path, explicit_url: str | None) -> tuple[str, dict[s
     port = 80 if parsed.port is None else parsed.port
     if not 1 <= port <= 65535:
         raise RuntimeError("API 端口无效")
-    return f"{parsed.scheme}://{parsed.netloc}", mcp
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 def _ready(url: str) -> tuple[bool, str]:

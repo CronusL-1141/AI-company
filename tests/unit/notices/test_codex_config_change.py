@@ -45,7 +45,8 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     copy_codex_adapter_scripts(ROOT, source)
     (source / "src/aiteam/mcp").mkdir(parents=True)
-    shutil.copy2(ROOT / "src/aiteam/mcp/http_headers.py", source / "src/aiteam/mcp/http_headers.py")
+    for name in ("http_headers.py", "codex_hooks.py"):
+        shutil.copy2(ROOT / "src/aiteam/mcp" / name, source / "src/aiteam/mcp" / name)
     # Both scripts load the scrub function from their own tree by path.
     shutil.copy2(ROOT / "src/aiteam/session_env.py", source / "src/aiteam/session_env.py")
     shutil.copy2(ROOT / "src/aiteam/clock.py", source / "src/aiteam/clock.py")
@@ -59,8 +60,8 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
         shutil.copy2(ROOT / "src/aiteam/hooks" / name, source / "src/aiteam/hooks" / name)
     (source / "src/aiteam/services").mkdir()
     # ...and whether its install receipt can be used, and what one release is, through the rules it shares
-    # with E13 and I28.
-    for name in ("codex_receipt.py", "codex_release.py", "codex_orca.py"):
+    # with E13 and I28, and whether Codex can call the service itself here.
+    for name in ("codex_receipt.py", "codex_release.py", "codex_orca.py", "codex_hook_readiness.py"):
         shutil.copy2(ROOT / "src/aiteam/services" / name, source / "src/aiteam/services" / name)
     (source / "pyproject.toml").write_text('[project]\nname = "ai-team-os"\nversion = "8.7.6"\n')
     command = [sys.executable, "-I", "-B", str(source / "scripts/codex_adapter.py"), "install",

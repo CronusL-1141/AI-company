@@ -24,6 +24,7 @@ from aiteam.api.app import create_app
 from aiteam.api.event_bus import EventBus
 from aiteam.clock import utc_now
 from aiteam.hooks import hook_versions
+from aiteam.mcp import codex_hooks
 from aiteam.services.codex_release import SHARED_MODULES
 from aiteam.services.notices import detectors, ledger
 from aiteam.services.notices.detectors import DetectContext, NoDataError, run_detectors, selected
@@ -739,6 +740,58 @@ def test_trust_hash_matches_independent_native_rust_golden():
     assert trust.trusted_hash("SessionStart", {"matcher": "startup"}, {
         **handler, "command": "python3 /tmp/提示.py", "statusMessage": "检查中",
     }) == "sha256:f1504f5ae6f6ad5fc613e95f41a2083720a5de35f162e67d3d9c52f7af8577ac"
+
+
+def test_a_call_to_the_service_is_hashed_as_the_codex_sources_say():
+    """No recorded approval of an mcp_tool handler exists to compare with, so the text that Codex hashes is
+    written out by hand here from its releases 0.149.0 and 0.180.0: TOML leaves out what is absent, keys are
+    sorted at every level, the timeout has its default filled in, a Stop hook has no matcher."""
+    fields = {"tool_name": "${tool_name}", "session_id": "${session_id}"}
+    handler = {"type": "mcp_tool", "server": "ai-team-os", "tool": "os_hook_event", "input": fields, "timeout": 5}
+    for event, group, declaration, hashed in (
+        ("PreToolUse", {"matcher": "*"}, handler,
+         '{"event_name":"pre_tool_use","hooks":[{"input":{"session_id":"${session_id}","tool_name":"${tool_name}"},'
+         '"server":"ai-team-os","timeout":5,"tool":"os_hook_event","type":"mcp_tool"}],"matcher":"*"}'),
+        ("Stop", {"matcher": "ignored"}, {"type": "mcp_tool", "server": "s", "tool": "t", "statusMessage": "检查中"},
+         '{"event_name":"stop","hooks":[{"input":{},"server":"s","statusMessage":"检查中","timeout":600,"tool":"t",'
+         '"type":"mcp_tool"}]}'),
+    ):
+        assert trust.trusted_hash(event, group, declaration) == "sha256:" + hashlib.sha256(hashed.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("event", "extra"), [
+    ("PreToolUse", {"additionalContextLimit": 2500}), ("PreToolUse", {"onFailure": "block"}),
+    ("PreToolUse", {"includeWorkspaceRoots": True}), ("PreToolUse", {"input": {"count": 1}}),
+    ("PreToolUse", {"input": {"nested": {"a": "b"}}}), ("PreToolUse", {"tool": " "}), ("SessionEnd", {}),
+], ids=["limit", "on-failure", "roots", "number", "nested", "blank-tool", "event-without-calls"])
+def test_a_call_whose_hash_depends_on_the_codex_release_is_not_judged(event, extra):
+    handler = {"type": "mcp_tool", "server": "ai-team-os", "tool": "os_hook_event", "input": {}, "timeout": 5, **extra}
+    with pytest.raises(trust.UnsupportedDeclarationError):
+        trust.trusted_hash(event, {}, handler)
+
+
+async def test_the_calls_to_the_service_are_judged_by_the_users_approval(repo, codex_home):
+    """What an installation registers: six calls and one command, each approved on its own."""
+    _manifest(codex_home)
+    document = json.loads((codex_home / "hooks.json").read_text(encoding="utf-8"))
+    document["hooks"] |= {event: [{"hooks": [codex_hooks.handler(event)]}] for event in codex_hooks.EVENTS}
+    write_json(codex_home / "hooks.json", document)
+
+    def approve(*left_out):
+        prefix = f"{codex_home / 'hooks.json'}:"
+        lines = [f"[hooks.state.{json.dumps(prefix + trust._EVENTS[event] + ':0:0')}]\n"
+                 f"trusted_hash = {json.dumps(trust.trusted_hash(event, groups[0], groups[0]['hooks'][0]))}\n"
+                 for event, groups in document["hooks"].items() if event not in left_out]
+        (codex_home / "config.toml").write_text("".join(lines), encoding="utf-8")
+
+    detector = trust.CodexTrustDetector()
+    approve(*codex_hooks.EVENTS)  # an update changed the six; the command is approved as before
+    [finding] = await detector.detect(_context(repo))
+    assert finding.catalog_id == "codex_untrusted" and finding.variant == ""
+    approve("Stop")
+    assert [found.variant for found in await detector.detect(_context(repo))] == [""]
+    approve()
+    assert await detector.detect(_context(repo)) == []
 
 
 async def test_trust_wildcard_in_real_adapter_shape_is_supported(repo, codex_home):
