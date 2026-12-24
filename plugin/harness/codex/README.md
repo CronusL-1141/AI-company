@@ -34,7 +34,10 @@
 - OS 的 MCP 是通过 HTTP 接上本机服务的。只接了 hook、仍走 stdio，或在 Windows 上，都保留命令；
 - `config.toml` 里 OS 的 `enabled_tools`、`disabled_tools` 没有挡住 `os_hook_event`。安装器不改这两份名单；
 - 运行中的服务会答这个工具（`/api/mcp/http-readiness` 的 `hook_tool` 字段）。服务还是旧进程时只更新文件，
-  提示先重启服务、再运行一次更新。服务没在跑不影响，它下次启动就是新的。
+  提示先重启服务、再运行一次更新；
+- 下次启动服务的那份安装也会答。由谁启动看数据库登记的来源（`src/aiteam/runtime/provider.py` 的 `select`），
+  不一定是正在更新的这份。是另一份旧安装时只更新文件，提示更新那份安装，或用
+  `aiteam service restart --source-root <本仓库>` 换成这份，再运行一次更新。定不下来由谁启动时也只更新文件，提示里带原因。
 
 已经改用直接调用的安装，后来某一条不满足了也不会被改回命令。旧脚本留在原处，升级前就开着的会话还在用它们。
 

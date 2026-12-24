@@ -12,17 +12,21 @@ import copy
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
 import tomllib
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
 from aiteam.mcp import codex_hooks
+from aiteam.runtime import registry
 from aiteam.services import codex_hook_readiness as readiness
 from aiteam.services.notices.detectors import codex_trust
+from aiteam.types import RuntimeProvider, RuntimeStatus
 from tests.integration.install_box import archive
 from unit.codex_registration_fixture import NEW_SERVICE, OLD_SERVICE, codex_sessions, handlers, service
 
@@ -256,6 +260,64 @@ def test_a_service_of_before_the_update_keeps_the_registration_until_it_is_resta
         merged, kept = codex.rules.plan_registration(
             ROOT, codex.home, PYTHON, codex.document, {"url": f"{url}/mcp/"})
     assert kept == () and handlers(merged)["Stop", 0, 0] == codex_hooks.handler("Stop")
+
+
+def _provides_the_service(checkout: Path, python: Path = PYTHON) -> None:
+    """Register the installation that starts the service of this machine's data from now on."""
+    (Path.home() / ".aiteam").mkdir(exist_ok=True)
+    registry.save(registry.selected_db(), RuntimeStatus(ok=True, state="stopped", provider=RuntimeProvider(
+        kind="source", code_root=str(checkout / "src"), python=str(python))))
+
+
+@pytest.mark.parametrize("answer", [None, OLD_SERVICE, NEW_SERVICE], ids=["not-running", "running-old", "running-new"])
+def test_an_older_installation_that_starts_the_service_next_keeps_the_commands(
+        codex: Installer, released: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+        answer: dict | None) -> None:
+    codex.commands()
+    before = codex.manifest.read_bytes()
+    _provides_the_service(released)
+    command = shlex.join(["aiteam", "service", "restart", "--source-root", str(ROOT)])
+    lines = readiness.explain(readiness.Blocker(readiness.OTHER_INSTALLATION, detail=command), minimum="", tool="")
+    with service(answer) if answer else nullcontext(os.environ["AITEAM_API_URL"]) as url:
+        monkeypatch.setenv("AITEAM_API_URL", url)
+        codex.update()
+    assert codex.manifest.read_bytes() == before
+    said = capsys.readouterr().out
+    assert command in lines[0] and all(line in said for line in lines)
+    _provides_the_service(ROOT)  # what the command does
+    codex.update()
+    assert codex.called() == sorted(codex_hooks.EVENTS)
+
+
+def _cannot_start(tmp_path: Path, _monkeypatch: pytest.MonkeyPatch) -> str:
+    _provides_the_service(ROOT, python=tmp_path / "no-python")
+    return "无法用"
+
+
+def _lacks_the_dependencies(_tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setitem(sys.modules, "aiteam.runtime.registry", None)
+    return "aiteam.runtime.registry"
+
+
+@pytest.mark.parametrize("prepare", [_cannot_start, _lacks_the_dependencies])
+def test_where_it_cannot_be_told_which_installation_starts_next_the_commands_stay(
+        codex: Installer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+        prepare) -> None:
+    reason = prepare(tmp_path, monkeypatch)
+    codex.update()
+    assert not codex.called() and len(codex.ours()) == 9
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "定不下来下次由哪份安装" in line]
+    assert reason in line
+
+
+@pytest.mark.parametrize("registered", ["none", "itself", "gone"])
+def test_the_calls_are_registered_where_this_installation_starts_the_service_next(
+        codex: Installer, tmp_path: Path, registered: str) -> None:
+    (Path.home() / ".aiteam").mkdir()
+    if registered != "none":
+        _provides_the_service(ROOT if registered == "itself" else tmp_path / "gone")
+    codex.update()
+    assert codex.called() == sorted(codex_hooks.EVENTS)
 
 
 def _old_only(codex: Installer) -> None:
