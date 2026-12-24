@@ -12,12 +12,14 @@ between (a checkpoint only moves log frames into the file, so a later log holds 
 the earlier file copy has). The copy is a copy-on-write clone where the file system allows.
 
 The API runs under the macOS kernel sandbox: writes only below ``--work``, no outbound
-connection except to itself, no other program, no Apple events; its home and data folder
-point into ``--work`` (inherited folder overrides and the launching session's variables are
-dropped, so the host folders follow that home). Reported: seconds to a healthy answer (over ``--limit``
-is a failure, the way a service manager would see it), the version and schema generation
-it reports, and the row counts of the main tables before and after. The copy is removed at
-the end. macOS only (ruling 2 of the release process design).
+connection except to itself, no other program, no Apple events, and no session file of either
+host (``.jsonl``): the calls a start fills in from those are new records, and would hide a
+migration that adds rows. Its home and data folder point into ``--work`` (inherited folder
+overrides and the launching session's variables are dropped, so the host folders follow that
+home). Reported: seconds to a healthy answer (over ``--limit`` is a failure, the way a
+service manager would see it), the version and schema generation it reports, and the row
+counts of the main tables before and after. The copy is removed at the end. macOS only
+(ruling 2 of the release process design).
 
 Exit: 0 healthy in time and as expected, 1 not, 2 usage error or nothing to copy.
 """
@@ -89,10 +91,11 @@ def row_counts(db: Path) -> dict[str, int]:
 
 
 def profile(work: Path, port: int) -> str:
-    """Writes only below ``work``; outbound only to the API itself; no other program; no Apple events."""
+    """Writes only below ``work``; outbound only to the API itself; no session file, other program or Apple event."""
     python = Path(sys.base_prefix).resolve()
     return (f'(version 1)(allow default)(deny file-write* (subpath "/"))'
             f'(allow file-write* (subpath "{work}") (subpath "/dev"))'
+            r'(deny file-read-data (regex #"\.jsonl$"))'
             f'(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:{port}"))'
             f'(deny process-exec*)(allow process-exec* (subpath "{python}"))(deny appleevent-send)')
 

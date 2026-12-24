@@ -35,8 +35,7 @@ BEFORE = {'buckets': [('mixed', -18000, 'gpt-6-astra', 'default', 1000, 0, 0, 0,
           'pending_bytes': None,
           'pending_file_count': None,
           'pending_request_count': None,
-          'price_catalogs': [{'catalog_sha256': '254af54fbf76ed8dd192625c4607ed204731cd8e1dc469d2982e685dba6877ae',
-                              'in_use_from': 'time',
+          'price_catalogs': [{'in_use_from': 'time',
                               'request_count': 2,
                               'version': 'only'}],
           'price_verification': [{'canonical_model': 'gpt-6-astra',
@@ -66,9 +65,11 @@ def _anchor(shared) -> datetime:
 
 
 def _settled(value):
-    """``value`` without what depends on when the test runs: times and snapshot IDs."""
+    """``value`` without what depends on when the test runs: times, snapshot IDs and the catalog's digest, which
+    covers the date its prices were checked."""
     if isinstance(value, dict):
-        return {key: _settled(item) for key, item in value.items() if not key.endswith("_snapshot_id")}
+        return {key: _settled(item) for key, item in value.items()
+                if not key.endswith("_snapshot_id") and key != "catalog_sha256"}
     if isinstance(value, list):
         return [_settled(item) for item in value]
     if isinstance(value, str):

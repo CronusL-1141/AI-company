@@ -552,7 +552,8 @@ class Rehearsal:
     def stage_stand_in_release(self) -> Outcome:
         seeds, notes = self.seeds()
         details, failed, shells = list(notes), False, []
-        tag = self.run("tag", ["bash", "--noprofile", "--norc", "-c", self.commands("tag")])
+        tag = self.run("tag", ["bash", "--noprofile", "--norc", "-c", self.commands("tag")],
+                       env=self.env(**self.identity()))
         ref = f"refs/tags/v{self.args.version}"
         made = self.git(self.clone, "rev-parse", "-q", "--verify", ref, check=False)
         if tag.returncode != 0 or not made:

@@ -62,7 +62,7 @@ WorktreeRemove   → POST                          - An isolated worktree is gon
 Codex 0.149.0 or later hands its events to the local service over the OS MCP connection it already has. Only the session start runs a process, so that it can tell you when no service is there.
 
 - **Events**: session start, prompt, before and after a tool, sub-agent start and stop, and stop.
-- **Refused commands**: from Codex 0.166.0 on, the three kinds Claude Code has refused too. The user sees one line, the model also gets the reason and the right way to do it. A command that may run is let through without a word.
+- **Refused commands**: from Codex 0.166.0 on, the same ones as in Claude Code, listed in [features](features.md). The user sees one line, the model also gets the reason and the right way to do it. A command that may run is let through without a word.
 - **Who holds a branch**: a commit onto a branch another session holds is refused while that session's Codex window is open. Close the window and the branch is free. Sessions in the desktop app or VS Code whose window OS cannot see hold no branch.
 - **While the service is down**: Codex prints its own hook failure at each tool call and runs the tool. OS fills in those calls from the session file later.
 - **Setups that cannot switch** keep one process per event: an older Codex, an OS MCP server that is not connected over HTTP, or a tool list of your own that leaves out `os_hook_event`. The installer says which one it is and what to do.

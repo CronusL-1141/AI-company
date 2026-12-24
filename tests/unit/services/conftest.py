@@ -36,13 +36,14 @@ def prices(shared, monkeypatch):
     monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(path))
 
     def use(version: str, *, tiers: tuple[str, ...] = ("standard", "fast"), **input_rates: str) -> None:
-        """Standard dollars per million input tokens, by model with ``_`` for ``-``; ``fast`` is twice that."""
+        """Standard dollars per million input tokens, by model with ``_`` for ``-``; ``fast`` is twice that.
+        Checked by a person just now, whatever the last check of the bundled prices left in its rows."""
         catalog = load_packaged()
         (shape,) = [item for item in catalog["records"] if (item["model"], item["tier"], item["min_input_tokens"]) == (
             "gpt-6-astra", "standard", 0)]
         catalog.update(version=version, unpriced_models=[], aliases={}, speed_modes=[], records=[
-            {**shape, "model": model.replace("_", "-"), "tier": tier,
-             "rates": {**shape["rates"], "input": str(Decimal(rate) * times)}}
+            {**shape, "model": model.replace("_", "-"), "tier": tier, "notes": "",
+             "verified_at": shared.now.isoformat(), "rates": {**shape["rates"], "input": str(Decimal(rate) * times)}}
             for model, rate in input_rates.items() for tier, times in (("standard", 1), ("fast", 2)) if tier in tiers])
         path.write_text(json.dumps(catalog), encoding="utf-8")
 

@@ -346,6 +346,17 @@ def test_git_in_the_rehearsal_runs_no_hook_of_the_account(tmp_path: Path, monkey
     assert git(run.clone, "log", "-1", "--format=%an <%ae>") == "Release Person <release@example.invalid>\n"
 
 
+def test_the_trial_tag_names_the_account_s_user(tmp_path: Path, monkeypatch) -> None:
+    """Found by the v1.19.1 rehearsal: the tag was made without an identity, which git guesses from the host name,
+    and cannot on a machine named ``localhost``."""
+    _account(tmp_path, monkeypatch)
+    _, run, _ = _trial(tmp_path, monkeypatch)
+    monkeypatch.setattr(run, "seeds", lambda: ({}, []))
+    monkeypatch.setattr(run, "commands", lambda section: "git tag -a v9.9.9 HEAD -m 'v9.9.9 - Test'")
+    run.stage("stand_in_release")
+    assert "\ntagger Release Person <release@example.invalid> " in git(run.clone, "cat-file", "tag", "v9.9.9")
+
+
 def _alert(number: int, package: str) -> dict:
     ghsa = f"GHSA-{number:04d}-bbbb-cccc"
     return {"number": number, "state": "open", "dependency": {"package": {"ecosystem": "npm", "name": package}},
@@ -445,6 +456,21 @@ def test_the_drill_copies_a_live_database_with_what_only_its_log_holds(tmp_path:
     drill.clone_database(tmp_path / "aiteam.db", tmp_path / "copy" / "aiteam.db")
     assert drill.row_counts(tmp_path / "copy" / "aiteam.db") == {"tasks": 50}
     live.close()
+
+
+@macos
+def test_the_drilled_api_reads_no_session_file(tmp_path: Path) -> None:
+    """Found by the v1.19.1 rehearsal: the start filled in calls from this machine's real sessions, and their new
+    agents read as rows the migration had added."""
+    for name in ("rollout.jsonl", "settings.json"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    read = "import sys; print(open(sys.argv[1]).read())"
+    python = str(Path(sys.executable).resolve())
+    runs = [subprocess.run(["sandbox-exec", "-p", drill.profile(tmp_path / "work", 1), python, "-c", read,
+                            str(tmp_path / name)], capture_output=True, text=True, check=False)
+            for name in ("rollout.jsonl", "settings.json")]
+    assert [run.returncode for run in runs] == [1, 0], runs
+    assert "PermissionError" in runs[0].stderr
 
 
 def test_the_drill_copies_again_when_the_log_restarted_meanwhile(tmp_path: Path,
