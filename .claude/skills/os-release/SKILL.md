@@ -118,7 +118,7 @@ python3 scripts/release_rehearsal.py --version <x.y.z> --previous v<上一版> -
 
 ### 10 完整矩阵
 
-先看工作流开着没有：`gh workflow list --all --repo <测试仓 owner/name>`。「AI Team OS CI」是 `disabled_manually` 时，推送不会触发任何运行；启用要维护者同意，读完结论后恢复原状。
+「AI Team OS CI」在测试仓上常开（维护者 2026-12-24 定）。推送前看一眼：`gh workflow list --all --repo <测试仓 owner/name>`；是 `disabled_manually` 就停下来报维护者，这时推送不会触发任何运行。
 
 ```bash
 # Leader 执行（见执行分工）：只推挡发版清单里没有公开面挡发版项的候选
