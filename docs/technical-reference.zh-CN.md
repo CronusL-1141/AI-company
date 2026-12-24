@@ -29,7 +29,7 @@ Layer 1: Storage          — SQLite（WAL 日志）· PostgreSQL 支持在路�
 
 ## 宿主适配器
 
-Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一个 OS 供数。Codex 适配器位于 `plugin/harness/codex/`，观测入口必须与匹配的 helper 模块一同安装。下方事件映射只描述 Claude Code 适配器。
+Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一个 OS 供数。Codex 适配器位于 `plugin/harness/codex/`，观测入口必须与匹配的 helper 模块一同安装。下方事件映射描述 Claude Code 适配器，Codex 不同的地方写在它后面。
 
 ## Hook 系统（3 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
 
@@ -56,6 +56,16 @@ PreCompact       → POST                          - 记下正在压缩的是哪
 PostCompact      → POST                          - 确认压缩真的发生了；compact 启动没跑时，把简报记为已不在上下文里，下一条消息补上
 WorktreeRemove   → POST                          - 隔离工作区消失
 ```
+
+### Codex
+
+Codex 0.149.0 及以上，经它已经连着的 OS MCP 把事件直接交给本机服务。只有会话启动还起一个进程，这样服务不在时才有人告诉你。
+
+- **事件**：会话启动、提问、工具执行前后、子 agent 启动与结束、回合结束。
+- **拦下的命令**：Codex 0.166.0 起，与 Claude Code 拦同样的三类。用户看到一行，模型另收到原因与正确做法。可以执行的命令直接放行，一个字不说。
+- **分支被谁占用**：往别的会话占着的分支提交，只在那个会话的 Codex 窗口开着时拦，关掉窗口分支就放开。桌面版与 VS Code 里 OS 看不到窗口的会话占不住分支。
+- **服务不在时**：Codex 每次调用工具都会打印它自己的 hook 失败提示，工具照常执行。这些调用之后由 OS 从会话文件里补上。
+- **换不了的安装**保留每个事件起一个进程的做法：Codex 太旧、OS 的 MCP 没有走 HTTP、或你自己设的工具名单里没有 `os_hook_event`。安装器会写明是哪一种、该做什么。
 
 ## Agent 模板
 

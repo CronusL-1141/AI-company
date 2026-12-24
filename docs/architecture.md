@@ -76,7 +76,8 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
   - 每项都带一个 `command` 字段，写的是它顶替的旧命令：Claude Code 不读它，旧版安装器
     靠它认出并清掉这些项，回退时不会留下多余的注册。
   - 工具执行之前的守卫与提醒在 `services/tool_guard/` 判定，只有一份，入参是显式事实，不认任何宿主的
-    字段名；`api/cc_tool_guard.py` 把 CC 的载荷变成这些事实，把结论写成回答。判定与记录同时进行，
+    字段名；`api/cc_tool_guard.py` 把 CC 的载荷变成这些事实，把结论写成回答，
+    `api/codex_tool_guard.py` 对 Codex 做同一件事（0.166.0 及以上，只在拦下时回答）。判定与记录同时进行，
     超过时限由服务替它回答：明写的拆除命令拒绝，其他放行。服务连不上时不拦任何命令。
 - **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
   事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。

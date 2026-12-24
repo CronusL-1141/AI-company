@@ -306,8 +306,10 @@ CODEX_INJECTION_SCRIPTS: Final[frozenset[str]] = frozenset(
 # This table is the command form: nine handlers across seven events, a process
 # each. Where Codex can call the service itself, six events become one mcp_tool
 # handler each (render_manifest), and the table stays what an installation that
-# cannot switch keeps. The former workflow/review/meeting groups were CC-only
-# copies without Codex entrypoints and are intentionally omitted. The entry-script names are the
+# cannot switch keeps. The kinds are the commands': as a call PreToolUse is a
+# takeover, since the service refuses three kinds of commands there. The former
+# workflow/review/meeting groups were CC-only copies without Codex entrypoints
+# and are intentionally omitted. The entry-script names are the
 # harness's own - reusing the CC file names would put
 # three same-named scripts in the tree and would blur the one-way boundary that
 # I20 checks. The scripts themselves are not written in this batch: this table

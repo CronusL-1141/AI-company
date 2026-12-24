@@ -25,6 +25,9 @@ Registry files are read on a worker thread; nothing here writes.
 from __future__ import annotations
 
 import asyncio
+import logging
+import queue
+import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -38,6 +41,8 @@ from aiteam.paths import cc_config_dir, own_cc_config_dir
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.types import CODEX_SILENCE_SECONDS as CODEX_SILENCE_SECONDS
 from aiteam.types import ChannelPresence, ChannelSessionIdentity, HarnessId
+
+logger = logging.getLogger(__name__)
 
 PRESENCE_WINDOW = timedelta(hours=12)
 # The registry's start time is written by the process itself, just after the OS
@@ -135,6 +140,27 @@ def codex_state(windows: codex_windows.WindowSnapshot, session_id: str) -> Chann
     if candidates or not windows.complete or any(v.thread_id == session_id for v in windows.windows):
         return ChannelPresence.UNKNOWN
     return ChannelPresence.ABSENT
+
+
+def codex_window_open(session_id: str, seconds: float) -> bool:
+    """Whether a Codex session's window is seen open; False when that is not known in ``seconds``. Blocking."""
+    seen: queue.SimpleQueue[ChannelPresence] = queue.SimpleQueue()
+
+    def look() -> None:
+        state = ChannelPresence.UNKNOWN
+        try:
+            state = codex_state(codex_views.snapshot(refresh=True), session_id)
+        except Exception:  # noqa: BLE001 - not known is an answer
+            logger.exception("the Codex windows could not be looked at")
+        seen.put(state)
+
+    # A thread of its own: a look that hangs is left behind, as a judgement is (tool_guard.judge).
+    threading.Thread(target=look, name="codex-window-look", daemon=True).start()
+    try:
+        return seen.get(timeout=seconds) == ChannelPresence.PRESENT
+    except queue.Empty:
+        logger.warning("no look at the Codex windows within %.1f s", seconds)
+        return False
 
 
 def _unconfirmed_hosts(hosts: list[tuple[str, int, float]], windows: codex_windows.WindowSnapshot) -> frozenset[str]:

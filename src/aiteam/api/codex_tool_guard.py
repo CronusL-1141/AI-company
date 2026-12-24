@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import queue
 import re
-import threading
 from collections.abc import Callable
 
 import psutil
 
-from aiteam.api import codex_views, session_presence, tool_refusal
+from aiteam.api import session_presence, tool_refusal
 from aiteam.api.codex_hook_adapter import text
 from aiteam.api.language import resolve_language
 from aiteam.api.turns.facts import Answer
@@ -26,7 +24,7 @@ from aiteam.paths import os_data_dir
 from aiteam.services.tool_guard import branch_claim
 from aiteam.services.tool_guard.judge import ShellCommand, judge_command
 from aiteam.services.tool_guard.verdicts import Host, Limit
-from aiteam.types import ChannelPresence, HarnessId
+from aiteam.types import HarnessId
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +66,7 @@ async def answer(payload: dict, thread_id: str, user_agent: str, limit: Limit = 
         return Answer()
     notice_time = tool_refusal.NoticeTime(limit)
     committer = branch_claim.Committer(session_id, thread_id if thread_id != session_id else "",
-                                       _own_process(session_id), HarnessId.CODEX, window_open)
+                                       _own_process(session_id), HarnessId.CODEX, session_presence.codex_window_open)
     judgement = await judge_command(ShellCommand(command, cwd, committer, _CODEX), limit)
     if judgement.refusal is None:
         return Answer()
@@ -110,24 +108,3 @@ def _facts(session_id: str) -> session_facts.SessionFacts:
 def _language(session_id: str) -> str:
     """'zh' or 'en' for what the session's user reads. Blocking, for a thread without an event loop."""
     return asyncio.run(resolve_language(host="codex", fallback_language=_facts(session_id).language))["effective"]
-
-
-def window_open(session_id: str, seconds: float) -> bool:
-    """Whether a Codex session's window is seen open; False when that is not known in ``seconds``. Blocking."""
-    seen: queue.SimpleQueue[ChannelPresence] = queue.SimpleQueue()
-
-    def look() -> None:
-        state = ChannelPresence.UNKNOWN
-        try:
-            state = session_presence.codex_state(codex_views.snapshot(refresh=True), session_id)
-        except Exception:  # noqa: BLE001 - not known is an answer
-            logger.exception("Codex tool guard: the windows could not be looked at")
-        seen.put(state)
-
-    # A thread of its own: a look that hangs is left behind, as a judgement is (tool_guard.judge).
-    threading.Thread(target=look, name="tool-guard-windows", daemon=True).start()
-    try:
-        return seen.get(timeout=seconds) == ChannelPresence.PRESENT
-    except queue.Empty:
-        logger.warning("Codex tool guard: no look at the windows within %.1f s", seconds)
-        return False
