@@ -165,6 +165,7 @@ def test_a_python_that_takes_no_packages_gets_them_in_the_users_own_directory(ai
     _versions(ai, monkeypatch, installed=None)
     monkeypatch.setenv("PYTHONUSERBASE", str(ai.test_home / "Library" / "Python" / "3.14"))
     monkeypatch.setattr(site, "USER_BASE", None)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
     pip = _Pip(ai, monkeypatch, _REFUSED, "")
     ai.main()
     assert pip.runs == [["install", ai.GITHUB_URL],
@@ -172,6 +173,40 @@ def test_a_python_that_takes_no_packages_gets_them_in_the_users_own_directory(ai
     where = os.path.join("~", "Library", "Python", "3.14")
     assert _line(capsys) == f"[AI Team OS] v1.14.0 已装进你的用户目录 {where}，重启 Claude Code 后生效"
     assert _state(ai)["phase"] == "installed"
+
+
+def _loads_user_directory(monkeypatch, base, copy) -> None:
+    """This Python reads the user's directory `base`; the installed package is at `copy`."""
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+    monkeypatch.setattr(site, "USER_SITE", str(base))
+    monkeypatch.setitem(sys.modules, "aiteam", SimpleNamespace(__file__=str(copy / "aiteam" / "__init__.py")))
+
+
+def test_an_update_of_the_copy_in_the_users_directory_goes_there_again(ai, monkeypatch, capsys, tmp_path):
+    _versions(ai, monkeypatch)
+    _loads_user_directory(monkeypatch, tmp_path / "user", tmp_path / "user")
+    pip = _Pip(ai, monkeypatch, _REFUSED, "")
+    ai.main()
+    assert pip.runs[1] == ["install", "--upgrade", ai.GITHUB_URL, "--user", "--break-system-packages"]
+    assert _state(ai)["phase"] == "installed"
+
+
+def test_a_copy_forced_into_the_systems_python_is_not_shadowed_by_a_second_one(ai, monkeypatch, capsys, tmp_path):
+    """The service would go on starting from the old one, while the user reads that the update is done."""
+    _versions(ai, monkeypatch)
+    _loads_user_directory(monkeypatch, tmp_path / "user", tmp_path / "system")
+    pip = _Pip(ai, monkeypatch, _REFUSED)
+    ai.main()
+    assert len(pip.runs) == 1 and _state(ai)["reason"] == "pep668"
+    assert _line(capsys).startswith("[AI Team OS] 依赖安装失败：系统 Python 禁止 pip 安装")
+
+
+def test_a_python_that_ignores_the_users_directory_gets_nothing_there(ai, monkeypatch, capsys):
+    _versions(ai, monkeypatch, installed=None)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)  # PYTHONNOUSERSITE
+    pip = _Pip(ai, monkeypatch, _REFUSED)
+    ai.main()
+    assert len(pip.runs) == 1 and _state(ai)["reason"] == "pep668"
 
 
 def test_only_that_refusal_is_answered_with_the_users_directory(ai, monkeypatch, capsys):
@@ -184,6 +219,7 @@ def test_only_that_refusal_is_answered_with_the_users_directory(ai, monkeypatch,
 
 def test_the_second_try_says_why_it_failed(ai, monkeypatch, capsys):
     _versions(ai, monkeypatch, installed=None)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
     pip = _Pip(ai, monkeypatch, _REFUSED, "fatal: Could not resolve host: github.com")
     ai.main()
     assert len(pip.runs) == 2 and _state(ai)["reason"] == "network"

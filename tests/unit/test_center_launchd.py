@@ -274,15 +274,17 @@ def test_center_restart_uses_launchd_and_verifies_the_replacement_pid(job, monke
     launchctl.target.write_bytes(registration.content)
     launchctl.loaded = registration.values
     status = RuntimeStatus(ok=True, state="stopped", manager="center", db_path=str(db), url=api_url_for(port),
-                           port=port, provider=provider.current())
+                           port=port, provider=provider.current(),
+                           detail={"success": False, "error": "contract_mismatch", "reason": "service_too_old"})
     registry.save(db, status, configured_url=status.url)
 
     def ready(agent, database, registration, source, node_id, deadline, *, pid):
         assert agent.service == launchctl.service and database == db
         assert registration.url() == status.url and node_id == "mini-test" and pid == launchctl.pid
-        return status.model_copy(update={"state": "running", "pid": pid})
+        return status.model_copy(update={"state": "running", "pid": pid, "detail": {}})
 
     monkeypatch.setattr(center, "wait_ready", ready)
     result = center.restart(db, status, deadline=time.monotonic() + 3)
     assert launchctl.actions == ["kickstart"]
     assert result.ok and result.started and result.pid == launchctl.pid
+    assert not {"success", "error", "reason"} & result.detail.keys()  # what the old process had refused

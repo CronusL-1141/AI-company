@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 
 import pytest
 from testlib import BACKGROUND_E2E_LINE, PATCH_AND_TEST_LINE
@@ -183,6 +184,38 @@ class TestA1FalseAllowsClosed:
         (wt / "src/new.py").write_text("never committed\n")
         blocked, err, _ = _guard(f"rm -rf {operand}", repo)
         assert blocked and "未提交" in err
+
+    @pytest.mark.parametrize("operand", [".worktrees/feature", ".worktrees"])
+    def test_a_folder_around_another_repositorys_worktree_is_still_assessed(self, tmp_path, operand):
+        """One task folder, a worktree of each of the project's repositories in it: this one lists none of theirs."""
+        repo, backend = _repo(tmp_path / "main"), _repo(tmp_path / "backend")
+        (repo / ".git/info/exclude").write_text(".worktrees/\n")
+        (repo / ".worktrees/feature").mkdir(parents=True)
+        wt = repo / ".worktrees/feature/backend"
+        _git(backend, "worktree", "add", "-q", "-b", "feature", str(wt))
+        (wt / "new.py").write_text("never committed\n")
+        blocked, _, _ = _guard(f"rm -rf {operand}", repo)
+        assert blocked
+
+    @pytest.mark.parametrize(("real", "typed", "operand"), [
+        ("project", "Project", ".worktrees/wt1"),
+        (unicodedata.normalize("NFC", "caf\u00e9"), unicodedata.normalize("NFD", "caf\u00e9"), ".worktrees/wt1"),
+    ], ids=["letter-case", "unicode-form"])
+    def test_a_worktree_reached_by_another_spelling_is_still_assessed(self, tmp_path, real, typed, operand):
+        repo = _repo(tmp_path / real)
+        _worktree(repo, ".worktrees/wt1", "wt1", dirty=True)
+        if not (tmp_path / typed).is_dir():
+            pytest.skip("this file system tells the two spellings apart")
+        blocked, err, _ = _guard(f"rm -rf {operand}", tmp_path / typed)
+        assert blocked and "未提交" in err
+
+    def test_a_folder_too_large_to_read_through_is_still_assessed(self, tmp_path, monkeypatch):
+        repo = _repo(tmp_path / "main")
+        (repo / ".worktrees/notes").mkdir(parents=True)
+        _fill(repo / ".worktrees/notes", "a", "b", "c")
+        monkeypatch.setattr(teardown_guard, "_WALK_LIMIT", 2)
+        blocked, _, _ = _guard("rm -rf .worktrees/notes", repo)
+        assert blocked
 
     def test_a_registered_worktree_that_lost_its_git_file_is_still_assessed(self, tmp_path):
         repo = _repo(tmp_path / "main")

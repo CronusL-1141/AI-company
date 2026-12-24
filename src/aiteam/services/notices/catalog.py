@@ -519,9 +519,10 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
             "unknown": _INSTALL_FAILED_UNKNOWN,
             "pep668": _install_failed(
                 "系统 Python 禁止 pip 安装（PEP 668）", "system Python blocks pip (PEP 668)",
-                "插件已改装到用户目录重试过，仍被拒绝。换一个允许安装的 Python 解释器。",
-                "The plugin already tried the user's own directory and was refused again. "
-                "Switch to a Python interpreter that allows installs.",
+                "换一个允许安装的 Python 解释器；只有在用户明确同意、并讲清风险之后，"
+                "才可以用 --break-system-packages。",
+                "Switch to a Python interpreter that allows installs; use "
+                "--break-system-packages only after the user explicitly agrees and the risk is explained.",
             ),
             "python_old": _install_failed(
                 "Python 版本低于 3.11（当前 {py}）", "Python {py} is older than 3.11",

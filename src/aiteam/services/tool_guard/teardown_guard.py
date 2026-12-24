@@ -795,12 +795,24 @@ class Assessment:
         return _Where(common_dir, top if top_code == 0 and top else path,
                       head if head_code == 0 and head else "HEAD"), None
 
-    def _plain_folder(self, path: str, where: _Where) -> bool:
+    def _plain_folder(self, path: str) -> bool:
         """Is `path` just a folder someone keeps in `.worktrees/`? Git answers there for the repository around it,
-        whose changes are not what the deletion takes. Not one a worktree is registered in, nor one in Claude Code's
-        own container: what is left there was a worktree."""
-        container = container_in(os.path.relpath(os.path.realpath(path), os.path.realpath(where.toplevel)))
+        whose changes are not what the deletion takes. No worktree of any repository is around it, or in it: that is
+        read off the disk (`.git`), git's own list knows one repository and one spelling of each path. The list adds
+        a registered worktree that lost its `.git`. In Claude Code's own container what is left was a worktree."""
+        folder = os.path.realpath(path)
+        container = container_in(folder)
         if container is None or container.group(1) != ".worktrees":
+            return False
+        around = folder
+        while len(around) >= container.end():
+            if os.path.exists(os.path.join(around, ".git")):
+                return False
+            around = os.path.dirname(around)
+        try:
+            if any(entry.name == ".git" for entry in _scan(folder, _real_dir, lambda stage: self.at(stage, path))):
+                return False
+        except (_TooManyEntriesError, OSError):
             return False
         registered = self._worktree_paths(path, path)
         return registered is not None and not any(_path_is_inside(worktree, path) for worktree in registered)
@@ -822,7 +834,7 @@ class Assessment:
         teardown without counting (links, listed regenerable directories).
         """
         where, reason = self._where(path)
-        if where is None or where is _NOT_GIT or self._plain_folder(path, where):
+        if where is None or where is _NOT_GIT or self._plain_folder(path):
             return _NOT_GIT, reason, []
 
         # Uncommitted work outranks everything else and is cheap to find.

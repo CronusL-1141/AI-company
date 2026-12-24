@@ -326,13 +326,13 @@ LOCAL_CATALOG = {
                 },
                 "model": {
                     "zh": (
-                        "插件已改装到用户目录重试过，仍被拒绝。换一个允许安装的 Python 解释器。"
-                        "诊断本身只读，任何修复都要用户确认。"
+                        "换一个允许安装的 Python 解释器；只有在用户明确同意、并讲清风险之后，"
+                        "才可以用 --break-system-packages。诊断本身只读，任何修复都要用户确认。"
                     ),
                     "en": (
-                        "The plugin already tried the user's own directory and was refused again. "
-                        "Switch to a Python interpreter that allows installs. Diagnosis is "
-                        "read-only; any fix needs the user's confirmation."
+                        "Switch to a Python interpreter that allows installs; use "
+                        "--break-system-packages only after the user explicitly agrees and the risk "
+                        "is explained. Diagnosis is read-only; any fix needs the user's confirmation."
                     ),
                 },
             },

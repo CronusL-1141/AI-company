@@ -83,7 +83,7 @@ S4 回答一个问题：**这条 Bash 命令执行之后，会不会有工作再
 
 `rm` 的操作数落在 `.claude/worktrees/` 或 `.worktrees/` 里，就是在删 worktree：运行期操作数判不出，拦；容器本身展开成其中每个 worktree；通配展开；上级目录里有容器的，展开其中每个 worktree。
 
-`.worktrees/` 里的普通文件夹不算 worktree，直接放行（任务 908c28c6，用户 2026-12-24 同意收窄）：git 在那里回答的是外层仓库，外层的改动不是这次要删的东西。判据是目标所属工作树的根在容器外面，并且 `git worktree list` 里没有登记在目标之内的 worktree；读不到这份清单时照旧评估。装着 worktree 的分组目录、worktree 的子目录、丢了 `.git` 但仍在登记里的目录，都照旧评估；`.claude/worktrees/` 由 Claude Code 自己管理，里面没登记的目录多半是 worktree 的残留，也照旧评估。
+`.worktrees/` 里的普通文件夹不算 worktree，直接放行（任务 908c28c6，用户 2026-12-24 同意收窄）：git 在那里回答的是外层仓库，外层的改动不是这次要删的东西。判据直接看磁盘：从目标往上到 `.worktrees` 为止、以及目标里面，都没有 `.git`；不拿 git 报的路径比对，git 只认本仓库的登记，也只认登记时的大小写与 Unicode 写法。再加一条：`git worktree list` 里没有登记在目标之内的 worktree。目录读不全（超过遍历上限、没有权限）或读不到清单时照旧评估。装着 worktree 的分组目录（不论是哪个仓库的 worktree）、worktree 的子目录、丢了 `.git` 但仍在登记里的目录，都照旧评估；`.claude/worktrees/` 由 Claude Code 自己管理，里面没登记的目录多半是 worktree 的残留，也照旧评估。
 
 「整行提到 worktree 目录、`rm` 的目标又读不出」这条启发式只认 `.claude/worktrees`。按 21 天的真实命令实测，把 `.worktrees` 并进这条会新增 11 次拦截，全是临时目录，没有一次命中（D8：这条启发式不收窄也不放宽）。
 

@@ -300,6 +300,20 @@ def _user_directory() -> str:
     return "~" + base[len(home):] if base.startswith(home + os.sep) else base
 
 
+def _runs_from_user_directory(fresh: bool) -> bool:
+    """Would what ``pip install --user`` puts there be what runs? Not under a Python told to ignore that directory,
+    nor when the copy to replace sits elsewhere: the local service keeps starting from the one it is registered with."""
+    import site
+
+    if not site.ENABLE_USER_SITE:
+        return False
+    if fresh:
+        return True
+    import aiteam
+
+    return os.path.realpath(aiteam.__file__).startswith(os.path.realpath(site.getusersitepackages()) + os.sep)
+
+
 def _python_version() -> str:
     return ".".join(str(part) for part in sys.version_info[:3])
 
@@ -626,14 +640,14 @@ def _install(notice, payload: dict, plugin_ver, installed_ver, state: dict) -> d
     error = ""
     if reason is None:
         ok, error = _pip_install(upgrade=not fresh)
-        refused = not ok and _failure_reason(error or "") == "pep668"
-        if refused:
+        elsewhere = not ok and _failure_reason(error or "") == "pep668" and _runs_from_user_directory(fresh)
+        if elsewhere:
             ok, error = _pip_install(upgrade=not fresh, user=True)
         if ok:
             state = {"phase": "installed", "plugin_version": plugin_ver, "interpreter": interpreter,
                      "finished_at": time.time(), "attempt": attempt}
             _write_install_state(notice, state)
-            if fresh and refused:
+            if fresh and elsewhere:
                 _show(notice, payload, "install_done", {"ver": f"v{version}", "dir": _user_directory()},
                       f"install_done:{version}", "user")
             elif fresh:

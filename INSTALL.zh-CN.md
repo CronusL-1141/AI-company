@@ -114,7 +114,7 @@ pip install 'ai-team-os[langgraph]'
 
 Homebrew 和部分 Linux 发行版自带的 Python 不接受 `pip` 装包，会报 `externally-managed-environment` 错误。不用做任何设置，两条路线都会自己再试一次。AI Team OS 的**设计**就是要住在系统 Python 里（全局 hook 脚本依赖它，见下方 venv 警告），所以**不要**通过装入 venv 来绕过此错误。
 
-- **路线 A** 装进你自己的用户目录（`pip install --user --break-system-packages`），装好时会写明位置，不改动那份 Python 自己的文件。`aiteam` 命令在该目录的 `bin` 里，不一定在 `PATH` 上，用 `python3 -m aiteam` 效果相同。
+- **路线 A** 装进你自己的用户目录（`pip install --user --break-system-packages`），装好时会写明位置，不改动那份 Python 自己的文件。`aiteam` 命令在该目录的 `bin` 里，不一定在 `PATH` 上，用 `python3 -m aiteam` 效果相同。以前用 `PIP_BREAK_SYSTEM_PACKAGES=1` 强装进那份 Python 的，仍在原处更新，也仍要这个变量：更新后用 `PIP_BREAK_SYSTEM_PACKAGES=1 claude` 启动一次。
 - **路线 B** 用 `--break-system-packages` 安装你的工作区。
 
 ---

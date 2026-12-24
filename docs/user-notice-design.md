@@ -457,12 +457,12 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 
 - 类别 action，黄；宿主 cc；local；按会话去重；消除：下一次安装成功。
 - 变体（按原因）：`pep668`（pip 输出含 externally-managed-environment；只看输出，解释器带标记时的其他失败不再算作它）、`python_old`、`no_git`、`network`、`unknown`。
-- 被系统 Python 拒绝时不出这一行：自动加 `--user --break-system-packages` 再装一次（用户 2026-12-24 裁定，任务 14275539），第二次仍失败才按第二次的原因出。
+- 被系统 Python 拒绝时先不出这一行：自动加 `--user --break-system-packages` 再装一次（用户 2026-12-24 裁定，任务 14275539），第二次仍失败才按第二次的原因出。两种情形不重试，照出 `pep668`：这份 Python 不读用户目录（如设了 `PYTHONNOUSERSITE`）；升级时旧副本在用户目录之外（按从前的说明强装进系统 Python 的），改装会留下两份，本机服务仍从旧的那份启动。
 - 不再每次会话都重跑 pip：install-state 记下 `failed`、`reason`、`err_hash`、`interpreter`、`plugin_version`。只有解释器、插件版本变了，或距上次失败已超过 24 小时，才重试；否则直接出这一行。
 - key：`install_failed:<ver>:<reason>:<err_hash>`
 - zh：`[AI Team OS] 依赖安装失败：{reason}。对 {assistant} 说「诊断 OS 安装」`；reason 的中文依次为：系统 Python 禁止 pip 安装（PEP 668）、Python 版本低于 3.11（当前 {py}）、未找到 git、网络不通、原因未识别（最宽 93 列）
 - en：`[AI Team OS] Dependency install failed: {reason}. Tell {assistant} "diagnose OS install"`；reason 的英文依次为：system Python blocks pip (PEP 668)、Python {py} is older than 3.11、git not found、network unreachable、unrecognized error（最宽 109 列）
-- model_note：按原因给解法。pep668：换一个允许安装的解释器；python_old：安装 3.11 及以上的 Python 后重启；no_git：`xcode-select --install` 或安装 git；network：稍后重试。诊断本身只读，任何修复都要用户确认。
+- model_note：按原因给解法。pep668：换一个允许安装的解释器，或在用户明确同意、并讲清风险之后才用 `--break-system-packages`；python_old：安装 3.11 及以上的 Python 后重启；no_git：`xcode-select --install` 或安装 git；network：稍后重试。诊断本身只读，任何修复都要用户确认。
 
 ### E06 `orphan_main_chain` 插件卸载后主链残留（原 N8）
 
