@@ -186,14 +186,17 @@ def cc_hooks(repo: Repo, rev: str) -> set[str]:
 
 
 def codex_hooks(repo: Repo, rev: str) -> set[str]:
+    """Every registration: the script a command starts, or the server and tool Codex calls itself."""
     data = json.loads(repo.show(rev, CODEX_REGISTRATION[0]) or "{}").get("hooks", {})
-    return {f"{event} {script}" for event, groups in data.items() for group in groups for hook in group["hooks"]
-            for script in re.findall(r"/([\w.-]+\.py)", hook.get("command", ""))}
+    return {f"{event} {what}" for event, groups in data.items() for group in groups for hook in group["hooks"]
+            for what in ([f"{hook['server']}/{hook['tool']}"] if hook.get("type") == "mcp_tool"
+                         else re.findall(r"/([\w.-]+\.py)", hook.get("command", "")))}
 
 
 def trust_lock(repo: Repo, rev: str) -> dict[str, str]:
     data = json.loads(repo.show(rev, CODEX_REGISTRATION[1]) or "{}")
-    return {entry["key"]: entry.get("command_sha256", "") for entry in data.get("entries", [])}
+    return {entry["key"]: entry.get("handler_sha256") or entry.get("command_sha256", "")
+            for entry in data.get("entries", [])}
 
 
 def dependencies(repo: Repo, rev: str) -> dict[str, str]:

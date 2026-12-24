@@ -14,7 +14,7 @@
 
 - 新增或改动的 handler 是不是 takeover：见 judgments.md「Codex 面的 kind」。把一个 takeover 混进来而不说，等于在用户不知情的情况下改变了他能执行的动作范围。
 - `hook-trust.lock` 变了就必须写授信提示，且按入口分列：CLI 与 TUI 走 `/hooks` 重新授信，Desktop 走「设置 → 编码 → 钩子」。授信键钉在组序号与 handler 序号上，在中间插一条会让它后面每一条静默失信：用户那边没有任何提示，只是从此不再触发。漏写这句话的代价不是报错，是一批钩子安静地死掉。
-- 清单不用自己算：机检 I17b（`scripts/check_codex_trust_drift.py`）拿 `hook-trust.baseline.lock`（上次发布面，即用户已授信的那份）对账当前锁，打印「新增待授信」名单，粘进 Release notes 即可；出现「槽位复用」它直接红，那种改动不该发出去（把改动挪到该事件尾部，或拆两批发）。
+- 清单不用自己算：机检 I17b（`scripts/check_codex_trust_drift.py`）拿 `hook-trust.baseline.lock`（上次发布面，即用户已授信的那份）对账当前锁，打印要用户授信的名单，粘进 Release notes 即可；出现没声明的「槽位复用」它直接红，那种改动不该发出去（把改动挪到该事件尾部，或拆两批发）。确实要原位换掉某条注册时，把位置逐条列进 `hook-trust.baseline.lock` 的 `retrust`：没列而变、列了没变都红，所以名单就是用户要重新授信的那几条。
 - 发布后推进授信基线：步骤「发版后登记」。不推进，下一版的对账基准停在旧版本，名单越报越长且失真。
 - `AGENTS.md` 过一遍公开面扫描（judgments.md「公开面扫描」）。改了 `CLAUDE.md` 的批次必须同批跑 `python3 scripts/gen_agents_md.py`，否则 I18 红。
 - `hooks.json` 的改动与脚本的改动不同批发布（`codex_registration_and_scripts_together` 为真即违反）。换脚本内容不会失信（实测：替换脚本字节而不动清单，钩子照常触发、授信项仍在），改注册面才会。两件事混在一批里，用户分不清「要重新授信」是因为哪一处，出了问题也无从二分。
