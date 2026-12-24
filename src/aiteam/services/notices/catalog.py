@@ -854,7 +854,7 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
     CatalogEntry(
         id="blocked_secret_add",
         kind=NoticeKind.BLOCKED, severity=NoticeSeverity.BLOCK,
-        hosts=frozenset({"cc"}), render_at=frozenset({"immediate"}),
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"immediate"}),
         dedup="per_session", clear="once", params={"file": 32}, local=True,
         tail_params=frozenset({"file"}), frame="raw",
         variants={"": _t(
@@ -866,7 +866,7 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
     CatalogEntry(
         id="blocked_teardown",
         kind=NoticeKind.BLOCKED, severity=NoticeSeverity.BLOCK,
-        hosts=frozenset({"cc"}), render_at=frozenset({"immediate"}),
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"immediate"}),
         dedup="per_session", clear="once", params={"target": 32}, local=True,
         tail_params=frozenset({"target"}), frame="raw",
         variants={
@@ -890,7 +890,7 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
     CatalogEntry(
         id="blocked_foreign_branch",
         kind=NoticeKind.BLOCKED, severity=NoticeSeverity.BLOCK,
-        hosts=frozenset({"cc"}), render_at=frozenset({"immediate"}),
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"immediate"}),
         dedup="per_session", clear="once", params={"branch": 20}, local=True, frame="raw",
         variants={
             "": _t(

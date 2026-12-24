@@ -361,6 +361,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | cc SessionStart | `auto_install.py`（仅插件） | 只在安装、升级、失败、自愈时本地输出 E03、E04、E05、E12。它与 session_bootstrap 在同一组里并发，所以单独占一行（实测同事件多 hook 各占一行）。一开头、在任何网络操作之前，先写 install-state |
 | cc UPS | `channel_unread.py leader-cc` | `fetch_pending(event="UserPromptSubmit", reader="leader-cc")`，然后 `emit`。项目解析不出来时仍然取数（全局事项与兜底不依赖项目），API 只是跳过信道部分。API 不可达时：若本会话还没在 UPS 出过 E01，就本地出一次（这是 resume 和 clear 的本地兜底，不读转录）。本会话有欠账启动时，这一轮改为补上那次启动；仍不可达且在启动宽限期内不出声（§15） |
 | cc PreToolUse 拦截 | 服务端 `aiteam.api.cc_tool_guard`（S3、S4 的四种、S5 全部经它；S6 已于 2026-12-06 删除） | 响应是 JSON deny：理由是 E18 至 E20 的无色用户行，additionalContext 是 [OS BLOCK] 全文，不发 systemMessage。渲染不出用户行、或来不及渲染时，照样拦，只带 [OS BLOCK] 全文。理由每次都出，本地记录每会话每键一次，由下一次取数导入，进入 Dashboard。更新前就开着的会话仍起 `workflow_reminder.py` 进程：它向服务要同一个结论，原样写到 stdout，stderr 写 [OS BLOCK] 全文，exit 2；服务连不上时不拦 |
+| codex PreToolUse 拦截 | 服务端 `aiteam.api.codex_tool_guard`（S3、S4、S5） | 与 cc 同一份判定，响应是 JSON deny：理由是用户行，additionalContext 是 [OS BLOCK] 全文。Codex 低于 0.166.0 或版本取不到时不判定。放行时不说话，E17 与给模型的提醒都不出 |
 | cc PreToolUse 分支被换 | 同上，S5 分支所有权警告处 | 即时出一行 E17，按会话去重；原来给模型的提醒保留 |
 | cc Stop 拦截（v1.19.0 随守卫删除，下为退役前的输出） | 守卫脚本（已删） | exit 0，`{"systemMessage": 红色 E22 行, "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": E22 的 model_note}}`，不用 `decision:block`。E22 行每轮一次，additionalContext 每次都出（宿主显示为「Stop hook feedback」，用户可读）。`user_notice` 加载失败时只出 additionalContext，文字取 `decide()` 的 reason。`stop_hook_active` 分支不变 |
 | cc SessionStart（resume、fork） | `session_bootstrap.py resume-tick`（matcher `resume\|fork` 的第二个注册） | 只出一段每次不同的 additionalContext（「[AI Team OS] 会话于 <UTC 毫秒时间> 恢复（UTC）」或「…从原会话分叉」，按 `resolve_language_local` 取中英），让本批有新键，主 hook 的 systemMessage 不被整批去重（§3 2.1.281 第 1 条）。不调 API，在重模块导入前退出（实测中位 30 毫秒）。插件副本只在主链自己也注册了 tick 时让位（`_tick_superseded`），不按脚本名让位 |
@@ -626,16 +627,16 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 
 ### E18 `blocked_secret_add` 拦截：git add 含敏感文件（S3）
 
-- 类别 blocked，红；宿主 cc；immediate；同 key 每会话一次。
+- 类别 blocked，红；宿主 cc、codex；immediate；同 key 每会话一次。
 - key：`blocked_secret_add:<session>:<sha8(文件)>`；参数 file 不超过 32 字，过长保留末尾
 - zh：`[AI Team OS] 已拦截这条 git add：含敏感文件 {file}，命令未执行`（81 列）
 - en：`[AI Team OS] Blocked this git add: it includes a sensitive file ({file}). The command did not run`（116 列）
-- 输出（§14）：这一行无色，作为 deny 理由（`permissionDecisionReason`）；S3 现有的 [OS BLOCK] 说明作为 additionalContext，同时写 stderr 兜底。宿主显示为红色「Error: PreToolUse:Bash hook error: <这一行>」，模型收到同一行。
+- 输出（§14）：这一行无色，作为 deny 理由（`permissionDecisionReason`）；S3 现有的 [OS BLOCK] 说明作为 additionalContext，同时写 stderr 兜底。宿主显示为红色「Error: PreToolUse:Bash hook error: <这一行>」，模型收到同一行。Codex 显示为「• Blocked by hook」下面的这一行，模型同样收到两样；这一行渲染不出来时 Codex 也必须收到一句理由，用固定的「[AI Team OS] 已拦截这条命令，命令未执行 / Blocked this command. It did not run」。
 - model_note：hook 不输出，只供 Dashboard 详情：「拦截理由随工具结果送达，完整原因与下一步见同时送达的 [OS BLOCK] 说明。」原来的「用户界面已显示：<这一行>」已删，理由本身就是那一行。
 
 ### E19 `blocked_teardown` 拦截：删除 worktree 或分支会丢工作（S4）
 
-- 类别 blocked，红；宿主 cc；immediate；同 key 每会话一次。
+- 类别 blocked，红；宿主 cc、codex；immediate；同 key 每会话一次。
 - 变体：`unsaved`（确有未保存的工作：未提交变更、只此一份的被忽略内容、孤立 commit；覆盖 worktree remove、branch -d/-D/-r、update-ref -d、rm -rf worktree 目录）、`unverified`（没能作答：git 不可用或探测失败、命令行里读不出拆除目标、评估模块出错）、`timeout`（评估预算用完，`Assessment.check_deadline`）。判据与命令行读法见 docs/worktree-teardown-guard-design.md。
 - key：`blocked_teardown:<session>:<sha8(目标)>`；参数 target 不超过 32 字，过长保留末尾
 - zh：
@@ -648,7 +649,7 @@ HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的�
 
 ### E20 `blocked_foreign_branch` 拦截：往别的会话认领的分支提交（S5）
 
-- 类别 blocked，红；宿主 cc；immediate；同 key 每会话一次。
+- 类别 blocked，红；宿主 cc、codex；immediate；同 key 每会话一次。
 - key：`blocked_foreign_branch:<session>:<branch>`；参数 branch 不超过 20 字
 - 变体：缺省（分支被另一个仍在或无从核对的会话认领）、`unresolved`（提交的目标仓库要到运行时才确定，如 `cd "$X"`、`git -C "$W"`；或同一行里提交之前切换了分支，提交落在哪条分支要等切换发生才知道。分支归属都无从核对；参数 branch 填那段判不出的写法，切分支的情形填 checkout）
 - zh：
@@ -820,7 +821,8 @@ Claude Code 把会话启动之外的事件直接 POST 给本机服务（`aiteam.
 | E15 host_version_mismatch | action 黄 | cc codex（仅不兼容的安装） | session_start | 冷却 24 小时 | auto | 否 |
 | E16 codex_untrusted | action 黄 | codex（不推送） | demand | 每会话 | auto | 否 |
 | E17 branch_switched | action 黄 | cc | immediate | 每会话 | ttl 1 小时 | 是 |
-| E18 至 E22 blocked_* | blocked 红 | cc | immediate | 每会话 | once | 是 |
+| E18 至 E20 blocked_* | blocked 红 | cc codex | immediate | 每会话 | once | 是 |
+| E21、E22 blocked_*（已退役） | blocked 红 | cc | immediate | 每会话 | once | 是 |
 | E23 more_pending | status 灰 | cc codex | 合成 | 每次输出 | 不入账本 | 否 |
 | E24 api_starting | status 灰 | cc codex | local | 每会话 | auto | 是 |
 | E32 feedback_intro | status 灰 | cc codex（各自一次） | session_start | once | auto | 否 |

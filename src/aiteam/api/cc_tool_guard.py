@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from aiteam.api import session_registry, tool_refusal
+from aiteam.api.codex_tool_guard import window_open
 from aiteam.api.language import session_language
 from aiteam.api.tool_refusal import EVENT
 from aiteam.api.turns.facts import Answer
@@ -85,7 +86,8 @@ async def _judged(payload: dict, app: Any, limit: Limit) -> Judgement:
     given = given if isinstance(given, dict) else {}
     if tool == "Bash":
         committer = branch_claim.Committer(
-            _text(payload, "session_id") or "unknown", _text(payload, "agent_id"), _host_process(payload))
+            _text(payload, "session_id") or "unknown", _text(payload, "agent_id"), _host_process(payload),
+            window_open=window_open)
         return await judge_command(
             ShellCommand(_text(given, "command"), _text(payload, "cwd"), committer, _CLAUDE_CODE), limit)
     if tool in ("Write", "Edit"):

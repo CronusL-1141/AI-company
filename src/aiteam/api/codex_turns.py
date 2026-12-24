@@ -20,7 +20,7 @@ import psutil
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from aiteam.api import codex_homes, hook_ingest, launch_arrivals
+from aiteam.api import codex_homes, codex_tool_guard, hook_ingest, launch_arrivals, tool_refusal
 from aiteam.api.codex_hook_adapter import BRIEF, Origin, ignored, normalize, render, text, wake_in
 from aiteam.api.codex_threads import Threads, home_of
 from aiteam.api.deps import get_hook_translator, get_repository
@@ -47,7 +47,7 @@ HOST = "Codex"
 LEADER_READER = "leader-codex"
 # An answer is out this long before Codex stops waiting for it.
 _MARGIN_S = 1.5
-# A tool about to run waits for its event to be on record, but no longer than this.
+# How long an answer that lets a tool run waits for the event to be on record, from its arrival.
 _RECORD_WAIT_S = 4.0
 
 
@@ -82,14 +82,33 @@ class CodexTurns:
         with counted(f"{event} answer", HOST):
             if event not in EVENTS or not text(payload, "session_id"):
                 raise ValueError("not a hook payload OS registers for")
-            said = await self._in_time(event, self._answer(event, payload, thread_id, request), request)
+            if event == tool_refusal.EVENT:
+                said = render(event, await self._before_a_tool(payload, thread_id, request))
+            else:
+                said = await self._in_time(event, self._answer(event, payload, thread_id, request), request)
         note_hook_time(request, time.monotonic() - started, f"{HOST} {event}")
         return said
+
+    async def _before_a_tool(self, payload: dict, thread_id: str, request: Request) -> Answer:
+        """Judge the tool call and record it, side by side: a busy database must not hold up the judgement."""
+        loop = asyncio.get_running_loop()
+        arrived = loop.time()
+        recording = self._hold(self._put_on_record(payload, thread_id, request))
+        answer = Answer()
+        with counted("tool guard", HOST):
+            answer = await codex_tool_guard.answer(payload, thread_id, request.headers.get("user-agent", ""))
+        if answer.refused is None:
+            await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+        return answer
+
+    async def _put_on_record(self, payload: dict, thread_id: str, request: Request) -> None:
+        with counted(tool_refusal.EVENT, HOST):
+            await self._answer(tool_refusal.EVENT, payload, thread_id, request)
 
     async def _in_time(self, event: str, work: Coroutine[Any, Any, Answer], request: Request) -> str:
         """The answer ``work`` comes to while Codex waits. It runs to its end anyway: a write is not cut off halfway."""
         working = self._hold(work)
-        limit = _RECORD_WAIT_S if event == "PreToolUse" else EVENTS[event].timeout_s - _MARGIN_S
+        limit = EVENTS[event].timeout_s - _MARGIN_S
         try:
             done, _ = await asyncio.wait({working}, timeout=limit)
         except asyncio.CancelledError:  # the client took its call back

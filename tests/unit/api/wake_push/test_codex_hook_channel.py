@@ -32,6 +32,7 @@ from .test_codex_acknowledged import THREAD, _ack, _send, window  # noqa: F401 -
 from .test_window_roster import _observe, _view, _writer
 
 ROOT, PID, STARTED = codex_thread("a11c"), 10874, 12.0
+CODEX = "codex-mcp-client/0.180.0"
 
 
 class Session:
@@ -50,7 +51,7 @@ class Session:
         self.turns = CodexTurns(app)
 
     async def event(self, name: str, *, reached: bool = True, **fields) -> dict:
-        request = SimpleNamespace(state=SimpleNamespace())
+        request = SimpleNamespace(state=SimpleNamespace(), headers={"user-agent": CODEX})
         said = await self.turns.answer({
             "hook_event_name": name, "session_id": self.thread, "turn_id": str(uuid4()), "cwd": str(self.wake.root),
             "transcript_path": f"{self.home}/sessions/log.jsonl", "model": "m", **fields}, self.thread, request)
@@ -122,7 +123,7 @@ async def test_a_reviews_tool_call_leaves_the_unread_messages_to_its_session(wak
     with closing(sqlite3.connect(session.home / "state_5.sqlite")) as state, state:
         state.execute("INSERT INTO threads VALUES (?, '', ?, NULL, NULL, '')",
                       (review, json.dumps({"subagent": "review"})))
-    request = SimpleNamespace(state=SimpleNamespace())
+    request = SimpleNamespace(state=SimpleNamespace(), headers={"user-agent": CODEX})
     assert await session.turns.answer({
         "hook_event_name": "PostToolUse", "session_id": ROOT, "turn_id": str(uuid4()), "cwd": str(wake.root),
         "tool_name": "Bash", "tool_use_id": "call_r", "tool_input": {}, "tool_response": ""}, review, request) == ""

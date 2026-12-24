@@ -9,9 +9,9 @@ import jsonschema
 import pytest
 
 from aiteam.api import codex_turns
-from aiteam.api.codex_hook_adapter import Origin, ignored, normalize, render, wake_in
+from aiteam.api.codex_hook_adapter import _WITHOUT_ITS_LINE, Origin, ignored, normalize, render, wake_in
 from aiteam.api.codex_threads import Thread
-from aiteam.api.turns.facts import Answer
+from aiteam.api.turns.facts import Answer, Refused
 from aiteam.api.wake_push import template
 from aiteam.hooks import user_notice
 from aiteam.hooks.agent_watermark import Said
@@ -131,6 +131,23 @@ def test_what_codex_would_put_in_a_file_is_cut_off_the_longest_part(breaks) -> N
     cut = int(text.split("后面 ")[1].split(" 字")[0])
     assert cut == len(memories) - sum(len(line) for line in text.split("\n")[1:-2]) - (
         text.count("\n") - 3) * len(breaks)
+
+
+@pytest.mark.parametrize("line, reason", [
+    pytest.param(LINE, LINE, id="plain"), pytest.param(f"\x1b[31m{LINE}\x1b[0m", LINE, id="coloured"),
+    pytest.param("", _WITHOUT_ITS_LINE, id="none"), pytest.param("没有前缀的一行", _WITHOUT_ITS_LINE, id="not-ours"),
+])
+def test_a_refusal_always_has_a_reason(line, reason) -> None:
+    """Codex runs the command when it is empty, and drops the whole answer over a field it does not know."""
+    assert json.loads(render("PreToolUse", Answer(refused=Refused(line, "为什么")))) == {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
+        "additionalContext": "为什么"}}
+
+
+def test_an_explanation_codex_would_put_in_a_file_is_cut_with_no_word_of_the_memories() -> None:
+    said = json.loads(render("PreToolUse", Answer(refused=Refused(LINE, "路径\n" * 3_000))))
+    text = said["hookSpecificOutput"]["additionalContext"]
+    assert 9_000 < len(text.encode()) <= 10_000 and text.endswith(" 字未显示）") and "memory_list" not in text
 
 
 def test_every_event_is_answered_before_its_host_gives_up() -> None:
