@@ -331,7 +331,10 @@ def _judge(store: dict, committer: Committer, process: dict | None, targets: lis
                 del held[sid]
         here = {sid for sid in mine if held[sid].get("branch") == branch}
         if session in here:
-            _refresh_own(held[session], process, now)
+            own = held[session]
+            if process is None and _is_codex(own) and _is_host(own.get("host")) and state_of(session, own) == GONE:
+                own["host"] = None  # it goes on in a process it shares: by its window from now on
+            _refresh_own(own, process, now)
         elif not here and mine:
             recorded = str(held[session if session in mine else min(mine)].get("branch") or "")
             verdict["warnings"].append(_switched_note(root, recorded, branch))
@@ -345,8 +348,8 @@ def _judge(store: dict, committer: Committer, process: dict | None, targets: lis
 
 
 def _refresh_own(rec: dict, host: dict | None, now: float) -> None:
-    """My claim on this branch. A recorded host is replaced only by a newly verified one, never
-    cleared (even once it has left: an unverifiable commit must not turn it into a fresh 24h
+    """My claim on this branch. A recorded host is replaced only by a newly verified one, not
+    cleared here (even once it has left: an unverifiable commit must not turn it into a fresh 24h
     claim); a claim without a host is refreshed."""
     if host is not None:
         if not _same_process(rec.get("host"), host):

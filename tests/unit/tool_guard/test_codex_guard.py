@@ -347,6 +347,20 @@ def test_an_open_window_holds_the_branch_against_both_hosts(home, repo, codex, w
 
 
 @needs_ps
+def test_a_session_that_went_on_in_a_shared_process_goes_by_its_window_from_then_on(home, repo, codex, windows):
+    """Begun in a terminal of its own, taken up again in the app: its first process is gone, the session is not."""
+    first = codex(ONE)
+    assert _answer(COMMIT, repo) == {}
+    first.kill()
+    first.wait(timeout=30)
+    codex(ONE, OTHER, shared=True)
+    windows.open = [ONE, OTHER]
+    assert _answer(COMMIT, repo) == {}
+    assert "它的 Codex 窗口还开着" in _refusal(_answer(COMMIT, repo, OTHER))[1]
+    assert set(_claims(home, repo)) == {ONE}
+
+
+@needs_ps
 @pytest.mark.parametrize("seen", ["closed", "not-to-be-told"])
 @pytest.mark.parametrize("next_one", ["codex", "claude-code"])
 def test_a_window_not_seen_open_leaves_the_branch_to_the_next_session(home, repo, codex, windows, seen, next_one):
