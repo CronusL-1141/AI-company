@@ -18,6 +18,7 @@ from aiteam.api import event_bus as event_bus_module
 from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.api.middleware import SQLiteConcurrencyMiddleware
+from aiteam.api.request_ledger import ROLLUP_EVENT
 from aiteam.api.routes import hooks
 from aiteam.api.ws.manager import ConnectionManager
 from aiteam.storage.connection import get_engine
@@ -75,8 +76,9 @@ async def test_hook_capacity_stack_enforces_input_guardrail(hook_app):
     assert response.status_code == 400
     assert "tool_input.command: XSS script tag" in response.json()["violations"]
     async with aiosqlite.connect(database) as db:
-        async with db.execute("SELECT COUNT(*) FROM events") as cursor:
-            assert await cursor.fetchone() == (0,)
+        # The first request after an hour also writes that hour's rollup, whatever its own fate.
+        async with db.execute("SELECT type FROM events WHERE type != ?", (ROLLUP_EVENT,)) as cursor:
+            assert await cursor.fetchall() == []
 
 
 @pytest.mark.asyncio

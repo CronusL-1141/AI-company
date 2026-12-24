@@ -10,6 +10,7 @@ down but cannot change what is measured.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from datetime import timedelta
 
@@ -200,6 +201,17 @@ async def test_anyio_cancel_scopes_still_reach_metered_tasks():
                 tasks.cancel_scope.cancel()
 
         await asyncio.wait_for(asyncio.create_task(group()), timeout=5)
+
+
+async def test_a_task_keeps_the_options_newer_pythons_hand_to_the_factory():
+    """Found by the v1.19.1 release matrix: from Python 3.13.3 on, and in uvloop, the loop passes every option of
+    ``create_task`` to the factory. The meter took ``context`` only, so no API started there."""
+    loop = asyncio.get_running_loop()
+    options = {"name": "named", **({"eager_start": False} if sys.version_info >= (3, 12) else {})}
+    with CpuMeter(Hour()).installed(loop):
+        task = loop.get_task_factory()(loop, cold(), **options)
+        assert task.get_name() == "named"
+        await task
 
 
 async def test_uninstalling_restores_the_loop_and_stops_charging():

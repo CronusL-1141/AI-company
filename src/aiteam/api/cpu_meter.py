@@ -309,7 +309,10 @@ class CpuMeter:
 
     # -- task factory ---------------------------------------------------------------
 
-    def _create_task(self, loop: asyncio.AbstractEventLoop, coro: Any, context: contextvars.Context | None = None):
+    def _create_task(self, loop: asyncio.AbstractEventLoop, coro: Any, *,
+                     context: contextvars.Context | None = None, **options: Any) -> asyncio.Future[Any]:
+        """``options``: what else ``create_task`` was given (name, eager_start), which a loop hands to its factory
+        from Python 3.13.3 on; before that it sets the name itself."""
         if context is None:
             context = contextvars.copy_context()
             if context.get(_current) is None and self._bucket is not None:
@@ -317,8 +320,8 @@ class CpuMeter:
         # An explicit context is the caller's to share: it is used as given.
         wrapped = _MeteredCoroutine(coro, self)
         if self._previous_factory is not None:
-            return self._previous_factory(loop, wrapped, context=context)
-        return asyncio.Task(wrapped, loop=loop, context=context)
+            return self._previous_factory(loop, wrapped, context=context, **options)
+        return asyncio.Task(wrapped, loop=loop, context=context, **options)
 
 
 class _MeteredCoroutine(collections.abc.Coroutine):
