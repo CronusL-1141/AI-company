@@ -426,6 +426,11 @@ async def test_a_session_hears_the_same_from_the_service_as_from_its_own_process
     assert "其他目录" in text["owed brief in a folder that is no project"]
     assert "未关" not in text["owed brief in a folder that is no project"]
     old_rows, new_rows = snapshot(before), snapshot(now)
+    # The service also ends the call it refused; a guard of its own process left that row running (task 76db7b1f).
+    [left], [ended] = ([row for row in found["agent_activities"] if row["input_summary"] == "git add config/.env"]
+                       for found in (old_rows, new_rows))
+    assert (left["status"], ended["status"]) == ("running", "error") and ended["error"].startswith("[OS BLOCK]")
+    left |= {column: ended[column] for column in ("status", "error", "tool_events")}
     assert set(new_rows) == set(old_rows) >= {"notice_deliveries", "agents"}
     for table in old_rows:
         assert new_rows[table] == old_rows[table], table

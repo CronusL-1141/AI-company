@@ -73,6 +73,13 @@ def _claims(one: CodexSide) -> set[str]:
     return {session for held in store["claims"].values() for session in held}
 
 
+def _ended_in_error(one: CodexSide) -> list[str]:
+    with closing(sqlite3.connect(one.root / "api.db", timeout=30)) as database:
+        return [command for command, in database.execute(
+            "select input_summary from agent_activities where status = 'error' and error like '[OS BLOCK]%'"
+            " and ended_at is not null order by timestamp")]
+
+
 @pytest.fixture
 def one(side) -> CodexSide:
     """An API whose project is a repository."""
@@ -113,6 +120,9 @@ def test_the_three_kinds_are_refused_and_their_harmless_twins_run(one, process) 
     # The session's own are on record, the refused ones a moment later. The other one has no row in Codex's state
     # yet, so the service does not know it: that kept no refusal back.
     one.wait_until(lambda: one.tool_calls() == 5, "a refused command was not recorded")
+    # Codex tells nobody that they did not run (task 76db7b1f).
+    refused = ["git add config/.env", f'git worktree remove --force "{worktree}"']
+    one.wait_until(lambda: _ended_in_error(one) == refused, "a refused command was left running")
     assert _counts(one)["failed"] == 0
 
 

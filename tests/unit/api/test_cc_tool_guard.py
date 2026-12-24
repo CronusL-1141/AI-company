@@ -203,6 +203,28 @@ async def test_judgements_stuck_on_a_hung_disk_hold_nothing_up(env, stage, stuck
     assert env.handled("mk-other") == 1 and _refused(others[2].json())
 
 
+@pytest.mark.parametrize("busy", [False, True], ids=["on-record-first", "refused-first"])
+async def test_a_refused_call_is_not_left_running(env, stage, monkeypatch, busy):  # noqa: F811
+    """No event of Claude Code's ends it: the tool never ran (task 76db7b1f)."""
+    payload = stage.bash("git add .env")
+    async with await env.client() as client:
+        team = await env.repo.create_team("session-a", "coordinate")
+        await env.repo.create_agent(team.id, "Leader", "leader", source="hook", session_id=payload["session_id"])
+        if busy:
+            handle = env.translator.handle_event
+
+            async def late(data):
+                if data["hook_event_name"] == "PreToolUse":
+                    await asyncio.sleep(0.5)
+                return await handle(data)
+
+            monkeypatch.setattr(env.translator, "handle_event", late)
+        assert _refused((await client.post(http_hooks.PATH, json=payload)).json())
+        await asyncio.gather(*routes._recording)
+    assert env.count("SELECT COUNT(*) FROM agent_activities") == 1
+    assert env.count("SELECT COUNT(*) FROM agent_activities WHERE status = 'error' AND error LIKE '%.env%'") == 1
+
+
 async def test_a_busy_database_does_not_hold_up_a_refusal(env, stage, monkeypatch):  # noqa: F811
     """Whatever another call waits. The event is on record once the database has a turn for it."""
     holding, release = asyncio.Event(), asyncio.Event()

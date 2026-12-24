@@ -99,11 +99,18 @@ class CodexTurns:
             answer = await codex_tool_guard.answer(payload, thread_id, request.headers.get("user-agent", ""))
         if answer.refused is None:
             await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+        else:
+            never_ran = tool_refusal.never_ran(payload, answer.refused)
+            self._hold(self._put_on_record(never_ran, thread_id, request, after=recording))
         return answer
 
-    async def _put_on_record(self, payload: dict, thread_id: str, request: Request) -> None:
-        with counted(tool_refusal.EVENT, HOST):
-            await self._answer(tool_refusal.EVENT, payload, thread_id, request)
+    async def _put_on_record(self, payload: dict, thread_id: str, request: Request,
+                             after: asyncio.Task | None = None) -> None:
+        if after is not None:
+            await asyncio.wait({after})
+        event = payload["hook_event_name"]
+        with counted(event, HOST):
+            await self._answer(event, payload, thread_id, request)
 
     async def _in_time(self, event: str, work: Coroutine[Any, Any, Answer], request: Request) -> str:
         """The answer ``work`` comes to while Codex waits. It runs to its end anyway: a write is not cut off halfway."""

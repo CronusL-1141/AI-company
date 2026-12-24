@@ -1,9 +1,9 @@
 """The narrowed agent lookups pick exactly what the hydrate-everything versions did.
 
-``find_session_leaders`` / ``find_session_primary_agent`` replace Python scans over
-``find_agents_by_session`` on the hook path, and ``list_busy_agents_by_team``
-replaces ``list_agents`` per team in the reaper. Each is checked against the old
-algorithm, written out here verbatim, over seeded random sessions and teams.
+``find_session_leaders`` replaces a Python scan over ``find_agents_by_session`` on the
+hook path, and ``list_busy_agents_by_team`` replaces ``list_agents`` per team in the
+reaper. Each is checked against the old algorithm, written out here verbatim, over
+seeded random sessions and teams.
 """
 
 from __future__ import annotations
@@ -38,10 +38,9 @@ async def seeded(tmp_path, migrated_db):
     for index in range(400):
         team = rng.choice(teams)
         tier = rng.randrange(len(sessions))
-        # Sessions 0-19 may have leaders; 20-29 have none, so the api tier decides;
-        # 30-39 have neither, so the busy-first fallback decides.
+        # Sessions 0-19 may have leaders; 20-39 have none.
         role = rng.choice(ROLES) if tier < 20 else rng.choice(ROLES[1:])
-        source = rng.choice(SOURCES) if tier < 30 else "hook"
+        source = rng.choice(SOURCES)
         agent = await repo.create_agent(
             team.id, f"agent-{index}", role, source=source, session_id=sessions[tier],
         )
@@ -68,28 +67,11 @@ async def seeded(tmp_path, migrated_db):
         await get_engine(url).dispose()
 
 
-def _old_find_leader(agents):
-    """hook_translator._find_leader before the change, verbatim."""
-    if not agents:
-        return None
-    leaders = [a for a in agents if a.role == "leader"]
-    if leaders:
-        return leaders[0]
-    api_matches = [a for a in agents if a.source == "api"]
-    if api_matches:
-        return api_matches[0]
-    agents.sort(key=lambda a: 0 if a.status == "busy" else 1)
-    return agents[0]
-
-
 @pytest.mark.asyncio
 async def test_session_lookups_match_the_python_scan(seeded):
     repo, _, sessions = seeded
     for session_id in [*sessions, "sess-missing"]:
         everything = await repo.find_agents_by_session(session_id)
-        old = _old_find_leader(list(everything))
-        new = await repo.find_session_primary_agent(session_id)
-        assert (new.id if new else None) == (old.id if old else None), session_id
         leaders = [a.id for a in everything if a.role == "leader"]
         assert [a.id for a in await repo.find_session_leaders(session_id)] == leaders
 

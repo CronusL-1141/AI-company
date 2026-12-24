@@ -4107,29 +4107,6 @@ class StorageRepository:
             homes = select(AgentModel.codex_home_dir).where(AgentModel.codex_home_dir != "").distinct()
             return list((await session.execute(homes)).scalars())
 
-    async def find_session_primary_agent(self, session_id: str) -> Agent | None:
-        """The row a main-session tool call belongs to, picked in SQL.
-
-        Preference order, each tier oldest first: a leader row, then an api-source
-        row, then a busy row, then any row. Same pick as scanning
-        :meth:`find_agents_by_session` in Python, without hydrating the session.
-        """
-        tier = case(
-            (AgentModel.role == LEADER_ROLE, 0),
-            (AgentModel.source == "api", 1),
-            (AgentModel.status == AgentStatus.BUSY.value, 2),
-            else_=3,
-        )
-        async with get_session(self._db_url) as session:
-            stmt = (
-                select(AgentModel)
-                .where(AgentModel.session_id == session_id)
-                .order_by(tier, AgentModel.created_at)
-                .limit(1)
-            )
-            row = (await session.execute(stmt)).scalar_one_or_none()
-            return row.to_pydantic() if row else None
-
     async def list_usage_remeasure_candidates(
         self, *, since: datetime, limit: int, origins: Collection[str] | None = None,
     ) -> list[UsageRemeasureCandidate]:
@@ -4609,6 +4586,7 @@ class StorageRepository:
         completed: bool,
         input_summary: str = "",
         output_summary: str = "",
+        error: str | None = None,
         turn_id: str | None = None,
         ended_at: datetime | None = None,
     ) -> AgentActivity:
@@ -4616,7 +4594,8 @@ class StorageRepository:
 
         The existing primary key is the idempotency boundary. A late start or a
         duplicate completion cannot reopen or duplicate a completed activity.
-        ``ended_at``: when a completion was seen (now if not given).
+        ``ended_at``: when a completion was seen (now if not given). ``error``: why it
+        failed, if it did.
         """
         if not agent_id or not session_id or not tool_call_id or not tool_name:
             raise ValueError("A Codex tool activity requires explicit call identity")
@@ -4627,13 +4606,13 @@ class StorageRepository:
             input_summary=input_summary[:500], output_summary=output_summary[:500] if completed else "",
             # A completion seen first opens the row at its end: when the call started
             # is unknown, and no duration is made up.
-            timestamp=end or utc_now(), status="completed" if completed else "running",
-            duration_ms=None, error=None, turn_id=turn_id, ended_at=end,
+            timestamp=end or utc_now(), status="running" if not completed else "error" if error else "completed",
+            duration_ms=None, error=(error or "")[:500] or None, turn_id=turn_id, ended_at=end,
         )
         # A completion only closes a matching running span. Delivery delay
         # makes its duration unknown even when both events were recorded.
         can_finish = and_(AgentActivityModel.status == "running", AgentActivityModel.tool_name == tool_name)
-        finish = {key: values[key] for key in ("status", "output_summary", "duration_ms", "ended_at")}
+        finish = {key: values[key] for key in ("status", "output_summary", "error", "duration_ms", "ended_at")}
         sqlite = get_engine(self._db_url).dialect.name == "sqlite"
         conflict: IntegrityError | None = None
         if sqlite:

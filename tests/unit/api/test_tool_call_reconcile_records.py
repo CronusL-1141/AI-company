@@ -337,6 +337,8 @@ async def test_a_session_with_no_leader_of_a_project_is_not_taken_in(world, tmp_
     if "Explore" in agents:
         await world.post(explorer.live("SubagentStart"))
         await _play(world, explorer, going_on, ("PreToolUse",))
+        await _play(world, stray, Call("toolu_own"), ("PreToolUse", "PostToolUse"))
+        assert set(world.rows()) == {cc_tool_activity_id(SESSION, going_on.id)}, "the session's own call, as another's"
     if "Leader" in agents:
         (team,) = world.query("SELECT id FROM teams")
         await world.repo.create_agent(team_id=team["id"], name="Leader", role="leader", session_id=SESSION)

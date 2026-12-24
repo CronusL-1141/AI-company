@@ -382,6 +382,9 @@ async def segment_two(bodies: list[dict | None], literals: set[str]) -> tuple[di
 
     repo = StorageRepository(db_url="sqlite+aiosqlite://")
     await repo.init_db()
+    # The corpus's sessions work in a registered project, so each has a Leader: a tool call of a
+    # session without one leaves no row.
+    await repo.create_project("cc-hook-corpus", root_path=CWD_PLACEHOLDER)
     translator = HookTranslator(repo=repo, event_bus=EventBus(repo=repo))
 
     outcomes: list[dict] = []

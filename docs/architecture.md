@@ -138,6 +138,9 @@ I17（授信锁与清单一致）、I18（AGENTS.md ≡ CLAUDE.md + 标准头）
 - **Codex 的调用从哪几种行读**：命令、改文件、MCP 调用、看图、扩展工具读 `item_completed`，一行就有开始、结束与
   结果；派子 agent、发消息这类读 `function_call` 与它的结果行。Codex 不为失败的调用和没人等到结束的命令发完成事件，
   这些行平时停在 running，由补账收尾。改文件的补行只有文件清单，没有补丁正文，会话文件里没有原文。
+- **守卫拦下的命令**：宿主不会再发事件，Codex 的会话文件里也没有它的结果，所以服务拒绝之后自己按一次失败的调用收尾
+  （`api/tool_refusal.never_ran`），两个宿主相同。
+- **没有 Leader 行的会话**（目录没登记成项目）：主会话自己的调用不留活动行，不记到它的子 agent 名下。
 - **旁路记录**：少数工具的调用除了活动行还留别的记录：派工、唤醒与交回（`agent_dispatches`）、`cc.message_sent`、
   `cc.task_stopped`、`decision.*`、工作流运行、频道身份声明、Codex 启动。哪些工具留什么只在
   `src/aiteam/services/tool_call_records.py` 定义，写入走 `HookTranslator._record_beside`（频道身份声明走它自己的
