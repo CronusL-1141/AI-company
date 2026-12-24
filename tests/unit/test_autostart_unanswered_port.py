@@ -20,6 +20,7 @@ import importlib.machinery
 import importlib.util
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -265,6 +266,22 @@ def _assert_not_held(runtime: Runtime, pid: int) -> None:
     startup = runtime.startup
     assert startup is not None and not startup.held, f"held: {startup!r}"
     assert startup.status.ok and startup.status.pid == pid
+
+
+def test_an_answer_broken_off_midway_is_no_answer():
+    """Found by the v1.19.1 rehearsal: an API that stopped between its headers and its body failed the test that
+    was waiting for the next one."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def break_off() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65_536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 939\r\n\r\n")
+
+        server = threading.Thread(target=break_off)
+        server.start()
+        assert api_stand_in.health(listener.getsockname()[1], timeout=10) is None
+        server.join()
 
 
 def test_frozen_v1_18_2_autostart_is_the_released_file():

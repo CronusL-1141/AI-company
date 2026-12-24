@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 API_APP = "aiteam.api.app:create_app"
@@ -64,12 +65,12 @@ def free_port() -> int:
 
 
 def health(port: int, timeout: float = 0.5) -> dict | None:
-    """GET /api/health on *port* without any proxy; None when nothing answers."""
+    """GET /api/health on *port* without any proxy; None when nothing answers, or a stopping API breaks off."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as response:
             return json.loads(response.read())
-    except (OSError, ValueError):
+    except (OSError, ValueError, HTTPException):
         return None
 
 

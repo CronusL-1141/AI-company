@@ -66,6 +66,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -395,7 +396,7 @@ def _answer(url: str, timeout: float, payload: dict | None = None):
 def http_json(url: str, timeout: float = 5) -> dict | None:
     try:
         return _answer(url, timeout)
-    except (OSError, ValueError):
+    except (OSError, ValueError, HTTPException):
         return None
 
 
