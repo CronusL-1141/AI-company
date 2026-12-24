@@ -8,9 +8,11 @@ still be cancelled. The compact start opens the next generation itself;
 PostCompact covers a compact start that never ran, opening one only while the
 record is still at the noted generation, so it never undoes what a compact
 start that finished first recorded. Both move the record as user_notice's
-decide and settle say (``compaction``). Registered for both events as
-``pre_compact_save.py`` and ``pre_compact_save.py PostCompact``; the branch
-follows the event the host names in its input, the argument when it names none.
+decide and settle say (``compaction``). A sub-agent's compaction, named by an
+``agent_id``, comes with its session's id too: the session's context stays, and
+so does its record. Registered for both events as ``pre_compact_save.py`` and
+``pre_compact_save.py PostCompact``; the branch follows the event the host names
+in its input, the argument when it names none.
 
 Claude Code posts both events to the service, which does the same with ``compaction`` and
 ``trace`` (aiteam.api.cc_turns); this script serves sessions opened before it did.
@@ -71,7 +73,7 @@ def _event(payload: dict) -> str:
 
 
 def trace(data_dir: Path, payload: dict, raw_bytes: int) -> None:
-    """Append the offline line of a PreCompact. Raises OSError."""
+    """Append the offline line of a PreCompact; ``agent_id`` is there when it was a sub-agent's. Raises OSError."""
     record = {
         "trigger": payload.get("trigger", "unknown") if payload else "unknown",
         "timestamp": datetime.now(UTC).isoformat(),
@@ -79,6 +81,8 @@ def trace(data_dir: Path, payload: dict, raw_bytes: int) -> None:
     }
     if payload:
         record.update(transcript_path=payload.get("transcript_path", ""), session_id=payload.get("session_id", ""))
+        if agent_id := payload.get("agent_id"):
+            record["agent_id"] = agent_id
     with open(data_dir / "compact-events.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, separators=(",", ":")) + "\n")
 
@@ -89,7 +93,7 @@ def main() -> None:
         event = _event(payload)
         session_id = payload.get("session_id")
         notice = _load("user_notice")
-        if notice is not None and isinstance(session_id, str) and session_id:
+        if notice is not None and isinstance(session_id, str) and session_id and not payload.get("agent_id"):
             notice.compaction("cc", session_id, event)
         core = _load("hook_core") if event == "PreCompact" else None
         if core is not None:

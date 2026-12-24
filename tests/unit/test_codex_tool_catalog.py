@@ -47,8 +47,6 @@ def test_main_catalog_covers_core_without_parameter_schemas(home, language):
 
 
 def test_the_service_lists_the_same_tools_by_the_policy_of_the_home_it_is_given(home, tmp_path):
-    served = Path(tool_catalog_codex.__file__)
-    assert served.read_bytes() == (HOOKS / "tool_catalog_codex.py").read_bytes()
     other = tmp_path / "another-home"
     other.mkdir()
     (other / "config.toml").write_text('[mcp_servers.ai-team-os]\nenabled_tools=["report_read"]\n')

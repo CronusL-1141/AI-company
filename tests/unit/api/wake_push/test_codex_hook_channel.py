@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -11,16 +12,19 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import psutil
 import pytest
 from testlib import jump_loop_clock
 
-from aiteam.api import codex_turn, codex_turns, session_presence
+from aiteam.api import codex_turn, session_presence
 from aiteam.api.codex_hook_adapter import BRIEF
 from aiteam.api.codex_turns import CodexTurns
 from aiteam.api.turns.facts import Answer
 from aiteam.api.wake_push import codex, codex_queue_observation
-from aiteam.hooks import user_notice
+from aiteam.hooks import session_facts, user_notice
+from aiteam.hooks.session_facts import SessionFacts
 from aiteam.mcp.codex_hooks import EVENTS
+from aiteam.paths import os_data_dir
 from aiteam.types import HarnessId
 
 from ..identity.world import codex_thread
@@ -94,6 +98,22 @@ async def test_a_finished_tool_call_tells_once_of_unread_messages(wake, orca) ->
     assert (leader.codex_host_pid, leader.codex_home_dir) == (PID, str(session.home))
 
 
+@pytest.mark.parametrize("process, known", [
+    pytest.param(lambda own: (os.getpid(), own), os.getpid(), id="the-one-the-start-ran-in"),
+    pytest.param(lambda own: (os.getpid(), own - 60), PID, id="its-number-went-to-another"),
+    pytest.param(lambda own: (2**31 - 1, own), PID, id="gone"),
+    pytest.param(lambda own: (0, 0.0), PID, id="not-known"),
+])
+async def test_the_host_process_is_the_one_the_sessions_start_named(orca, process, known) -> None:
+    """The row's own, from an earlier start that reached the service, is what is left without it."""
+    session, _ = orca
+    pid, started = process(psutil.Process().create_time())
+    session_facts.save(os_data_dir(), None, ROOT, SessionFacts(host_pid=pid, host_started=started))
+    await session.tool()
+    [leader] = await session.wake.repo.find_session_leaders(ROOT)
+    assert leader.codex_host_pid == known
+
+
 async def test_a_reviews_tool_call_leaves_the_unread_messages_to_its_session(wake, orca) -> None:
     session, name = orca
     await wake.send([name])
@@ -156,7 +176,7 @@ async def test_an_answer_nobody_waits_for_any_more_was_not_said(wake, monkeypatc
         await ready.wait()
         return Answer(sent=told.put)
 
-    monkeypatch.setattr(codex_turns, "_on_prompt", slow)
+    monkeypatch.setattr(CodexTurns, "_prompt", slow)
     turns = CodexTurns(SimpleNamespace(state=SimpleNamespace()))
     payload = {"hook_event_name": "UserPromptSubmit", "session_id": ROOT}
     call = asyncio.create_task(turns.answer(payload, ROOT, SimpleNamespace(state=SimpleNamespace())))

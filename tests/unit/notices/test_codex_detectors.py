@@ -24,6 +24,7 @@ from aiteam.api.app import create_app
 from aiteam.api.event_bus import EventBus
 from aiteam.clock import utc_now
 from aiteam.hooks import hook_versions
+from aiteam.services.codex_release import SHARED_MODULES
 from aiteam.services.notices import detectors, ledger
 from aiteam.services.notices.detectors import DetectContext, NoDataError, run_detectors, selected
 from aiteam.services.notices.detectors import codex_copies as copies
@@ -61,7 +62,7 @@ def _install(home, root, content=b"original\n"):
     """A versioned observer (docs/atomic-install-design.md §3.2) of a synthetic adapter source, with its receipt."""
     source = root / copies.ADAPTER_PATH
     source.mkdir(parents=True)
-    for name in ["hook.py", "hook_core.py", "user_notice.py"]:
+    for name in ("hook.py", *SHARED_MODULES):
         (source / name).write_bytes(content)
     _surface(source)
     (root / copies.STUB_SOURCE).parent.mkdir(parents=True)
@@ -316,7 +317,7 @@ def test_distribution_ast_matches_the_actual_installer_set():
     # production detector only parses the receipt-selected repo using AST.
     exec(compile(surface_path.read_bytes(), str(surface_path), "exec"), surface.__dict__)
     expected = frozenset((*surface.CODEX_HOOK_SCRIPTS, *surface.CODEX_SUPPORT_MODULES,
-                          "hook_core.py", "user_notice.py"))
+                          "hook_core.py", "session_facts.py", "user_notice.py"))
     entries, files = copies._distribution(surface_path, copies.file_signature(surface_path))
     assert files == expected and entries == tuple(surface.CODEX_HOOK_SCRIPTS)
 

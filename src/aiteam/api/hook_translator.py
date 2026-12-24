@@ -291,7 +291,7 @@ def _reported_codex_home(payload: dict) -> str | None:
 
 
 def _root_thread(payload: dict) -> bool:
-    """A redelivered Codex event is the root thread's when its agent is none or the session itself."""
+    """Whether the event is the session's own, not a sub-agent's: its agent is none or, in Codex, the session itself."""
     agent_id = payload.get("agent_id")
     return not agent_id or agent_id == payload.get("session_id")
 
@@ -3055,9 +3055,17 @@ class HookTranslator:
            conversation (startup, clear): then the first activity creates it
            (see _DEFERRED_LEADER_SOURCES and _ensure_session_leader)
         No longer creates session-xxx ghost agents each time.
+
+        A sub-agent whose context was compacted starts again under its session's id
+        (``agent_id`` names it): only that is recorded, the session did not start.
         """
         session_id = payload.get("session_id", "")
         cwd = payload.get("cwd", "")
+        if not _root_thread(payload):
+            await self.event_bus.emit(
+                EventType.CC_SESSION_START.value, f"session:{session_id}",
+                {"session_id": session_id, "agent_id": payload["agent_id"], "cwd": cwd})
+            return {"status": "recorded", "agent_id": payload["agent_id"]}
         leader = None
         deferred = False
 
@@ -3480,7 +3488,9 @@ class HookTranslator:
         # 它定的是"压缩发生在哪个水位"，并覆盖 compact/resume 之后会话另起文件
         # 的交接点（新文件重放的 pre-compact 行 usage 全 0，两份各自解析不重复计数）。
         # PostCompact 的载荷最容易被 hook 侧裁剪，路径缺失时由 slug 反查兜底。
-        usage, usage_skip = await self._capture_leader_usage(payload, force=True)
+        # A sub-agent's compaction (``agent_id``) is not a point of the main session.
+        own = _root_thread(payload)
+        usage, usage_skip = (await self._capture_leader_usage(payload, force=True)) if own else (None, "sub-agent")
         await self.event_bus.emit(
             "session.compact_completed",
             f"session:{session_id}",
@@ -3488,6 +3498,7 @@ class HookTranslator:
                 "session_id": session_id,
                 "trigger": payload.get("trigger", ""),
                 "summary_chars": summary_chars,
+                **({} if own else {"agent_id": payload["agent_id"]}),
             },
         )
         return {

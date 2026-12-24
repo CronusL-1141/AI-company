@@ -17,6 +17,10 @@ Executed when SessionStart hook fires:
    that reaches the API delivers it (aiteam.api.turns; channel_unread, for a session
    opened before Claude Code posted its prompts itself, uses this module's helpers)
 
+A sub-agent whose context was compacted starts here too, under its session's id
+(``agent_id`` names it). It gets what it was given at its own start, and nothing
+of the session's is read, spent or recorded (restart_of_sub_agent).
+
 All stdout goes through user_notice.emit (one JSON document).
 Usage: python -m aiteam.hooks.session_bootstrap [resume-tick]
 Runs standalone with the standard library. A desktop launcher can also supply
@@ -637,6 +641,15 @@ def _save_session_facts(notice, session_id: str) -> None:
         sys.stderr.write(f"[aiteam-bootstrap] session facts not saved: {type(exc).__name__}: {exc}\n")
 
 
+def restart_of_sub_agent(notice, payload: dict) -> None:
+    """A sub-agent's context was compacted: it starts again with its own opening (inject_subagent_context)."""
+    shared = _sibling("inject_subagent_context")
+    if shared is None:
+        sys.stderr.write("[aiteam-bootstrap] inject_subagent_context.py unavailable: no opening for the sub-agent\n")
+        return
+    notice.emit("cc", "SessionStart", model_text=shared.opening(payload, shared.task_after_compaction(payload)))
+
+
 def _gate(notice, resolution, session_info: dict, source: str) -> tuple | None:
     """The one output of a start that stops before any request (E25, E29, E06); None to go on."""
     for check in (lambda: _data_dir_missing_notice(notice, resolution, session_info, source),
@@ -666,6 +679,9 @@ def main() -> None:
     notice = _user_notice()
     if notice is None:
         sys.stderr.write("[aiteam-bootstrap] user_notice.py unavailable: no brief\n")
+        return
+    if session_info.get("agent_id"):
+        restart_of_sub_agent(notice, session_info)
         return
 
     resolution = _data_dir_resolution(notice)

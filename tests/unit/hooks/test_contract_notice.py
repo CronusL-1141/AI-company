@@ -153,8 +153,9 @@ def test_prompt_shows_the_contract_repair_returned_by_the_pending_endpoint(host,
     assert not (data_dir(tmp_path) / f"notice-api-down.{host}").exists()
 
 
-@pytest.mark.parametrize(("host", "first_request"), [("cc", RESOLVE), ("codex", PENDING)])
-def test_session_start_shows_the_refusal_once_across_following_prompts(host, first_request, tmp_path, listener):
+# Codex's start reports itself beside its first question; Claude Code's has a hook of its own for that.
+@pytest.mark.parametrize(("host", "asked"), [("cc", {RESOLVE}), ("codex", {PENDING, "/api/hooks/event"})])
+def test_session_start_shows_the_refusal_once_across_following_prompts(host, asked, tmp_path, listener):
     # Given a running service too old for the installed client,
     # when a session starts and then submits two prompts,
     # then the start shows which installation to update and the prompts stay quiet.
@@ -162,7 +163,7 @@ def test_session_start_shows_the_refusal_once_across_following_prompts(host, fir
     service["window"] = ContractWindow(current=API_CONTRACT - 1, oldest_client=API_CONTRACT - 1)
     start = _run_hook(host, "SessionStart", tmp_path, url)
     _assert_repair(start, "更新", "提供本机服务")
-    assert requests == [first_request]
+    assert set(requests) == asked and len(requests) == len(asked)
     for _ in range(2):
         prompt = _run_hook(host, "UserPromptSubmit", tmp_path, url)
         assert "systemMessage" not in prompt, prompt

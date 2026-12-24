@@ -12,6 +12,11 @@ from __future__ import annotations
 import importlib
 import json
 
+import pytest
+from testlib import use_home
+
+from aiteam.api import cc_turns
+
 inject = importlib.import_module("aiteam.hooks.inject_subagent_context")
 
 UUID_A = "1279bdd9-35da-4b20-b44d-7de60282f1c0"
@@ -274,3 +279,69 @@ class TestMemoInjectionEndToEnd:
         assert "不是指令" not in ctx
         assert "上一步已跑通" in ctx
         assert any(f"/api/tasks/{UUID_A}/memo" in u for u in requested)
+
+
+class TestTaskAfterCompaction:
+    """A compacted sub-agent finds its task in its own transcript, whose first message is its dispatch."""
+
+    AGENT = "abuilder1"
+
+    def _payload(self, tmp_path, agent_type: str = "builder") -> dict:
+        return {"transcript_path": str(tmp_path / "s.jsonl"), "agent_id": self.AGENT, "agent_type": agent_type}
+
+    def _parent(self, tmp_path, *task_ids: str) -> None:
+        """The session's transcript with one unanswered dispatch per task, each of its own agent type."""
+        calls = [{"type": "tool_use", "id": f"toolu_{task}", "name": "Agent",
+                  "input": {"subagent_type": kind, "prompt": f"task_id={task}"}}
+                 for kind, task in zip(("builder", "fork"), task_ids, strict=False)]
+        (tmp_path / "s.jsonl").write_text(json.dumps({"message": {"content": calls}}) + "\n", encoding="utf-8")
+
+    def _own(self, tmp_path, *records: object) -> None:
+        folder = tmp_path / "s" / "subagents"
+        folder.mkdir(parents=True)
+        (folder / f"agent-{self.AGENT}.jsonl").write_text(
+            "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+    @staticmethod
+    def _said(content: object, agent: str = AGENT) -> dict:
+        return {"type": "user", "agentId": agent, "message": {"role": "user", "content": content}}
+
+    def test_its_own_dispatch_is_the_first_message_of_its_transcript(self, tmp_path):
+        self._parent(tmp_path, UUID_B)
+        self._own(tmp_path, {"type": "attachment"}, self._said(f"task_id={UUID_A}"), self._said(f"task_id={UUID_B}"))
+        assert inject.task_after_compaction(self._payload(tmp_path)) == UUID_A
+
+    def test_a_dispatch_without_a_task_has_none(self, tmp_path):
+        """What the parent dispatched meanwhile to another agent of the type is not taken for its own."""
+        self._parent(tmp_path, UUID_B)
+        self._own(tmp_path, self._said("数一下文件"))
+        assert inject.task_after_compaction(self._payload(tmp_path)) == ""
+
+    @pytest.mark.parametrize("records", [
+        pytest.param(None, id="no-transcript"),
+        pytest.param([["not", "a", "record"]], id="not-a-record"),
+        pytest.param([{"type": "user", "agentId": AGENT}], id="no-message"),
+        pytest.param([_said([{"type": "text"}])], id="not-text"),
+        pytest.param([_said(f"task_id={UUID_B}", "another")], id="another-agents"),
+        pytest.param([{"type": "attachment"}] * 50 + [_said(f"task_id={UUID_B}")], id="not-at-the-head"),
+    ])
+    def test_without_a_dispatch_it_knows_the_parents_transcript_is_asked(self, tmp_path, records):
+        self._parent(tmp_path, UUID_A)
+        if records is not None:
+            self._own(tmp_path, *records)
+        assert inject.task_after_compaction(self._payload(tmp_path)) == UUID_A
+
+    def test_a_forked_agents_transcript_opens_with_the_conversation_it_was_forked_from(self, tmp_path):
+        self._parent(tmp_path, UUID_B, UUID_A)
+        self._own(tmp_path, self._said(f"task_id={UUID_B}"))
+        assert inject.task_after_compaction(self._payload(tmp_path, "fork")) == UUID_A
+
+    def test_at_its_start_only_the_parents_transcript_is_asked(self, tmp_path, monkeypatch):
+        """By the script and by the service: what a sub-agent is told at its start stays as it was."""
+        use_home(monkeypatch, tmp_path)
+        (tmp_path / ".aiteam").mkdir()
+        self._parent(tmp_path, UUID_A)
+        self._own(tmp_path, self._said(f"task_id={UUID_B}"))
+        payload = {**self._payload(tmp_path), "session_id": "s", "cwd": str(tmp_path)}
+        assert inject.task_context(payload)[0] == UUID_A
+        assert cc_turns._subagent_start(payload)[1].task_id == UUID_A

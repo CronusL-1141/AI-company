@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from aiteam.services.codex_release import SHARED_MODULES
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT = ROOT / "scripts" / "check_codex_installed_hooks.py"
 
@@ -145,10 +147,10 @@ def install_versioned(
 ) -> Path:
     """把假仓的适配器按真实写法装进 observer：版本目录、根上入口桩、CURRENT（hook_versions 写，与适配器同一实现）。
 
-    适配器缺的文件（入口、配套、两个共用核心）用 body 补上；surface.py 写成真实的两条声明；仓里放入口桩。
+    适配器缺的文件（入口、配套、共用核心）用 body 补上；surface.py 写成真实的两条声明；仓里放入口桩。
     """
     adapter = repo / "plugin" / "harness" / "codex" / "hooks"
-    files = [*entries, *support, "hook_core.py", "user_notice.py"]
+    files = [*entries, *support, *SHARED_MODULES]
     for name in files:
         if not (adapter / name).exists():
             _write_all(adapter, {name: body})
@@ -855,12 +857,12 @@ class TestHookChain:
         observer = installed_dir_of(tmp_path, OBSERVER)
         _write_all(observer, {"send_event_codex.py": "old entry\n", "hook_core.py": "old core\n"})
         adapter = repo / "plugin/harness/codex/hooks"
-        _write_all(adapter, {"send_event_codex.py": "entry\n", "hook_core.py": "core\n", "user_notice.py": "n\n"})
+        _write_all(adapter, {"send_event_codex.py": "entry\n", **dict.fromkeys(SHARED_MODULES, "core\n")})
         surface = repo / "plugin/harness/codex/surface.py"
         surface.write_text('CODEX_HOOK_SCRIPTS = ("send_event_codex.py",)\nCODEX_SUPPORT_MODULES = ()\n',
                            encoding="utf-8")
         (repo / "src/aiteam/hooks/entry_stub.py").write_bytes(STUB)
-        files = ["send_event_codex.py", "hook_core.py", "user_notice.py"]
+        files = ["send_event_codex.py", *SHARED_MODULES]
         release = hook_versions.Release.from_folder(adapter, files, ("send_event_codex.py",), "unknown")
         planned = hook_versions.plan(codex_home, observer, release, installed_by="source", known=files)
         assert planned.legacy is not None  # the flat files become the legacy version
