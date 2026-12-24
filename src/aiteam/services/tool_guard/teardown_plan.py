@@ -61,7 +61,7 @@ _WORKTREE_CONTAINERS = (_WORKTREES_MARKER, ".worktrees")
 _CONTAINER_RE = re.compile(rf"(?:^|/)({'|'.join(map(re.escape, _WORKTREE_CONTAINERS))})(?=/|$)")
 
 
-def _container_in(text: str):
+def container_in(text: str):
     """Where a worktree container is named in `text` (Windows separators read as /), or None."""
     return _CONTAINER_RE.search(text.replace("\\", "/"))
 
@@ -124,7 +124,7 @@ def _rm_worktree_targets(look: Look, operand: str, cwd: str) -> tuple[list[str],
     worktree with it. "Cannot tell" is an operand inside a container that is only
     known at runtime.
     """
-    container = _container_in(operand)
+    container = container_in(operand)
     if lx.is_indeterminate_token(operand):
         return [], container is not None
     if any(ch in operand for ch in "*?["):
@@ -293,7 +293,7 @@ def _plan_command(look: Look, plan: TeardownPlan, command: SimpleCommand, moves:
         # not silently disarm the guard: only a segment that looks like a
         # teardown resolves to BLOCK, anything else is left alone.
         lowered = command.segment.lower()
-        if _container_in(lowered) or re.search(
+        if container_in(lowered) or re.search(
             r"\b(worktree\s+remove|branch\s+-{1,2}\w*d|update-ref)", lowered
         ):
             plan.undetermined.append(
@@ -303,7 +303,7 @@ def _plan_command(look: Look, plan: TeardownPlan, command: SimpleCommand, moves:
 
 def _fed_container(command: SimpleCommand, run: lx.Run, cmd: str) -> str:
     """The worktree container named by what hands an rm operands at runtime (lx.fed_at_runtime), as an rm operand
-    would name it (_container_in): the commands piped into its xargs (`printf .worktrees/a | xargs rm -rf`), the
+    would name it (container_in): the commands piped into its xargs (`printf .worktrees/a | xargs rm -rf`), the
     words of its find before it (`find .worktrees -name a -exec rm -rf {} +`); a name among them by what the line
     assigns it (`W=$PWD/.worktrees; ls -d "$W"/* | xargs rm -rf`). "" for none (design §3.4)."""
     words = command.fed.words() if "xargs" in run.via and command.fed else []
@@ -315,7 +315,7 @@ def _fed_container(command: SimpleCommand, run: lx.Run, cmd: str) -> str:
     if names:
         assigned = _line_assignments(cmd)
         words += [value for name in names for value in assigned.get(name, ())]
-    found = next(filter(None, (_container_in(word) or _container_in(word.partition("=")[2]) for word in words)), None)
+    found = next(filter(None, (container_in(word) or container_in(word.partition("=")[2]) for word in words)), None)
     return found.group(1) if found else ""
 
 
@@ -356,7 +356,7 @@ def _plan_rm(look: Look, plan: TeardownPlan, command: SimpleCommand, run: lx.Run
     via = "用 rm -rf 删除 worktree 目录"
     found = 0
     for operand in operands:
-        if where and is_relative(operand) and (_container_in(operand) or (
+        if where and is_relative(operand) and (container_in(operand) or (
                 lx.is_indeterminate_token(where) and not lx.is_indeterminate_token(operand))):
             plan.undetermined.append((_unknown_directory(
                 via, where, command.why, f"相对路径 {operand} 解析不出指向哪里"), operand))

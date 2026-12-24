@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from aiteam.services.tool_guard.look import DID_NOT_RUN, Look
+from aiteam.services.tool_guard.teardown_plan import container_in
 from aiteam.services.tool_guard.verdicts import Host, Limit, Refusal, RefusedError
 
 # ── S4 criterion: git reachability, NOT "did this land on the default branch" ──
@@ -794,6 +795,16 @@ class Assessment:
         return _Where(common_dir, top if top_code == 0 and top else path,
                       head if head_code == 0 and head else "HEAD"), None
 
+    def _plain_folder(self, path: str, where: _Where) -> bool:
+        """Is `path` just a folder someone keeps in `.worktrees/`? Git answers there for the repository around it,
+        whose changes are not what the deletion takes. Not one a worktree is registered in, nor one in Claude Code's
+        own container: what is left there was a worktree."""
+        container = container_in(os.path.relpath(os.path.realpath(path), os.path.realpath(where.toplevel)))
+        if container is None or container.group(1) != ".worktrees":
+            return False
+        registered = self._worktree_paths(path, path)
+        return registered is not None and not any(_path_is_inside(worktree, path) for worktree in registered)
+
     def _manifest(self, path: str) -> _Manifest:
         """The committed regenerable lists of this worktree and of the main checkout, as one."""
         stdin_text = "".join(request + "\n" for request in _MANIFEST_REQUESTS)
@@ -806,12 +817,12 @@ class Assessment:
         A reason is set when the teardown would really lose content - uncommitted
         or untracked changes, orphaned commits, ignored-and-unrecoverable files,
         refs that live inside the directory - or when the probe could not be
-        completed (conservative). Only a path with no git state at all comes back
+        completed (conservative). Only a path with no git state of its own comes back
         with no reason and an empty _Where. `kept` describes what goes with the
         teardown without counting (links, listed regenerable directories).
         """
         where, reason = self._where(path)
-        if where is None or where is _NOT_GIT:
+        if where is None or where is _NOT_GIT or self._plain_folder(path, where):
             return _NOT_GIT, reason, []
 
         # Uncommitted work outranks everything else and is cheap to find.

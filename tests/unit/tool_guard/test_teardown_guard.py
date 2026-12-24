@@ -162,6 +162,35 @@ class TestA1FalseAllowsClosed:
         blocked, err, _ = _guard("rm -rf .worktrees", repo)
         assert blocked and "未提交" in err and "dirty" in err
 
+    @pytest.mark.parametrize("cmd", ["rm -rf .worktrees/notes", "rm -rf .worktrees/notes/deep", "rm -rf .worktrees/*",
+                                     "rm -rf .worktrees"])
+    @pytest.mark.parametrize("ignored", [False, True])
+    def test_a_plain_folder_in_the_container_is_no_worktree(self, tmp_path, cmd, ignored):
+        """Its files are nobody's uncommitted work: git asked there answers for the repository around it."""
+        repo = _repo(tmp_path / "main")
+        if ignored:
+            (repo / ".git/info/exclude").write_text(".worktrees/\n")
+        (repo / ".worktrees/notes/deep").mkdir(parents=True)
+        (repo / ".worktrees/notes/deep/a.txt").write_text("scratch\n")
+        blocked, err, _ = _guard(cmd, repo)
+        assert not blocked, err
+
+    @pytest.mark.parametrize("operand", [".worktrees/cc", ".worktrees/cc/wt1", ".worktrees/cc/wt1/src", ".worktrees"])
+    def test_a_folder_around_a_worktree_or_inside_one_is_still_assessed(self, tmp_path, operand):
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, ".worktrees/cc/wt1", "cc/wt1", dirty=True)
+        (wt / "src").mkdir()
+        (wt / "src/new.py").write_text("never committed\n")
+        blocked, err, _ = _guard(f"rm -rf {operand}", repo)
+        assert blocked and "未提交" in err
+
+    def test_a_registered_worktree_that_lost_its_git_file_is_still_assessed(self, tmp_path):
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, ".worktrees/wt1", "wt1", dirty=True)
+        (wt / ".git").unlink()
+        blocked, _, _ = _guard("rm -rf .worktrees/wt1", repo)
+        assert blocked
+
     def test_an_absolute_worktree_in_a_runtime_directory_is_still_assessed(self, tmp_path):
         """Only a target that depends on the unknown directory is unknown."""
         repo = _repo(tmp_path / "main")
@@ -1992,7 +2021,7 @@ class TestSecondReview:
     ])
     def test_rm_handed_its_targets_from_dot_worktrees_blocks(self, tmp_path, cmd):
         """What hands rm its operands at runtime (xargs' upstream, find's words) is read the way an rm operand is
-        (_container_in): `.worktrees` counts there as `.claude/worktrees` does."""
+        (container_in): `.worktrees` counts there as `.claude/worktrees` does."""
         repo, wt = self._dirty(tmp_path)
         blocked, err, notes = _guard(cmd, repo)
         assert blocked and "交给它的命令提到了 .worktrees" in err, err
