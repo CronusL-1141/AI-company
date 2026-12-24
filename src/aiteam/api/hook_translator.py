@@ -35,6 +35,7 @@ from aiteam.api import (
 )
 from aiteam.api.cc_transcripts import ClaudeCodeTranscripts
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver, bare_tool_name
+from aiteam.api.codex_transcripts import CodexTranscripts
 from aiteam.api.event_bus import EventBus, broadcast
 from aiteam.api.hook_copies import HookCopies
 from aiteam.api.project_context import registered_directory
@@ -344,6 +345,8 @@ REPLAYABLE_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"
 _DEFERRED_LEADER_SOURCES = frozenset({"startup", "clear"})
 # The events that only open or close a CC session; every other event is its activity.
 _SESSION_BOUNDARY_EVENTS = frozenset({"SessionStart", "SessionEnd"})
+# After these a transcript holds something finished: a turn, a sub-agent's run, the session.
+_ENDS = frozenset({"Stop", "SubagentStop", "SessionEnd"})
 # Longest tool duration accepted from the host; anything else is ignored.
 _MAX_HOST_DURATION_MS = 24 * 60 * 60 * 1000
 # Handled in one write transaction with their receipt (HookTranslator.handles_whole):
@@ -606,8 +609,12 @@ class HookTranslator:
             )
         if replay is not None and payload.get("hook_event_name") not in REPLAYABLE_EVENTS:
             return {"status": "skipped", "reason": "replay_unsupported_event"}
-        with _handling(replay, arrived):
-            return await self._handle_event(payload)
+        try:
+            with _handling(replay, arrived):
+                return await self._handle_event(payload)
+        finally:
+            if payload.get("hook_event_name") in _ENDS:  # known or not: all events of whose it is may be lost
+                self._reconcile_tool_calls(payload.get("agent_transcript_path") or payload.get("transcript_path"))
 
     async def _handle_event(self, payload: dict) -> dict:
         """Dispatch one hook payload to its handler."""
@@ -1436,7 +1443,6 @@ class HookTranslator:
         cc_agent_id = payload.get("agent_id", "")
         agent_name = payload.get("agent_type", "")
         session_id = payload.get("session_id", "")
-        self._reconcile_tool_calls(payload.get("agent_transcript_path"))
 
         updated: list[str] = []
         if cc_agent_id:
@@ -3171,7 +3177,6 @@ class HookTranslator:
         11 of them from a single day and three of those inside one team.
         """
         session_id = payload.get("session_id", "")
-        self._reconcile_tool_calls(payload.get("transcript_path"))
         agents = await self.repo.find_agents_by_session(session_id)
         if (
             payload.get("harness") != HarnessId.CODEX
@@ -3281,7 +3286,6 @@ class HookTranslator:
         and stragglers are already reaped by liveness.
         """
         session_id = payload.get("session_id", "")
-        self._reconcile_tool_calls(payload.get("transcript_path"))
         updated: list[str] = []
 
         # Mode 1: find by session_id -> only update last_active_at, don't change status
@@ -3335,13 +3339,13 @@ class HookTranslator:
     @cached_property
     def _tool_calls(self) -> ToolCallReconciler:
         """Fills in tool calls from transcripts, over the repository's database."""
-        hosts = [ClaudeCodeTranscripts(self.repo.db_url, self._transcript_owner)]
+        hosts = [ClaudeCodeTranscripts(self.repo.db_url, self._transcript_owner), CodexTranscripts(self.repo)]
         return ToolCallReconciler(self.repo.db_url, hosts, self._record_lost_event)
 
     def _reconcile_tool_calls(self, transcript: object) -> None:
-        """Once this event is handled, fill in the tool calls of a Claude Code transcript that
-        no event brought (aiteam.api.tool_call_reconcile). Another host's transcript is left alone."""
-        if transcript_path.parse_transcript_path(transcript) is not None:
+        """Fill in, in the background, the tool calls of this transcript that no event brought
+        (aiteam.api.tool_call_reconcile). A path that is no transcript is left alone."""
+        if isinstance(transcript, str) and self._tool_calls.takes(transcript):
             self._schedule(("tool-calls", transcript), lambda: self._tool_calls.catch_up(transcript))
 
     async def start_tool_call_reconcile(self) -> None:
@@ -3381,6 +3385,7 @@ class HookTranslator:
         rest of handling an event speaks of the present and is left out: no sign of life, no
         wake, no notice, no file conflict, nothing shown live.
         """
+        payload = {**payload, tool_call_records.READ_BACK: True}
         with _handling(HookReplay(at, from_transcript=True), at):
             if bare_tool_name(payload["tool_name"]) == tool_call_records.CHANNEL_IDENTITY_TOOL:
                 await self._channel_identity.observe(payload, main="agent_id" not in payload, at=at)

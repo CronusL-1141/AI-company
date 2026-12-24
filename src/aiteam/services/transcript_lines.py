@@ -1,7 +1,8 @@
 """Reads a session's transcript on from a position in the file, one whole line at a time.
 
-What the readers of the hosts share (aiteam.services.transcript_tool_calls): both hosts
-append a JSON object a line and never rewrite one, and differ in what the lines say.
+What the readers of the hosts share (transcript_tool_calls and codex_rollout_calls beside
+this): both hosts append a JSON object a line and never rewrite one, and differ in what the
+lines say.
 
 A position is how far whole lines were read, with a digest of the bytes before it: a file
 that is no longer the one read (cut, replaced) does not match and is read again from its

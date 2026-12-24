@@ -129,9 +129,16 @@ class ToolCallReconciler:
             self._cutoffs[host.cutoff] = await self._store.cutoff(host.cutoff, utc_now())
         return self._cutoffs[host.cutoff]
 
+    def takes(self, path: str) -> bool:
+        """Whether this is where one of the hosts keeps a transcript."""
+        return self._host_of(path) is not None
+
+    def _host_of(self, path: str) -> TranscriptHost | None:
+        return next((host for host in self._hosts if host.key(path) is not None), None)
+
     async def catch_up(self, transcript: str) -> None:
-        """Read on in one transcript; a main session's brings its sub-agents' along."""
-        host = next(host for host in self._hosts if host.key(transcript) is not None)
+        """Read on in one transcript that is one of the hosts'; a main session's brings its sub-agents' along."""
+        host = self._host_of(transcript)
         if sizes := await asyncio.to_thread(_sizes, host, await host.with_subagents(transcript)):
             await self._read_on(host, sizes, await self._store.positions([host.key(path) for path in sizes]))
 

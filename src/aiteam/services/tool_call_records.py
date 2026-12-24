@@ -48,6 +48,9 @@ IGNORED_TOOLS = frozenset({
     "ReadMcpResourceTool",
 })
 
+# Set on the payload of an event that never came and was read from a transcript instead.
+READ_BACK = "_read_back"
+
 # A message between agents can be thousands of characters; what is cut is still counted (message_chars).
 _MESSAGE_CHARS = 4000
 
@@ -57,14 +60,15 @@ def beside(what: str, payload: Mapping[str, Any]) -> Iterator[None]:
     """Record something beside a tool call's activity row: failing at it costs the call neither its
     row nor its other records.
 
-    Not so when the database would not take it (locked too long, disk full) and the call is
-    in a Claude Code transcript: the event then goes unrecorded as a whole, and is made up
-    for from there.
+    Not so when the database would not take it (locked too long, disk full): the event then
+    goes unrecorded as a whole, and is made up for from the transcript its call is in, or was
+    read back from. A live Codex event is recorded all the same: its completion is sent again.
     """
     try:
         yield
     except Exception as error:  # noqa: BLE001 - see above
-        if isinstance(error, OperationalError) and payload.get("harness") != HarnessId.CODEX:
+        if isinstance(error, OperationalError) and (
+                payload.get("harness") != HarnessId.CODEX or READ_BACK in payload):
             raise
         logger.warning("%s of a %s call not recorded", what, payload.get("tool_name"), exc_info=True)
 
