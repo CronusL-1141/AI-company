@@ -728,7 +728,7 @@ Codex 会话看到：
 
 ## 5. 未决与后续项
 
-1. **插件安装下 agent 模板的禁用工具对不上（实测，安全相关，建议另立高优先级任务）**：模板 `disallowedTools` 写的是 `mcp__ai-team-os__project_delete` 等，插件安装后的工具名带插件前缀，名单不生效，builder 子 agent 实际拿到了 `project_delete`。与引导无关，不并入本设计施工。
+1. **插件安装下 agent 模板的禁用工具对不上（实测，安全相关，建议另立高优先级任务）**：模板 `disallowedTools` 写的是 `mcp__ai-team-os__project_delete` 等，插件安装后的工具名带插件前缀，名单不生效，builder 子 agent 实际拿到了 `project_delete`。与引导无关，不并入本设计施工。已由任务 d17be1ec 修复（12-24）。
 2. 插件新装后第一个会话就看到「Synced 20 outdated hook copies」（E8）：新用户不该看到「过时」一类说法，归 notices 与插件自愈的设计。
 3. 派工完成提示在 0 token 时也说「低于 40 万：可直接续用」（E8）：按「此刻需要被告知吗」应只在接近档位时出现；档位数字对上下文窗口小于百万的模型也不成立。归 `docs/agent-reuse-watermark-design.md`。
 4. 配置目录不存在时 `install.py --update --offline` 直接报错退出（实测）：归安装器。

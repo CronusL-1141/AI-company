@@ -794,6 +794,24 @@ class Assessment:
         return _Where(common_dir, top if top_code == 0 and top else path,
                       head if head_code == 0 and head else "HEAD"), None
 
+    def _plain_folder(self, path: str) -> bool:
+        """Is `path` just a folder someone keeps in `.worktrees/`? Git answers there for the repository around it,
+        whose changes are not what the deletion takes. No worktree of any repository is around it, or in it: that is
+        read off the disk (`.git`), git's own list knows one repository and one spelling of each path. The list adds
+        a registered worktree that lost its `.git`. In Claude Code's own container what is left was a worktree."""
+        folder = around = os.path.realpath(path)
+        while os.path.basename(around) != ".worktrees":
+            if os.path.exists(os.path.join(around, ".git")) or os.path.dirname(around) == around:
+                return False
+            around = os.path.dirname(around)
+        try:
+            if any(entry.name == ".git" for entry in _scan(folder, _real_dir, lambda stage: self.at(stage, path))):
+                return False
+        except (_TooManyEntriesError, OSError):
+            return False
+        registered = self._worktree_paths(path, path)
+        return registered is not None and not any(_path_is_inside(worktree, path) for worktree in registered)
+
     def _manifest(self, path: str) -> _Manifest:
         """The committed regenerable lists of this worktree and of the main checkout, as one."""
         stdin_text = "".join(request + "\n" for request in _MANIFEST_REQUESTS)
@@ -806,12 +824,12 @@ class Assessment:
         A reason is set when the teardown would really lose content - uncommitted
         or untracked changes, orphaned commits, ignored-and-unrecoverable files,
         refs that live inside the directory - or when the probe could not be
-        completed (conservative). Only a path with no git state at all comes back
+        completed (conservative). Only a path with no git state of its own comes back
         with no reason and an empty _Where. `kept` describes what goes with the
         teardown without counting (links, listed regenerable directories).
         """
         where, reason = self._where(path)
-        if where is None or where is _NOT_GIT:
+        if where is None or where is _NOT_GIT or self._plain_folder(path):
             return _NOT_GIT, reason, []
 
         # Uncommitted work outranks everything else and is cheap to find.

@@ -242,7 +242,7 @@ async def test_a_refusal_does_not_wait_for_the_record_and_a_call_that_may_run_wa
 
     async def slow(_self, event: str, payload: dict, *_rest) -> Answer:
         await release.wait()
-        recorded.append(payload["tool_input"]["command"])
+        recorded.append((event, payload["tool_input"]["command"]))
         return Answer()
 
     monkeypatch.setattr(CodexTurns, "_answer", slow)
@@ -260,7 +260,7 @@ async def test_a_refusal_does_not_wait_for_the_record_and_a_call_that_may_run_wa
     assert await asyncio.wait_for(asked("ls"), 60) == "" and recorded == []
     release.set()
     await asyncio.gather(*turns._working)
-    assert recorded == ["git add .env", "ls"]
+    assert recorded == [("PreToolUse", "git add .env"), ("PreToolUse", "ls"), ("PostToolUseFailure", "git add .env")]
 
 
 async def test_a_guard_that_breaks_lets_the_call_run_and_be_recorded(home, repo, monkeypatch, caplog):

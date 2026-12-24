@@ -442,6 +442,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - key：`install_done:<ver>`
 - zh：`[AI Team OS] {ver} 已装好，重启 Claude Code 后生效`（53 列）
 - en：`[AI Team OS] {ver} installed. Restart Claude Code to load it`（63 列）
+- 变体 `user`（系统 Python 不接受 pip 装包，改装进用户目录，任务 14275539）：zh `{ver} 已装进你的用户目录 {dir}，重启 Claude Code 后生效`，en `{ver} installed in your user directory, {dir}. Restart Claude Code to load it`；model_note 另说明没有改动系统 Python 的文件，以及 `aiteam` 命令在 `{dir}/bin`、不一定在 PATH 上。
 - model_note：重启之前 OS 工具不在列表里，属正常；重启后可以用 `/os-help` 看能做什么。
 
 ### E04 `install_upgraded` 依赖已升级（原 N12）
@@ -455,7 +456,8 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 ### E05 `install_failed` 依赖安装失败（原 N12）
 
 - 类别 action，黄；宿主 cc；local；按会话去重；消除：下一次安装成功。
-- 变体（按原因）：`pep668`（pip 输出含 externally-managed-environment，或解释器目录下有 EXTERNALLY-MANAGED 标记；判别方法从 install.py 移植）、`python_old`、`no_git`、`network`、`unknown`。
+- 变体（按原因）：`pep668`（pip 输出含 externally-managed-environment；只看输出，解释器带标记时的其他失败不再算作它）、`python_old`、`no_git`、`network`、`unknown`。
+- 被系统 Python 拒绝时先不出这一行：自动加 `--user --break-system-packages` 再装一次（用户 2026-12-24 裁定，任务 14275539），第二次仍失败才按第二次的原因出。两种情形不重试，照出 `pep668`：这份 Python 不读用户目录（如设了 `PYTHONNOUSERSITE`）；升级时旧副本在用户目录之外（按从前的说明强装进系统 Python 的），改装会留下两份，本机服务仍从旧的那份启动。
 - 不再每次会话都重跑 pip：install-state 记下 `failed`、`reason`、`err_hash`、`interpreter`、`plugin_version`。只有解释器、插件版本变了，或距上次失败已超过 24 小时，才重试；否则直接出这一行。
 - key：`install_failed:<ver>:<reason>:<err_hash>`
 - zh：`[AI Team OS] 依赖安装失败：{reason}。对 {assistant} 说「诊断 OS 安装」`；reason 的中文依次为：系统 Python 禁止 pip 安装（PEP 668）、Python 版本低于 3.11（当前 {py}）、未找到 git、网络不通、原因未识别（最宽 93 列）
@@ -918,7 +920,7 @@ Claude Code 把会话启动之外的事件直接 POST 给本机服务（`aiteam.
 | A-7 | 子 agent 里的拦截 | 记录主界面能否看到；不管能否看到，Dashboard 的拦截分组都要有这一条 |
 | A-8 | 语言 | Dashboard 分别手选 zh 和 en，看 E01 与 E09 的语言；设为跟随时按 CC 设置的 language 走 |
 | A-9 | 版本提醒 | 插件安装出 cc_plugin 变体（命令正确，且会话由主链副本输出）；24 小时内另开一个会话不再出 |
-| A-10 | 安装 | 全新解释器首次安装：安装期间出 E02，装好出 E03，没有出 E01。PEP 668 解释器：E05 的 pep668 变体；再开一个会话时不重跑 pip（hook 日志与用时佐证） |
+| A-10 | 安装 | 全新解释器首次安装：安装期间出 E02，装好出 E03，没有出 E01。PEP 668 解释器：自动改装进用户目录，出 E03 的 user 变体，系统 Python 的目录没有变化 |
 | A-11 | 着色门槛 | 在 hook 进程环境里确认 `CLAUDE_CODE_ENTRYPOINT=cli`；没有这个变量时，按 §4.3 不着色 |
 
 **批次 B 的验收项**：

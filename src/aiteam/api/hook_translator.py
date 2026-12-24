@@ -1823,13 +1823,12 @@ class HookTranslator:
         leader parasitizing a workflow team). It is removed: no match -> return None.
         Callers resolve project by cwd or skip; they never guess a leader from
         another session (aligns with the workflow side's "strict ownership, leave
-        empty rather than guess").
+        empty rather than guess"). Nor another agent of this session: its main
+        session's calls are not a sub-agent's.
         """
         if not session_id:
             return None
-        # Prefer the leader row, then an api-source row, then a BUSY row, then any
-        # row; picked in SQL so a long session is not hydrated per tool call.
-        return await self.repo.find_session_primary_agent(session_id)
+        return next(iter(await self.repo.find_session_leaders(session_id)), None)
 
     async def _self_heal_agent(
         self, agent, trigger: str = "self_heal", *, payload: dict | None = None,
@@ -2533,6 +2532,7 @@ class HookTranslator:
         CC sends this instead of PostToolUse, with ``error``, ``is_interrupt`` and
         ``duration_ms``. Without it the running row PreToolUse opened was never
         closed. The row is closed as status "error" carrying the error text.
+        For a call OS refused, either host's, OS makes the event itself (tool_refusal.never_ran).
         """
         tool_name = payload.get("tool_name", "unknown")
         session_id = payload.get("session_id", "")
@@ -2557,10 +2557,19 @@ class HookTranslator:
             )
             if self._replay() is None:
                 await self._touch_agent(target_agent)
-            await self._finish_cc_tool_activity(
-                target_agent, session_id, tool_name, payload,
-                input_summary=input_summary, error=error,
-            )
+            if codex_call_id := self._codex_tool_call_id(payload):
+                activity = await self.repo.record_codex_tool_activity(
+                    agent_id=target_agent.id, session_id=session_id,
+                    tool_call_id=codex_call_id, tool_name=tool_name, completed=True,
+                    input_summary=input_summary, error=error,
+                    turn_id=payload.get("turn_id"), ended_at=self._event_time(),
+                )
+                await self._show_tool_event("end", activity, payload)
+            else:
+                await self._finish_cc_tool_activity(
+                    target_agent, session_id, tool_name, payload,
+                    input_summary=input_summary, error=error,
+                )
         else:
             await self._show_unrecorded_call(payload, "end", input_summary, error=error)
         result = {"status": "recorded"}
@@ -2825,9 +2834,7 @@ class HookTranslator:
         try:
             if leader is None:
                 leader = await self._find_leader(session_id)
-            # _find_leader 在没有 leader 行时会退回本会话的其它 agent，而用量快照
-            # 只对主会话成立——落到子 agent 行上就是张冠李戴。
-            if leader is None or getattr(leader, "role", "") != "leader":
+            if leader is None:
                 return None, "no-leader-row"
             transcript = leader_usage.locate_main_transcript(
                 payload.get("transcript_path") or "",
@@ -2972,11 +2979,6 @@ class HookTranslator:
             )
         return summary, reason
 
-    async def _session_leader_row(self, session_id: str) -> object | None:
-        """This CC session's Leader row, or None (never another agent of the session)."""
-        agent = await self.repo.find_session_primary_agent(session_id)
-        return agent if agent is not None and getattr(agent, "role", "") == "leader" else None
-
     async def _ensure_session_leader(self, payload: dict) -> None:
         """Give a CC session at work its Leader row if it has none yet.
 
@@ -2988,7 +2990,7 @@ class HookTranslator:
         session_id = payload.get("session_id", "")
         if not session_id or session_id in self._sessions_with_leader:
             return
-        if await self._session_leader_row(session_id) is not None:
+        if await self._find_leader(session_id) is not None:
             self._sessions_with_leader.add(session_id)
             return
         project_id = await self._resolve_project_id_by_cwd(payload.get("cwd", ""))
@@ -3003,7 +3005,7 @@ class HookTranslator:
         tools in parallel, and each of their hooks is the session's first activity.
         """
         async with self._leader_birth_lock:
-            leader = await self._session_leader_row(session_id)
+            leader = await self._find_leader(session_id)
             if leader is not None:
                 self._sessions_with_leader.add(session_id)
                 return leader
@@ -3382,7 +3384,7 @@ class HookTranslator:
         with _handling(HookReplay(last, from_transcript=True), last):
             payload = {"session_id": ref.session_id, "cwd": batch.cwd, "transcript_path": path}
             await self._ensure_session_leader(payload)
-            leader = await self._session_leader_row(ref.session_id)
+            leader = await self._find_leader(ref.session_id)
             if leader is None or leader.project_id is None:
                 return None
             if ref.cc_agent_id is None:

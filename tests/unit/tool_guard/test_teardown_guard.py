@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 
 import pytest
 from testlib import BACKGROUND_E2E_LINE, PATCH_AND_TEST_LINE
@@ -161,6 +162,77 @@ class TestA1FalseAllowsClosed:
         _worktree(repo, ".worktrees/dirty", "dirty", dirty=True)
         blocked, err, _ = _guard("rm -rf .worktrees", repo)
         assert blocked and "未提交" in err and "dirty" in err
+
+    @pytest.mark.parametrize("cmd", ["rm -rf .worktrees/notes", "rm -rf .worktrees/notes/deep", "rm -rf .worktrees/*",
+                                     "rm -rf .worktrees"])
+    @pytest.mark.parametrize("ignored", [False, True])
+    def test_a_plain_folder_in_the_container_is_no_worktree(self, tmp_path, cmd, ignored):
+        """Its files are nobody's uncommitted work: git asked there answers for the repository around it."""
+        repo = _repo(tmp_path / "main")
+        if ignored:
+            (repo / ".git/info/exclude").write_text(".worktrees/\n")
+        (repo / ".worktrees/notes/deep").mkdir(parents=True)
+        (repo / ".worktrees/notes/deep/a.txt").write_text("scratch\n")
+        blocked, err, _ = _guard(cmd, repo)
+        assert not blocked, err
+
+    @pytest.mark.parametrize("container", [".worktrees", ".claude/worktrees"])
+    def test_a_plain_folder_kept_inside_a_worktree_is_no_worktree(self, tmp_path, container):
+        """Work goes on in worktrees: the container that counts is the nearest one, not the one around the worktree."""
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, f"{container}/a", "a", dirty=True)
+        (wt / ".worktrees/notes").mkdir(parents=True)
+        (wt / ".worktrees/notes/a.txt").write_text("scratch\n")
+        blocked, err, _ = _guard("rm -rf .worktrees/notes", wt)
+        assert not blocked, err
+
+    @pytest.mark.parametrize("operand", [".worktrees/cc", ".worktrees/cc/wt1", ".worktrees/cc/wt1/src", ".worktrees"])
+    def test_a_folder_around_a_worktree_or_inside_one_is_still_assessed(self, tmp_path, operand):
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, ".worktrees/cc/wt1", "cc/wt1", dirty=True)
+        (wt / "src").mkdir()
+        (wt / "src/new.py").write_text("never committed\n")
+        blocked, err, _ = _guard(f"rm -rf {operand}", repo)
+        assert blocked and "未提交" in err
+
+    @pytest.mark.parametrize("operand", [".worktrees/feature", ".worktrees"])
+    def test_a_folder_around_another_repositorys_worktree_is_still_assessed(self, tmp_path, operand):
+        """One task folder, a worktree of each of the project's repositories in it: this one lists none of theirs."""
+        repo, backend = _repo(tmp_path / "main"), _repo(tmp_path / "backend")
+        (repo / ".git/info/exclude").write_text(".worktrees/\n")
+        (repo / ".worktrees/feature").mkdir(parents=True)
+        wt = repo / ".worktrees/feature/backend"
+        _git(backend, "worktree", "add", "-q", "-b", "feature", str(wt))
+        (wt / "new.py").write_text("never committed\n")
+        blocked, _, _ = _guard(f"rm -rf {operand}", repo)
+        assert blocked
+
+    @pytest.mark.parametrize(("real", "typed", "operand"), [
+        ("project", "Project", ".worktrees/wt1"),
+        (unicodedata.normalize("NFC", "caf\u00e9"), unicodedata.normalize("NFD", "caf\u00e9"), ".worktrees/wt1"),
+    ], ids=["letter-case", "unicode-form"])
+    def test_a_worktree_reached_by_another_spelling_is_still_assessed(self, tmp_path, real, typed, operand):
+        repo = _repo(tmp_path / real)
+        _worktree(repo, ".worktrees/wt1", "wt1", dirty=True)
+        if not (tmp_path / typed).is_dir():
+            pytest.skip("this file system tells the two spellings apart")
+        blocked, err, _ = _guard(f"rm -rf {operand}", tmp_path / typed)
+        assert blocked and "未提交" in err
+
+    def test_a_folder_too_large_to_read_through_is_still_assessed(self, tmp_path, monkeypatch):
+        repo = _repo(tmp_path / "main")
+        (repo / ".worktrees/notes").mkdir(parents=True)
+        _fill(repo / ".worktrees/notes", "a", "b", "c")
+        monkeypatch.setattr(teardown_guard, "_WALK_LIMIT", 2)
+        blocked, _, _ = _guard("rm -rf .worktrees/notes", repo)
+        assert blocked
+
+    def test_a_registered_worktree_that_lost_its_git_file_is_still_assessed(self, tmp_path):
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, ".worktrees/wt1", "wt1", dirty=True)
+        (wt / ".git").unlink()
+        blocked, _, _ = _guard("rm -rf .worktrees/wt1", repo)
+        assert blocked
 
     def test_an_absolute_worktree_in_a_runtime_directory_is_still_assessed(self, tmp_path):
         """Only a target that depends on the unknown directory is unknown."""

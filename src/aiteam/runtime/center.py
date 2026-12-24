@@ -483,7 +483,7 @@ def restart(db: Path, status: RuntimeStatus, *, deadline: float) -> RuntimeStatu
         result = wait_ready(agent, db, registration, source, node_id, deadline, pid=kicked)
         return result.model_copy(update={
             "started": True, "message": "launchd 已重启中心服务，健康与同步检查通过。",
-            "detail": {**status.detail, "was_running": old is not None, "old_pid": old.pid if old else None,
+            "detail": {**result.detail, "was_running": old is not None, "old_pid": old.pid if old else None,
                        "old_version": status.version, "stopped": old is not None, "new_pid": kicked},
         })
     except (CenterError, OSError, registry.RuntimeConflict) as exc:

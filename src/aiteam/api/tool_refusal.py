@@ -63,6 +63,11 @@ async def refused(asking: Asking, refusal: Refusal, seconds: float) -> Refused:
     return Refused(await in_time(partial(_line, asking, refusal), seconds, str), refusal.message)
 
 
+def never_ran(payload: dict, refused: Refused) -> dict:
+    """The end of a refused call, which neither host tells of: without it the call's row stays "running"."""
+    return {**payload, "hook_event_name": "PostToolUseFailure", "error": refused.explanation}
+
+
 def _line(asking: Asking, refusal: Refusal) -> str:
     """The user's line for a refusal, recorded once per session and object; "" when it cannot be rendered."""
     key = user_notice.block_key(refusal.notice, refusal.params, asking.session_id, refusal.variant)

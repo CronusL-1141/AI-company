@@ -47,7 +47,7 @@ async def test_session_start_gives_a_base_name_without_a_leader_row(api):
     assert identity is not None and identity.base_name == f"cc-{SLUG}-3ca3"
     assert identity.project_id == api.project_id and identity.harness == HarnessId.CLAUDE_CODE
     assert api.stored_folders() == {session: str(api.config)}
-    assert await api.repo.find_session_primary_agent(session) is None
+    assert await api.repo.find_session_leaders(session) == []
     [row] = await api.roster()
     assert (row["name"], row["presence"], row["tasks"]) == (f"cc-{SLUG}-3ca3", "present", [])
     assert "base_name" not in row

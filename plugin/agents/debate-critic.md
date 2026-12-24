@@ -6,6 +6,8 @@ color: red
 disallowedTools:
   - mcp__ai-team-os__project_delete
   - mcp__ai-team-os__os_restart_api
+  - mcp__plugin_ai-team-os_ai-team-os__project_delete
+  - mcp__plugin_ai-team-os_ai-team-os__os_restart_api
 skills:
   - meeting-participate
 ---

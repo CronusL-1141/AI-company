@@ -88,12 +88,6 @@ claude plugin install ai-team-os
 
 Restart Claude Code. The first start installs the Python packages; restart once more when it asks. Then run `/mcp` and check that `ai-team-os` is connected.
 
-Python from Homebrew, and from some Linux distributions, does not let `pip` install packages by default. In that case start Claude Code this way the first time:
-
-```bash
-PIP_BREAK_SYSTEM_PACKAGES=1 claude
-```
-
 <a id="option-c-codex-adapter-lifecycle"></a>
 ### Codex
 

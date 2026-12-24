@@ -200,7 +200,7 @@ LOCAL_CATALOG = {
     "install_done": {
         "kind": "done",
         "frame": "notice",
-        "params": {"ver": 12},
+        "params": {"ver": 12, "dir": 40},
         "tail_params": (),
         "variants": {
             "": {
@@ -216,6 +216,29 @@ LOCAL_CATALOG = {
                     "en": (
                         "Until the restart the OS tools are missing from the tool list, which is "
                         "expected; after it, /os-help shows what OS can do."
+                    ),
+                },
+            },
+            "user": {
+                "user": {
+                    "zh": "{ver} 已装进你的用户目录 {dir}，重启 Claude Code 后生效",
+                    "en": (
+                        "{ver} installed in your user directory, {dir}. Restart Claude Code to "
+                        "load it"
+                    ),
+                },
+                "model": {
+                    "zh": (
+                        "系统 Python 不接受 pip 装包（PEP 668），所以装在用户目录，没有改动系统 Python "
+                        "的文件。aiteam 命令在 {dir}/bin 里，不一定在 PATH 上。重启之前 OS "
+                        "工具不在工具列表里，属正常；重启后可以用 /os-help 看 OS 能做什么。"
+                    ),
+                    "en": (
+                        "The system Python takes no packages from pip (PEP 668), so they went into "
+                        "the user's own directory and nothing of that Python's was changed. The "
+                        "aiteam command is in {dir}/bin, which may not be on PATH. Until the "
+                        "restart the OS tools are missing from the tool list, which is expected; "
+                        "after it, /os-help shows what OS can do."
                     ),
                 },
             },

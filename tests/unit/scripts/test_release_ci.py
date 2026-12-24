@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -100,9 +101,9 @@ def _fields(row: dict, requested: str, offered: set[str]) -> dict:
     return {name: row[name] for name in names}
 
 
-def _verdicts(tmp_path: Path, capsys, gh: FakeGh, *workflows: str) -> tuple[int, dict[str, dict], str]:
+def _verdicts(tmp_path: Path, capsys, gh: FakeGh, *workflows: str, wait: str = "0") -> tuple[int, dict[str, dict], str]:
     out = tmp_path / "ci.json"
-    argv = ["release_ci.py", "--repo", REPO, "--sha", SHA, "--json", str(out)]
+    argv = ["release_ci.py", "--repo", REPO, "--sha", SHA, "--json", str(out), "--wait", wait]
     for workflow in workflows or (CI,):
         argv += ["--workflow", workflow]
     code = release_ci.main(argv, gh=gh)
@@ -207,6 +208,32 @@ def test_a_green_row_of_the_query_passes_otherwise_the_newest_row_decides(tmp_pa
     _, verdicts, _ = _verdicts(tmp_path, capsys, FakeGh(runs, {1: [_job(30, "full / test")],
                                                                2: [_job(31, "full / test")]}))
     assert (verdicts[CI]["verdict"], verdicts[CI]["run_id"]) == (verdict, run_id)
+
+
+def test_waiting_ends_with_the_run_not_with_the_first_answer(tmp_path, capsys, monkeypatch):
+    """v1.19.0's matrix: read right after the push, no run was there yet, and that was taken for the verdict."""
+    done = _run(1)
+    gh, clock = FakeGh([]), [0.0]
+    later = iter([lambda: gh.errors.update({CI: "HTTP 502"}),
+                  lambda: (gh.errors.clear(), gh.runs.append({**done, "status": "in_progress", "conclusion": ""})),
+                  lambda: gh.runs.__setitem__(0, done)])
+    gh.jobs = {1: [_job(11, "lint")]}
+
+    def sleep(seconds):
+        clock[0] += seconds
+        next(later)()
+
+    monkeypatch.setattr(release_ci, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    code, verdicts, _ = _verdicts(tmp_path, capsys, gh, wait="120")
+    assert (code, verdicts[CI]["verdict"], clock[0]) == (0, "pass", 3 * release_ci.POLL_S)
+
+
+def test_waiting_has_an_end(tmp_path, capsys, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(release_ci, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    code, verdicts, _ = _verdicts(tmp_path, capsys, FakeGh([]), wait="5")
+    assert (code, verdicts[CI]["verdict"], clock[0]) == (1, "not_triggered", 300)
 
 
 def test_a_failed_query_is_unverified_neither_red_nor_green(tmp_path, capsys):

@@ -18,7 +18,7 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
      各多少；每类需要处理的给出文件名与 `hint`，照 `hint` 告诉用户怎么做。用户改过的两类安装器
      不会动，只列不修。有 `project_composed` 时，当前项目的合成版落后于已装的模板源，照提示重新合成。
      `status` 为 attention 才算要处理。
-   - 运行 `aiteam service status` 查看地址、运行版本、启动来源和管理方式。API 持续无应答或 MCP
+   - 运行 `aiteam service status`（找不到 `aiteam` 命令时，本页都用 `python3 -m aiteam` 代替）查看地址、运行版本、启动来源和管理方式。API 持续无应答或 MCP
      连不通时，在终端执行 `aiteam service restart`。按需服务已暂停时，执行 `aiteam service start`。
      托管服务已停止时，通过原管理器恢复。接口不兼容时，按工具或终端提示更新指定安装。
 2. **路径**：在会话里运行 `aiteam paths --api`（只读），按输出核对：

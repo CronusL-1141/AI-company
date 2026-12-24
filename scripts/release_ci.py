@@ -19,7 +19,10 @@ one is read from its log: load_sensitive_known when every failed test is on the 
 KNOWN_FAILURE, recorded only; anything else is load_sensitive_other, handled as a failure.
 
 Usage: python3 scripts/release_ci.py --repo OWNER/NAME --sha SHA [--branch master]
-    [--event push] --workflow "AI Team OS CI" [--workflow Lint ...] [--json OUT] [--gh PATH]
+    [--event push] --workflow "AI Team OS CI" [--workflow Lint ...] [--wait MINUTES]
+    [--json OUT] [--gh PATH]
+--wait reads again every minute until each workflow has a verdict: a run shows up a while
+after the push, and one failed query in an hour of them decides nothing.
 Exit status: 0 every workflow passes (a known load-sensitive failure included); 1 any
 fail, not_triggered, pending, rerun or load_sensitive_other; 3 none of these but a
 workflow unverified; 2 bad arguments or the load-sensitive list cannot be read.
@@ -34,6 +37,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +54,8 @@ RUN_FIELDS = "databaseId,status,conclusion,url,createdAt"
 GREEN = ("success", "skipped", "neutral")
 RED_STEP = ("failure", "timed_out", "cancelled")
 BLOCKING = ("fail", "not_triggered", "pending", "rerun")
+UNSETTLED = ("not_triggered", "pending", "unverified")  # what --wait waits out
+POLL_S = 60
 
 # pytest -v under xdist: "[gw0] [ 14%] FAILED tests/x.py::test_y[p]"
 FAILED_LINE = re.compile(r"^(?:\[gw\d+\] \[\s*\d+%\] )?FAILED (\S+::\S+)")
@@ -290,6 +296,7 @@ def main(argv: list[str], gh: Gh | None = None) -> int:
     parser.add_argument("--branch", default="master", help="the branch the runs are on (default master)")
     parser.add_argument("--event", default="push", help="the event that started them (default push)")
     parser.add_argument("--workflow", action="append", required=True, help="a workflow name; repeat for more")
+    parser.add_argument("--wait", type=float, default=0, metavar="MINUTES", help="how long to wait for the verdicts")
     parser.add_argument("--json", type=Path, help="also write the verdicts to this file")
     parser.add_argument("--gh", default="gh", help="the gh executable")
     args = parser.parse_args(argv[1:])
@@ -299,7 +306,12 @@ def main(argv: list[str], gh: Gh | None = None) -> int:
         print(f"cannot read the load-sensitive list: {exc}", file=sys.stderr)
         return 2
     query = Query(args.repo, args.sha, args.branch, args.event)
-    verdicts = [judge(gh or gh_cli(args.gh), query, workflow, listed) for workflow in args.workflow]
+    deadline = time.monotonic() + args.wait * 60
+    while True:
+        verdicts = [judge(gh or gh_cli(args.gh), query, workflow, listed) for workflow in args.workflow]
+        if time.monotonic() >= deadline or not any(v.verdict in UNSETTLED for v in verdicts):
+            break
+        time.sleep(POLL_S)
     print(render(query, verdicts))
     if args.json:
         args.json.write_text(json.dumps({"workflows": [as_json(v) for v in verdicts]}, ensure_ascii=False, indent=2)

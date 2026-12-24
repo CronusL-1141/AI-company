@@ -9,8 +9,10 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import Coroutine
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -23,6 +25,7 @@ from aiteam.api import (
     cc_tool_guard,
     cc_turns,
     hook_ingest,
+    tool_refusal,
 )
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.account_monitor_lifecycle import get_usage_recorder
@@ -209,17 +212,29 @@ async def _before_a_tool(payload: dict, request: Request, translator: HookTransl
     folder = await hook_ingest.folder_of(payload)
     answer = Answer()
     with cc_config_scope.bound(folder):
-        recording = asyncio.create_task(_record(payload, request, translator, folder))
-        _recording.add(recording)  # it may outlive this request, and the loop keeps no hold of it
-        recording.add_done_callback(_recording.discard)
+        recording = _hold(_record(payload, request, translator, folder))
         with counted("tool guard"):
             answer = await cc_tool_guard.answer(payload, request.app)
-    if answer.refused is None:
-        await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
+        if answer.refused is not None:
+            never_ran = tool_refusal.never_ran(payload, answer.refused)
+            _hold(_record(never_ran, request, translator, folder, after=recording))
+            return answer
+    await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
     return answer
 
 
-async def _record(payload: dict, request: Request, translator: HookTranslator, folder: Path | None) -> None:
+def _hold(recording: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    """Run it as a task that may outlive this request: the loop keeps no hold of it."""
+    task = asyncio.create_task(recording)
+    _recording.add(task)
+    task.add_done_callback(_recording.discard)
+    return task
+
+
+async def _record(payload: dict, request: Request, translator: HookTranslator, folder: Path | None,
+                  after: asyncio.Task[None] | None = None) -> None:
+    if after is not None:
+        await asyncio.wait({after})
     with counted(payload["hook_event_name"]):
         async with database_slot(request):
             await _take(payload, translator, folder)

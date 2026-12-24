@@ -193,6 +193,12 @@ def _install_failed(zh_reason: str, en_reason: str, zh_fix: str, en_fix: str) ->
     )
 
 
+_UNTIL_THE_RESTART = (
+    "重启之前 OS 工具不在工具列表里，属正常；重启后可以用 /os-help 看 OS 能做什么。",
+    "Until the restart the OS tools are missing from the tool list, which is expected; "
+    "after it, /os-help shows what OS can do.",
+)
+
 _INSTALL_FAILED_UNKNOWN = _install_failed(
     "原因未识别", "unrecognized error",
     "查看 auto_install 的输出与 hook 日志找出原因，再给出修复步骤。",
@@ -472,14 +478,23 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
         id="install_done",
         kind=NoticeKind.DONE, severity=NoticeSeverity.INFO,
         hosts=frozenset({"cc"}), render_at=frozenset({"local"}),
-        dedup="once", clear="once", params={"ver": VERSION_CHARS}, local=True,
-        variants={"": _t(
-            "{ver} 已装好，重启 Claude Code 后生效",
-            "{ver} installed. Restart Claude Code to load it",
-            "重启之前 OS 工具不在工具列表里，属正常；重启后可以用 /os-help 看 OS 能做什么。",
-            "Until the restart the OS tools are missing from the tool list, which is expected; "
-            "after it, /os-help shows what OS can do.",
-        )},
+        dedup="once", clear="once", params={"ver": VERSION_CHARS, "dir": 40}, local=True,
+        variants={
+            "": _t(
+                "{ver} 已装好，重启 Claude Code 后生效",
+                "{ver} installed. Restart Claude Code to load it",
+                *_UNTIL_THE_RESTART,
+            ),
+            "user": _t(
+                "{ver} 已装进你的用户目录 {dir}，重启 Claude Code 后生效",
+                "{ver} installed in your user directory, {dir}. Restart Claude Code to load it",
+                "系统 Python 不接受 pip 装包（PEP 668），所以装在用户目录，没有改动系统 Python 的文件。"
+                "aiteam 命令在 {dir}/bin 里，不一定在 PATH 上。" + _UNTIL_THE_RESTART[0],
+                "The system Python takes no packages from pip (PEP 668), so they went into the user's own "
+                "directory and nothing of that Python's was changed. The aiteam command is in {dir}/bin, "
+                "which may not be on PATH. " + _UNTIL_THE_RESTART[1],
+            ),
+        },
     ),
     CatalogEntry(
         id="install_upgraded",

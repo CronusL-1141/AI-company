@@ -122,8 +122,9 @@ def change(db: Path, status: RuntimeStatus, *, replacing: bool, force: bool, sou
     stalled = explicit_restart and status.reason == "api_not_answering"
     # A newer program can stop or replace a service whose interface it no longer speaks.
     # The old service must still identify itself through the compatible health endpoint.
-    across_contract = (not migrating and status.manager == "on_demand"
-                       and not status.paused and upgrade.service_too_old(status))
+    # A center only when someone asks for the restart: launchd replaces its process.
+    across_contract = (not migrating and not status.paused and upgrade.service_too_old(status)
+                       and (status.manager == "on_demand" or status.manager == "center" and explicit_restart))
     if not status.ok and not (stalled or across_contract):
         return status
     if not stalled and status.state not in ("running", "stopped", "paused"):

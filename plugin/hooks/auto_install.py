@@ -267,23 +267,10 @@ def _prepare_data_dir(core) -> None:
         sys.stderr.write(f"[AI Team OS] data directory not prepared: {exc}\n")
 
 
-def _externally_managed() -> bool:
-    """PEP 668 marker next to this interpreter's stdlib (not inside a virtual environment)."""
-    try:
-        import sysconfig
-        from pathlib import Path
-
-        if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
-            return False
-        return (Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED").is_file()
-    except Exception:
-        return False
-
-
 def _failure_reason(error: str) -> str:
     """Classify a failed pip run: pep668, python_old, no_git, network or unknown."""
     text = (error or "").lower()
-    if "externally-managed-environment" in text or _externally_managed():
+    if "externally-managed-environment" in text:
         return "pep668"
     if "requires a different python" in text or "requires-python" in text:
         return "python_old"
@@ -303,6 +290,28 @@ def _preflight_failure():
     if shutil.which("git") is None:
         return "no_git"
     return None
+
+
+def _user_directory() -> str:
+    """Where ``pip install --user`` puts packages, as the user would write it."""
+    import site
+
+    base, home = site.getuserbase(), os.path.expanduser("~")
+    return "~" + base[len(home):] if base.startswith(home + os.sep) else base
+
+
+def _runs_from_user_directory(fresh: bool) -> bool:
+    """Would what ``pip install --user`` puts there be what runs? Not under a Python told to ignore that directory,
+    nor when the copy to replace sits elsewhere: the local service keeps starting from the one it is registered with."""
+    import site
+
+    if not site.ENABLE_USER_SITE:
+        return False
+    if fresh:
+        return True
+    import aiteam
+
+    return os.path.realpath(aiteam.__file__).startswith(os.path.realpath(site.getusersitepackages()) + os.sep)
 
 
 def _python_version() -> str:
@@ -338,16 +347,20 @@ def _pid_alive(pid) -> bool:
         return False
 
 
-def _pip_install(upgrade: bool):
+def _pip_install(upgrade: bool, user: bool = False):
     """Install/upgrade aiteam from GitHub (PyPI may lag). Returns (ok, error_or_None).
 
     The marketplace plugin dir is not pip-installable (no pyproject), so GitHub is
-    the source for both fresh installs and version upgrades. Never raises.
+    the source for both fresh installs and version upgrades. ``user``: into the user's own
+    directory, for a Python that takes no packages (PEP 668: Homebrew's, some Linux
+    distributions'); nothing of that Python's own is touched. Never raises.
     """
     args = [sys.executable, "-m", "pip", "install"]
     if upgrade:
         args.append("--upgrade")
     args.append(GITHUB_URL)
+    if user:
+        args += ["--user", "--break-system-packages"]
     try:
         proc = subprocess.run(args, capture_output=True, text=True, timeout=PIP_BUDGET_S)
         if proc.returncode == 0:
@@ -627,11 +640,17 @@ def _install(notice, payload: dict, plugin_ver, installed_ver, state: dict) -> d
     error = ""
     if reason is None:
         ok, error = _pip_install(upgrade=not fresh)
+        elsewhere = not ok and _failure_reason(error or "") == "pep668" and _runs_from_user_directory(fresh)
+        if elsewhere:
+            ok, error = _pip_install(upgrade=not fresh, user=True)
         if ok:
             state = {"phase": "installed", "plugin_version": plugin_ver, "interpreter": interpreter,
                      "finished_at": time.time(), "attempt": attempt}
             _write_install_state(notice, state)
-            if fresh:
+            if fresh and elsewhere:
+                _show(notice, payload, "install_done", {"ver": f"v{version}", "dir": _user_directory()},
+                      f"install_done:{version}", "user")
+            elif fresh:
                 _show(notice, payload, "install_done", {"ver": f"v{version}"}, f"install_done:{version}")
             else:
                 _show(notice, payload, "install_upgraded", {"ver": f"v{version}", "old": f"v{installed_ver}"},

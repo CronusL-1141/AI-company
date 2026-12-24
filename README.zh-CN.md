@@ -88,12 +88,6 @@ claude plugin install ai-team-os
 
 重启 Claude Code。第一次启动会安装 Python 依赖，按提示再重启一次。然后运行 `/mcp`，确认 `ai-team-os` 已连接。
 
-Homebrew 和部分 Linux 发行版自带的 Python 默认不允许 `pip` 装包。遇到这种情况，第一次请这样启动 Claude Code：
-
-```bash
-PIP_BREAK_SYSTEM_PACKAGES=1 claude
-```
-
 <a id="方式-ccodex-适配器生命周期"></a>
 ### Codex
 

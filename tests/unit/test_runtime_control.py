@@ -93,6 +93,31 @@ def test_restart_across_contract_checks_busy_in_the_verified_database(older_serv
     control.restart.stop_local_api.assert_not_called()
 
 
+def test_an_explicit_restart_hands_a_too_old_center_to_launchd(older_service, monkeypatch):
+    db, old = older_service
+    old = old.model_copy(update={"manager": "center"})
+    kicked = Mock(return_value=old.model_copy(update={"ok": True, "reason": "", "pid": 137, "detail": {}}))
+    monkeypatch.setattr(control.center, "restart", kicked)
+
+    result = _change(db, old)
+
+    assert result.ok and result.pid == 137
+    assert control.restart.guard_idle.call_args.kwargs["offline"]  # never through the interface it no longer speaks
+    control.restart.stop_local_api.assert_not_called()
+
+
+@pytest.mark.parametrize("overrides", [{"automatic": True}, {"replacing": False}])
+def test_only_an_explicit_restart_touches_a_too_old_center(older_service, monkeypatch, overrides):
+    db, old = older_service
+    old = old.model_copy(update={"manager": "center"})
+    kicked = Mock()
+    monkeypatch.setattr(control.center, "restart", kicked)
+
+    assert not _change(db, old, **overrides).ok
+    kicked.assert_not_called()
+    control.restart.stop_local_api.assert_not_called()
+
+
 @pytest.mark.parametrize("reason", ["client_too_old", "unreadable", None])
 def test_force_cannot_override_other_contract_refusals(running, reason):
     db, status = running

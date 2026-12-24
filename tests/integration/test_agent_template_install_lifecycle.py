@@ -179,8 +179,8 @@ def test_health_status_counts_each_state_and_clears_after_update(machine) -> Non
     (agents / "reviewer.md").write_text("---\nname: reviewer\n---\nmine\n", encoding="utf-8")
     before = installed_template_status()
     assert before["status"] == "attention" and before["install"] == "source"
-    # v1.17.1's debate pair and facilitator are unchanged since; team-member was rewritten.
-    assert before["counts"] == {"current": 3, "stale": 1, "modified": 1, "missing": 3,
+    # Every one of v1.17.1's four that are still shipped has changed since.
+    assert before["counts"] == {"current": 0, "stale": 4, "modified": 1, "missing": 3,
                                 "retired": 20, "retired_modified": 1, "linked": 0, "unknown": 0}
     assert before["modified"]["files"] == ["reviewer.md"]
     assert "install.py --update" in before["stale"]["hint"]
