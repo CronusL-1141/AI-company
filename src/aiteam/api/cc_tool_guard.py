@@ -190,7 +190,7 @@ def _switch_lines(payload: dict, switches: tuple[BranchSwitch, ...]) -> tuple[tu
             entrypoint=record.entrypoint if record else "")
         if item is None or item.seen("cc"):
             continue
-        displayed = user_notice._immediate_shown("cc", session_id) < user_notice._IMMEDIATE_SESSION_CAP
+        displayed = user_notice.immediate_shown("cc", session_id) < user_notice.IMMEDIATE_SESSION_CAP
         item.record("cc", displayed=displayed)
         if displayed:
             items.append(item)

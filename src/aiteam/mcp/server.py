@@ -54,8 +54,12 @@ from aiteam.mcp.tools import register_all  # noqa: E402
 
 register_all(mcp, isolate_http_threads=True)
 
+from aiteam.mcp._hook_channel import HookChannel  # noqa: E402
 from aiteam.mcp._http_context import HTTPProjectContext  # noqa: E402
 
+# The first added is asked first.
+hook_channel = HookChannel()
+mcp.add_middleware(hook_channel)
 mcp.add_middleware(HTTPProjectContext())
 
 
