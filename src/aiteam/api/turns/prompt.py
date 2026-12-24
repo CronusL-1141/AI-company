@@ -126,7 +126,7 @@ async def _notices(repo: StorageRepository, session: Session, source: str) -> Pe
     host = session.host
     if not source:
         await observe_turn(repo, host, session.id, utc_now())
-    records, inode, end = await asyncio.to_thread(user_notice._unimported, host)
+    records, inode, end = await asyncio.to_thread(user_notice.unimported, host)
     response = await ledger.pending(repo, PendingRequest(
         host=host, event="SessionStart" if source else TURN_EVENT, source=source, session_id=session.id,
         cwd=session.cwd, reader="" if source else session.reader, transcript_path=session.transcript,
@@ -139,9 +139,9 @@ async def _notices(repo: StorageRepository, session: Session, source: str) -> Pe
 
 
 def _imported(host: str, inode: int, end: int) -> None:
-    user_notice._write_offset(host, inode, end)
-    user_notice._rotate(host)
-    user_notice._api_up(host)
+    user_notice.write_offset(host, inode, end)
+    user_notice.rotate(host)
+    user_notice.api_up(host)
 
 
 def _note_given(host: str, notices: PendingResponse) -> None:

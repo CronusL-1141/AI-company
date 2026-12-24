@@ -230,7 +230,7 @@ async def receive_claude_code_hook(
     """
     payload = await _raw_payload(request)
     if payload is None:
-        return _answered(request, "", Answer())
+        return await _answered(request, "", Answer())
     event_name, answer = payload["hook_event_name"], Answer()
     if event_name == cc_tool_guard.EVENT:
         answer = await _before_a_tool(payload, request, translator)
@@ -238,12 +238,12 @@ async def receive_claude_code_hook(
         with _counted("database"):
             async with database_slot(request):
                 answer = await _received(payload, request, translator, repo)
-    return _answered(request, event_name, answer)
+    return await _answered(request, event_name, answer)
 
 
-def _answered(request: Request, event: str, answer: Answer) -> cc_hook_adapter.HookResponse:
+async def _answered(request: Request, event: str, answer: Answer) -> cc_hook_adapter.HookResponse:
     """The answer as Claude Code reads it; ``answer.sent`` hears whether it got there."""
-    when_out(request, answer.sent)
+    await when_out(request, answer.sent)
     return cc_hook_adapter.HookResponse(event, answer)
 
 
@@ -323,7 +323,7 @@ async def judge_tool_call(
     if payload is not None:
         with _counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
             answer = await cc_tool_guard.answer(payload, request.app, Limit(workflow_reminder.HOST_S, answer_within))
-    return _answered(request, cc_tool_guard.EVENT, answer)
+    return await _answered(request, cc_tool_guard.EVENT, answer)
 
 
 async def _raw_payload(request: Request) -> dict | None:

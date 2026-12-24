@@ -51,7 +51,7 @@ def notices(monkeypatch) -> list:
 
 def given() -> list[str]:
     """The deliveries on record as shown."""
-    records, _inode, _end = user_notice._unimported("cc")
+    records, _inode, _end = user_notice.unimported("cc")
     return [one for record in records if record["kind"] == "emitted" for one in record["delivery_ids"]]
 
 
