@@ -4,6 +4,9 @@ A session's start is recorded before its brief goes out (aiteam.hooks.user_notic
 record). A prompt that finds something owed and nobody delivering it delivers it: the
 start's own notices as that start would have fetched them (this prompt's wait one prompt), and
 the brief as ``decide`` says. Nothing counts as said until the answer went out (``Answer.sent``).
+
+A wake message the session has dealt with already ends its turn at once, and settles nothing of
+what a start owes: that waits for a prompt somebody reads the answer of.
 """
 
 from __future__ import annotations
@@ -16,7 +19,8 @@ from typing import Any
 
 from aiteam.api.language import resolve_language
 from aiteam.api.turns import brief
-from aiteam.api.turns.facts import Answer, Prompt, Session
+from aiteam.api.turns.facts import Answer, Prompt, Session, Wake
+from aiteam.api.wake_push import prompt_wake
 from aiteam.api.wake_push.observer import TURN_EVENT, observe_turn
 from aiteam.clock import utc_now
 from aiteam.hooks import user_notice
@@ -42,29 +46,36 @@ async def answer(repo: StorageRepository, session: Session, prompt: Prompt) -> A
     added = Said(prompt.deliveries.user, tuple(filter(None, (prompt.context_hint, *prompt.deliveries.model))))
     if prompt.orphaned:
         return Answer(_joined(added, await _removed(session)))
+    wake = await _woken_by(repo, session, prompt.wake) if prompt.wake else prompt_wake.NONE
+    if wake.dealt_with:
+        return Answer(stop=True)
     opening = await _open(session)
     owed_start = opening.record.start if opening.owner else None
     source = owed_start["source"] if owed_start else ""
     owes_brief = opening.owner and user_notice.owes_brief(session.host, opening.record, opening.t0, prompt=True)
 
     until = time.monotonic() + ANSWER_WITHIN_S
-    asked = _start(_notices(repo, session, source), "notices")
+    asked = _start(_notices(repo, session, source, wake), "notices")
     gathering = _start(brief.gather(repo, session, opening.record), "brief") if owes_brief else None
     notices, why_not = await _by(until, asked)
     material, _ = await _by(until, gathering) if gathering else (None, "")
 
     came = user_notice.FETCHED if material else user_notice.ERROR if owes_brief else user_notice.NOT_TRIED
     lines, project = (material.memory_lines, material.place.project_id) if material else (None, None)
-    fetched = user_notice.Fetched.of(why_not, start_source=source, located=came, memories=came,
+    fetched = user_notice.Fetched.of(why_not, start_source=source, pending=notices, located=came, memories=came,
                                      memory_lines=lines, project=project)
     same = not owes_brief or await asyncio.to_thread(user_notice.same_context, session.host, session.id, opening)
     plan = user_notice.decide(session.host, user_notice.PROMPT, opening, fetched, gen_same=same)
 
-    said = [added, Said((), (brief.render(session, material, plan.send),
+    said = [added, Said((), (session.brief.ready if owed_start and notices else "",
+                             brief.render(session, material, plan.send),
                              user_notice.OWED_NOTHING_NEW if plan.nothing_new else ""))]
     if notices:
         said.append(Said(tuple(notices.user_text.split("\n")), (notices.model_text,)))
-    said += [await _own_line(session, entry) for entry in plan.lines]
+    for entry in plan.lines:
+        said.append(own := await _own_line(session, entry))
+        if session.one_line and own.user:
+            break  # the next one was not said, and waits for the next prompt
 
     async def sent(reached: bool) -> None:
         if notices and reached:
@@ -117,25 +128,38 @@ async def _by(until: float, task: asyncio.Task) -> tuple[Any, str]:
     return task.result(), ""
 
 
-async def _notices(repo: StorageRepository, session: Session, source: str) -> PendingResponse:
+async def _woken_by(repo: StorageRepository, session: Session, wake: Wake) -> prompt_wake.PromptWake:
+    return await prompt_wake.read(repo, session_id=session.id, cwd=session.cwd, project_id=session.project,
+                                  wake_id=wake.id, proof=wake.proof)
+
+
+# Where the ledger's request says which config folder the session runs from.
+_FOLDER_FACT = {"cc": "config_dir", "codex": "codex_home_dir"}
+
+
+async def _notices(repo: StorageRepository, session: Session, source: str,
+                   wake: prompt_wake.PromptWake) -> PendingResponse:
     """What the ledger has for this prompt, or, with ``source``, for the start it delivers.
 
     Hook processes leave what they showed in the host's record file; it goes in first, as
     the ledger decides by it what this session has seen.
     """
     host = session.host
-    if not source:
-        await observe_turn(repo, host, session.id, utc_now())
+    intake = None
+    if not source or wake.id:
+        intake = await observe_turn(repo, host, session.id, utc_now(), codex_wake_id=wake.id,
+                                    codex_project_id=wake.project_id)
     records, inode, end = await asyncio.to_thread(user_notice.unimported, host)
     response = await ledger.pending(repo, PendingRequest(
         host=host, event="SessionStart" if source else TURN_EVENT, source=source, session_id=session.id,
-        cwd=session.cwd, reader="" if source else session.reader, transcript_path=session.transcript,
+        cwd=session.cwd, project_id=session.project, reader="" if source else session.reader,
+        transcript_path=session.transcript,
         context_gen=await asyncio.to_thread(user_notice.context_gen, host, session.id),
-        facts=PendingFacts(entrypoint=session.entrypoint, config_dir=session.config_dir, tui_env=session.tui_env,
-                           fallback_language=session.language, local_records=records)))
+        facts=PendingFacts(**{_FOLDER_FACT[host]: session.config_dir}, entrypoint=session.entrypoint,
+                           tui_env=session.tui_env, fallback_language=session.language, local_records=records)))
     if inode:
         await asyncio.to_thread(_imported, host, inode, end)
-    return response
+    return prompt_wake.with_intake(response, intake)
 
 
 def _imported(host: str, inode: int, end: int) -> None:

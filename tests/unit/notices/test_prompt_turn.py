@@ -129,6 +129,40 @@ async def test_a_failing_ledger_leaves_the_rest_of_the_answer(repo, session, mon
     assert "no ledger today" in caplog.text
 
 
+async def _raise(*_args):
+    raise RuntimeError("not today")
+
+
+async def test_a_host_that_shows_one_line_is_not_told_a_second_one(repo, session, notices, monkeypatch):
+    working = ledger.pending
+    monkeypatch.setattr(ledger, "pending", _raise)
+    monkeypatch.setattr(brief, "gather", _raise)
+
+    async def lines(one: Session) -> int:
+        """How many come once neither the notices nor the brief could be had often enough to say so."""
+        user_notice.begin_start(one.host, one.id, "startup", take_busy=False)
+        for _ in range(user_notice.MISSES_TO_SAY):
+            answer = await prompt.answer(repo, one, Prompt())
+            await answer.sent(True)
+        return len(answer.said.user)
+
+    codex, other = (replace(session, host="codex", id=name, one_line=True) for name in ("s2", "s3"))
+    assert await lines(session) == 2 and await lines(codex) == 1
+    said = [user_notice.seen_local("codex", codex.id, entry) for entry in ("notices_delayed", "context_delayed")]
+    assert said == [True, False], "what was not said is not taken for said"
+    monkeypatch.setattr(ledger, "pending", working)
+    assert await lines(other) == 1, "the ledger's line is the one"
+    assert not user_notice.seen_local("codex", other.id, "context_delayed")
+
+
+async def test_the_project_a_registration_names_goes_before_its_folders(repo, session, notices):
+    other = await repo.create_project("gadget", root_path="/elsewhere")
+    await repo.create_memory("project", other.id, "注释用中文", kind="constraint")
+    text = "\n".join((await prompt.answer(repo, replace(session, project=other.id), Prompt())).said.model)
+    assert "注释用中文" in text and "注释用英文" not in text and "gadget" in text
+    assert notices[-1].project_id == other.id
+
+
 async def test_the_parts_come_in_a_fixed_order(repo, session, notices):
     answer = await prompt.answer(repo, session, Prompt("水位", Said(("[AI Team OS] 交付",), ("交付说明",))))
     assert answer.said.user == ("[AI Team OS] 交付", NOTICE)

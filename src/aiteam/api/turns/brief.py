@@ -35,11 +35,14 @@ async def direction_memories(repo: StorageRepository, project_id: str, folder: s
 
 async def gather(repo: StorageRepository, session: Session, record: user_notice.Record) -> Material:
     project_id, real = await registration.resolve_project_id(repo, session.cwd)
+    project_id = session.project or project_id
+    items = await direction_memories(repo, project_id, session.cwd)
+    lines = hook_core.render_direction_memories(items, header=session.brief.memory_header)
+    if not session.brief.head:
+        return Material(brief_text.Place(session.cwd, project_id, "", False), lines, None)
     project = await repo.get_project(project_id) if project_id else None
     place = brief_text.Place(session.cwd, project_id, project.name if project else "",
                              await asyncio.to_thread(registration.is_dismissed_sync, real))
-    items = await direction_memories(repo, project_id, session.cwd)
-    lines = hook_core.render_direction_memories(items, header=brief_text.MEMORY_HEADER)
     counted = project_id and user_notice.head_owed(user_notice.PROMPT, record, project_id)
     return Material(place, lines, await _counts(repo, project_id) if counted else None)
 
@@ -56,8 +59,10 @@ def render(session: Session, material: Material | None, send: str) -> str:
     """The text of what ``user_notice.decide`` sends of the brief; "" for nothing."""
     if material is None or not send:
         return ""
+    if send == user_notice.WHOLE and not session.brief.head:
+        return "\n".join(material.memory_lines)
     if send == user_notice.WHOLE:
         return brief_text.whole(hook_core._sanitize_inline, material.place, material.memory_lines, material.digest,
                                 session.cli_hint)
     return "\n".join(hook_core.render_memory_resend(
-        material.memory_lines, header=brief_text.MEMORY_HEADER, changed=send == user_notice.CHANGED))
+        material.memory_lines, header=session.brief.memory_header, changed=send == user_notice.CHANGED))

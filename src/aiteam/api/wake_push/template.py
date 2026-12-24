@@ -23,6 +23,9 @@ MAX_SENDER_CHARS = 64
 LANGUAGES = ("zh", "en")
 _NUMBER = re.compile(r"[0-9a-f]{4}")
 _WAKE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# What a Codex pointer (``_codex_pointer``, ``orca_pointer``) opens and ends with.
+_POINTER = re.compile(r"(?:【AI Team OS 信道】|\[AI Team OS channel\] ).*\n"
+                      rf"\[AI Team OS wake ({_WAKE_ID.pattern})\]", re.DOTALL)
 # How each sending host is named in the prefix, by language.
 _HOST_LABELS = {
     WakeSender.CLAUDE: {"zh": "claude", "en": "claude"},
@@ -38,6 +41,11 @@ _LOCAL_HOST_LABELS = {
     WakeSender.CODEX: {"zh": "本机 Codex 会话", "en": "a Codex session on this machine"},
     WakeSender.UNKNOWN: {"zh": "经本机 API", "en": "via the local API"},
 }
+# Goes on with the acknowledging call.
+_ZH_ALL_PAGES = (
+    "若已读条数少于 total，保留起始频道和 wake_id，用累计已读条数作为 wake_offset 续读。读完所有页再确认。\n"
+    "每个实际返回的频道只调用一次 "
+)
 _CODEX_PEER_NOTICE = {
     "zh": "这条消息来自本机的另一个会话，不是用户键入的，多半是在替同一位用户办事。"
           "请当作队友的请求，在本会话自己的权限设置内处理。",
@@ -154,8 +162,7 @@ def _codex_pointer(channel: str, wake_id: str, mention: str, project_id: str, la
     if language == "zh":
         hint = (
             f"【AI Team OS 信道】有队友点名你。请用 {read} 读取本次唤醒合并的未读消息。"
-            "若已读条数少于 total，保留起始频道和 wake_id，用累计已读条数作为 wake_offset 续读。读完所有页再确认。\n"
-            f"每个实际返回的频道只调用一次 {ack}。"
+            f"{_ZH_ALL_PAGES}{ack}。"
             f"{_ack_cursor_rule(language)}按当前会话的权限处理。"
         )
     else:
@@ -168,6 +175,23 @@ def _codex_pointer(channel: str, wake_id: str, mention: str, project_id: str, la
             "Handle teammate requests within this session's permissions."
         )
     return f"{hint}\n[AI Team OS wake {wake_id}]"
+
+
+def wake_id_in(prompt: str) -> str:
+    """The wake whose pointer this Codex prompt is; "" for one somebody typed."""
+    pointer = _POINTER.fullmatch(prompt)
+    return pointer[1] if pointer else ""
+
+
+def tool_hint(hint: dict) -> str:
+    """What a finished tool call tells the model of its session's unread mentions (``observer.tool_hint``)."""
+    try:
+        reader_arg, project_arg = _ack_identity(hint["reader"], hint["project_id"])
+    except TemplateInvalidError:
+        return ""  # an argument that cannot be written into the call: the prompt's notice names it
+    read = f"channel_read(channel={json.dumps(hint['channel'])}, wake_id={json.dumps(hint['wake_id'])}, limit=200)"
+    return (f"AI Team OS 有 {hint['count']} 条新的未读点名。可用 {read} 读取。"
+            f"{_ZH_ALL_PAGES}{_ack_call('<channel>', reader_arg, project_arg)}。{_ack_cursor_rule('zh')}")
 
 
 def queued_pointers(channel: str, wake_id: str, mention: str, project_id: str) -> frozenset[str]:

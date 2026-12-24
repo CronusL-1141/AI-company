@@ -110,16 +110,17 @@ _HOOK_SLOW_LOGGED_PER_MINUTE = 5
 #   replay_skipped - redelivered lifecycle events, which have no replay semantics
 #       yet (hook_translator.REPLAYABLE_EVENTS) and are not handled.
 #   slow - queue + handler over _HOOK_SLOW_SECONDS.
-# Events Claude Code posted itself (/api/hooks/cc), whose answer never says so:
+# Events a host handed over itself (/api/hooks/cc, the MCP hook channel), whose answer never says so:
 #   oversized - over _MAX_RAW_HOOK_BYTES, dropped unread.
 #   failed - it waited too long for a DB slot, or a step of handling it raised; the debug log says which.
+#   unplaced - Codex's state database could not say whose the calling thread is; not recorded.
 # These are this process's totals since start. Each count also goes to the request
 # ledger, which rolls it up hourly into the event stream (and on exit), so the
 # numbers outlive a restart; os_health_check reads them via /api/hooks/ingest-stats.
 hook_ingest_stats = {
     "client_gone": 0, "body_lost": 0, "slow": 0,
     "replayed": 0, "replay_duplicate": 0, "replay_skipped": 0,
-    "oversized": 0, "failed": 0,
+    "oversized": 0, "failed": 0, "unplaced": 0,
 }
 
 
@@ -170,6 +171,13 @@ class _SlowHookLog:
 
 
 _slow_hook_log = _SlowHookLog()
+
+
+def note_hook_time(request: Request, total: float, name: str) -> None:
+    """A hook event took ``total`` seconds, its wait for :func:`database_slot` included; slow ones are logged."""
+    slot = getattr(request.state, "database_slot", None)
+    waited = slot.waited if slot else 0.0
+    _slow_hook_log.observe(total, waited, total - waited, name)
 
 
 def _is_hook_ingest(request: Request) -> bool:
@@ -544,8 +552,7 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
             _add_server_timing(response, slot.waited, time.monotonic() - start - slot.waited)
             return _WrittenOut(request, response)
         finally:
-            total = time.monotonic() - start
-            _slow_hook_log.observe(total, slot.waited, total - slot.waited, request.url.path)
+            note_hook_time(request, time.monotonic() - start, request.url.path)
 
     @staticmethod
     async def _preread_body(request: Request) -> tuple[Response | None, bool]:

@@ -1216,6 +1216,14 @@ def valid_line(line: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def as_unsure(model_text: str) -> str:
+    """The model's notes once a user line was dropped: the user may not have seen what they quote."""
+    for language in ("zh", "en"):
+        model_text = model_text.replace(MODEL_HEADER[(language, True)].split("{line}")[0],
+                                        MODEL_HEADER[(language, False)].split("{line}")[0])
+    return model_text
+
+
 class Emitted(int):
     """What ``emit`` did: the stdout characters written (an int, for the invocation audits) and
     ``state``: "written", "empty" (nothing to write: no field survived, which is no failure) or
@@ -1273,11 +1281,7 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
                 kept = kept[:1]
                 _diag("codex output accepts one user line; remaining lines dropped")
             if dropped and isinstance(model_text, str):
-                for language in ("zh", "en"):
-                    model_text = model_text.replace(
-                        MODEL_HEADER[(language, True)].split("{line}")[0],
-                        MODEL_HEADER[(language, False)].split("{line}")[0],
-                    )
+                model_text = as_unsure(model_text)
             if kept:
                 doc["systemMessage"] = "\n".join(kept)
             if isinstance(model_text, str) and model_text:

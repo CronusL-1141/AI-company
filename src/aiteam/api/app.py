@@ -480,6 +480,12 @@ def create_app() -> FastAPI:
 
         app.mount("/mcp/", route_surface(ROUTE_SURFACE)(mcp_app))
 
+        # Codex's hook events arrive there too, as calls of a tool no list shows.
+        from aiteam.api.codex_turns import CodexTurns
+        from aiteam.mcp.server import hook_channel
+
+        hook_channel.serve(CodexTurns(app).answer)
+
     # Mount Dashboard static files (must be after API routes to avoid intercepting /api/*)
     _project_root = Path(__file__).resolve().parent.parent.parent.parent
     _dist_dir = pick_dashboard_dist(_project_root, os.environ.get("CLAUDE_PLUGIN_ROOT", ""))

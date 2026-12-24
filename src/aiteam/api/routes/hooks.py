@@ -9,13 +9,11 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field
 
 from aiteam.api import (
     background_jobs,
@@ -31,6 +29,7 @@ from aiteam.api.account_monitor_lifecycle import get_usage_recorder
 from aiteam.api.contract import declared_answer
 from aiteam.api.deps import get_hook_translator, get_repository
 from aiteam.api.hook_copies import HookEntry
+from aiteam.api.hook_ingest import HookEventPayload, counted
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
 from aiteam.api.middleware import database_slot, note_hook_ingest, when_out
 from aiteam.api.turns import denial
@@ -41,7 +40,6 @@ from aiteam.services.codex_usage_recorder import CodexUsageRecorder
 from aiteam.services.tool_guard.verdicts import Limit
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
-from aiteam.text_safety import clean_text
 from aiteam.types import ClaudeHookOutput, HarnessId, HookEventAnswer, RouteSurface, SurrogateTolerantBody
 
 logger = logging.getLogger(__name__)
@@ -53,55 +51,6 @@ ROUTE_SURFACE = RouteSurface.session()
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
-
-
-class HookEventPayload(SurrogateTolerantBody):
-    """Claude Code Hook event payload schema."""
-
-    hook_event_name: str = Field(default="", max_length=50)
-    session_id: str = Field(default="", max_length=200)
-    agent_id: str = Field(default="", max_length=200)
-    agent_type: str = Field(default="", max_length=200)
-    tool_name: str = Field(default="", max_length=100)
-    tool_input: dict = Field(default_factory=dict)
-    tool_output: dict = Field(default_factory=dict)
-    cwd: str = Field(default="", max_length=4096)
-    cc_team_name: str = Field(default="", max_length=200)
-
-    model_config = ConfigDict(extra="allow")
-
-    @model_validator(mode="after")
-    def _clean_names(self) -> HookEventPayload:
-        """The names the host hands over, cleaned once, here, with the single-line rule.
-
-        An agent name or team name is stored and then looked up by name again (the
-        next SubagentStart, SubagentStop, whoami, meeting and memo attribution). The
-        API's own write routes clean names on the way in, so the hook entry must too,
-        and before anything else reads the payload: a lookup that compared a raw
-        name with a cleaned one would miss and create a duplicate row.
-        """
-        self.agent_type = clean_text(self.agent_type)
-        self.cc_team_name = clean_text(self.cc_team_name)
-        extra = self.model_extra if self.model_extra is not None else {}
-        for key in ("teammate_name", "team_name"):  # TeammateIdle names the agent and team
-            if isinstance(extra.get(key), str):
-                extra[key] = clean_text(extra[key])
-        observation = extra.get("codex_observation")
-        if isinstance(observation, dict):
-            cleaned = dict(observation)
-            for key in ("agent_name", "agent_role"):
-                if isinstance(cleaned.get(key), str):
-                    cleaned[key] = clean_text(cleaned[key])
-            extra["codex_observation"] = cleaned
-        return self
-
-    def event(self) -> dict:
-        """The event as the translator takes it.
-
-        A tool_input the host left out stays out: "no arguments seen" is not "called
-        with none" (a channel_identity completion then settles from its start's).
-        """
-        return self.model_dump(exclude=None if "tool_input" in self.model_fields_set else {"tool_input"})
 
 
 class DiagnoseDenialRequest(SurrogateTolerantBody):
@@ -235,7 +184,7 @@ async def receive_claude_code_hook(
     if event_name == cc_tool_guard.EVENT:
         answer = await _before_a_tool(payload, request, translator)
     else:
-        with _counted("database"):
+        with counted("database"):
             async with database_slot(request):
                 answer = await _received(payload, request, translator, repo)
     return await _answered(request, event_name, answer)
@@ -263,7 +212,7 @@ async def _before_a_tool(payload: dict, request: Request, translator: HookTransl
         recording = asyncio.create_task(_record(payload, request, translator, folder))
         _recording.add(recording)  # it may outlive this request, and the loop keeps no hold of it
         recording.add_done_callback(_recording.discard)
-        with _counted("tool guard"):
+        with counted("tool guard"):
             answer = await cc_tool_guard.answer(payload, request.app)
     if answer.refused is None:
         await asyncio.wait({recording}, timeout=max(0.0, arrived + _RECORD_WAIT_S - loop.time()))
@@ -271,7 +220,7 @@ async def _before_a_tool(payload: dict, request: Request, translator: HookTransl
 
 
 async def _record(payload: dict, request: Request, translator: HookTranslator, folder: Path | None) -> None:
-    with _counted(payload["hook_event_name"]):
+    with counted(payload["hook_event_name"]):
         async with database_slot(request):
             await _take(payload, translator, folder)
 
@@ -291,19 +240,19 @@ async def _received(payload: dict, request: Request, translator: HookTranslator,
     folder = await hook_ingest.folder_of(payload)
     answer, taken = Answer(), None
     with cc_config_scope.bound(folder):
-        with _counted(event_name):
+        with counted(event_name):
             if event_name in cc_turns.UNRECORDED:
                 await cc_config_scope.keep(payload.get("session_id"),
                                            cc_config_scope.folder_of_transcript(payload.get("transcript_path")))
             else:
                 taken = await _take(payload, translator, folder)
         if taken is not hook_ingest.COPY:
-            with _counted(f"{event_name} answer"):
+            with counted(f"{event_name} answer"):
                 answer = await cc_turns.answer(payload, await request.body(), folder, repo)
             if event_name == "PostToolUse":
-                with _counted("watermark"):
+                with counted("watermark"):
                     answer = Answer(await cc_tool_followups.watermark(payload))
-                with _counted("deep review link"):
+                with counted("deep review link"):
                     await cc_tool_followups.link_deep_review(payload, request.app)
     return answer
 
@@ -321,29 +270,19 @@ async def judge_tool_call(
     payload = await _raw_payload(request)
     answer = Answer()
     if payload is not None:
-        with _counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
+        with counted("tool guard"), cc_config_scope.bound(await hook_ingest.folder_of(payload)):
             answer = await cc_tool_guard.answer(payload, request.app, Limit(workflow_reminder.HOST_S, answer_within))
     return await _answered(request, cc_tool_guard.EVENT, answer)
 
 
 async def _raw_payload(request: Request) -> dict | None:
     """The payload Claude Code sent, or None (logged and counted) when it is not one."""
-    with _counted("payload"):
+    with counted("payload"):
         payload = json.loads(await request.body())
         if isinstance(payload, dict) and isinstance(payload.get("hook_event_name"), str):
             return payload
         raise ValueError("not a hook payload: no hook_event_name")
     return None
-
-
-@contextmanager
-def _counted(step: str) -> Iterator[None]:
-    """One step of handling an event Claude Code posted: a failure is logged and counted, the next step runs."""
-    try:
-        yield
-    except Exception:  # noqa: BLE001 - the tool call must not wait for or report OS trouble
-        total = note_hook_ingest("failed")
-        logger.exception("Claude Code hook: %s failed (total %d)", step, total)
 
 
 @router.post("/diagnose_denial", response_model=DiagnoseDenialResponse)
