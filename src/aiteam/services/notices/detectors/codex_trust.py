@@ -13,7 +13,8 @@ Algorithm evidence: local official openai/codex checkout at
 
 These paths are relative to codex-rs/. On codex-cli 0.158.0 the trusted_hash
 Codex wrote after "Trust all" matched ``trusted_hash`` byte for byte (2/2,
-report 9ce574f1), for commands; for mcp_tool the source is the only evidence.
+report 9ce574f1), for commands. On 0.180.0 the ``currentHash`` its app-server lists
+(``hooks/list``) matched for every handler of both forms OS registers (7/7 and 9/9).
 This is deliberately NOT the project's
 hook-trust.lock hash. Unsupported declarations use only the documented weak
 signal, and can never clear or downgrade a previously confirmed trust issue.
