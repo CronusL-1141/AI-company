@@ -369,8 +369,8 @@ def plan_registration(repo_root: Path, home: Path, executable: Path, document: d
     """(hooks.json with this distribution's registration, why Codex is not calling the service itself).
 
     ``server``: the OS entry of config.toml as the installation leaves it.
-    ``replacing_service``: the running service gives way to this distribution's, so
-    what it answers now does not matter. Nothing is asked when nothing would change.
+    ``replacing_service``: the service gives way to this distribution's, so what
+    answers now or would start next does not matter. Nothing is asked when nothing would change.
     """
     install_dir = home / "hooks" / OBSERVER_DIRNAME
     calls = service_calls(repo_root)
@@ -382,22 +382,50 @@ def plan_registration(repo_root: Path, home: Path, executable: Path, document: d
     minimum = _surface(repo_root).CODEX_MIN_VERSION
     if calling == document:
         return calling, ()
-    blocker = _call_blocker(home, server, minimum, calls.TOOL, ask_service=not replacing_service)
+    blocker = _call_blocker(home, server, minimum, calls.TOOL)
+    if blocker is None and not replacing_service:
+        blocker = _service_blocker(repo_root, executable, server["url"], calls.TOOL, package=package)
     if blocker is None:
         return calling, ()
     return (_merge_hooks(document, commands, install_dir),
             _readiness.explain(blocker, minimum=minimum, tool=calls.TOOL))
 
 
-def _call_blocker(home: Path, server: dict[str, Any], minimum: str, tool: str, *, ask_service: bool) -> Any:
-    """What keeps Codex from calling the service itself here (codex_hook_readiness.Blocker), or None."""
+def _call_blocker(home: Path, server: dict[str, Any], minimum: str, tool: str) -> Any:
+    """What keeps Codex from calling a service itself here (codex_hook_readiness.Blocker), or None."""
     try:
         url = _local_api(server.get("url") or "")
     except (RuntimeError, ValueError):  # none, or not on this machine
         url = ""
-    blocker = (_readiness.connection({**server, "url": url}, tool, http_supported=os.name == "posix")
-               or _readiness.codex_versions(_paths.codex_state_db_path(home), minimum, time.time()))
-    return blocker or (_readiness.service(url, tool, _paths.open_api) if ask_service else None)
+    return (_readiness.connection({**server, "url": url}, tool, http_supported=os.name == "posix")
+            or _readiness.codex_versions(_paths.codex_state_db_path(home), minimum, time.time()))
+
+
+def _service_blocker(repo_root: Path, executable: Path, url: str, tool: str, *, package: bool) -> Any:
+    """What keeps the service from answering the calls, now or from its next start on, or None.
+
+    The next start is asked about first: while another installation provides it, a restart changes nothing.
+    """
+    from aiteam.paths import DataDirMissing
+
+    try:
+        from aiteam.runtime import provider
+        from aiteam.runtime.registry import selected_db
+        from aiteam.types import RuntimeProvider
+
+        here = None if package else RuntimeProvider(kind="source", code_root=str(repo_root / "src"),
+                                                    python=str(executable))
+        code = Path(provider.select(selected_db(), fallback=here).code_root)
+    except DataDirMissing:  # nothing has provided the service here yet
+        pass
+    except (ImportError, RuntimeError) as error:  # this Python lacks OS's dependencies, or a RuntimeConflict
+        return _readiness.Blocker(_readiness.UNSETTLED_INSTALLATION, detail=str(error))
+    else:
+        if not (code / "aiteam" / CALLS_SOURCE).is_file():
+            command = ("aiteam-app desktop switch --to package" if package else
+                       shlex.join(["aiteam", "service", "restart", "--source-root", str(repo_root)]))
+            return _readiness.Blocker(_readiness.OTHER_INSTALLATION, detail=command)
+    return _readiness.service(_local_api(url), tool, _paths.open_api)
 
 
 def _backup(root: Path, path: Path) -> Path | None:

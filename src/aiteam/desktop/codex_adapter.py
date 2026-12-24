@@ -59,6 +59,14 @@ def _receipt(root: Path, *, follow: bool = False) -> dict:
     return receipt
 
 
+def _recorded_receipt(raw: bytes | None) -> dict:
+    """The receipt as the recovery record has it; empty when there was none then."""
+    receipt, problem = codex_receipt.parse(raw) if raw is not None else ({}, "")
+    if problem:
+        raise PackageError("codex_state_invalid", "本机恢复记录中的 Codex 安装回执无效。")
+    return receipt
+
+
 def _from_source(receipt: dict) -> dict:
     if receipt and receipt.get("provider", "source") == "source":
         return {"root": receipt.get("repo_root"), "python": receipt.get("python"),
@@ -278,22 +286,20 @@ def _connect(target: AdapterTarget, state: dict, policy: dict, *,
     manifest, (text, server), receipt = _read(root, MANIFEST), _configuration(root, follow=True), _receipt(root)
     active = state.get("active", [])
     if repairing and not receipt:
-        prior = codex_transaction.recorded_file(active, RECEIPT)
-        if prior is not None:
-            receipt, reason = codex_receipt.parse(prior)
-            if reason:
-                raise PackageError("codex_state_invalid", "本机恢复记录中的 Codex 安装回执无效。")
+        receipt = _recorded_receipt(codex_transaction.recorded_file(active, RECEIPT))
     if receipt.get("provider") == "package" and not active:
         raise PackageError("codex_desktop_receipt_missing", "此 Codex 根缺少可验证的桌面接入前值，请先恢复接入记录。")
     codex_transaction.check_active(root, manifest, server, active, repairing=repairing)
     executable = _usable_executable(target)
-    prior = _old_manifest(policy, target, receipt)
+    base, earlier, later = ((manifest, active, []) if _answers_calls(policy, target)
+                            else codex_transaction.before_calls(manifest, active))
+    # What is taken back to an earlier step runs the commands of that step's receipt.
+    then = _recorded_receipt(codex_transaction.restored_file(root, later, RECEIPT)) if later else receipt
+    prior = _old_manifest(policy, target, then)
     mcp, helper, metadata, transport, kept = _mcp_plan(policy, target, receipt, server, executable)
     if mcp:
         _read(root, CONFIG, follow=False)
         policy["edit_mcp_config"](text, {key: edit["after"] for key, edit in mcp.items()}, set())
-    base, earlier, later = ((manifest, active, []) if _answers_calls(policy, target)
-                            else codex_transaction.before_calls(manifest, active))
     registration, registered, why = _registration(
         policy, target, base, {**server, **{key: edit["after"] for key, edit in mcp.items()}}, prior)
     if not _answers_calls(policy, target) and codex_registration.has_calls(

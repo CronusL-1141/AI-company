@@ -25,6 +25,7 @@ from aiteam.desktop import adapters, codex_registration, layout, program_state, 
 from aiteam.desktop.adapter_state import read_state
 from aiteam.desktop.codex_adapter import execute, unswitched
 from aiteam.mcp import codex_hooks
+from aiteam.runtime import provider, registry
 from aiteam.services.notices.detectors import codex_trust
 from aiteam.types import (
     AdapterOperation,
@@ -152,11 +153,39 @@ def test_several_releases_on_a_connection_are_taken_back_to_the_one_before_the_c
     assert hooks(old) == {"hooks": {"Stop": [{"hooks": []}, THEIRS]}}
 
 
-def _source_install_with_a_group_of_its_own(released: Path, target: AdapterTarget) -> None:
-    """v1.19.0 from a checkout, where the user keeps the second command of a session's start in a group of its
-    own, with a hook of theirs behind it. The calls make that command redundant."""
+def _source_install(released: Path, target: AdapterTarget) -> None:
+    """v1.19.0 from a checkout, by its own installer."""
     subprocess.run([sys.executable, "-B", str(released / "scripts/codex_adapter.py"), "install", "--codex-home",
                     str(target.root), "--api-url", target.api_url], check=True, capture_output=True, timeout=60)
+
+
+@pytest.mark.parametrize("destination", ["checkout", "earlier-program"])
+def test_a_checkout_taken_over_and_switched_at_once_can_be_gone_back_from(
+        new: AdapterTarget, old: AdapterTarget, released: Path, destination: str) -> None:
+    """One edit changed the commands to the program's and then to calls, and is taken back whole."""
+    _source_install(released, new)
+    before, approved = _file(new), _approve(new)
+    _select(new, "one")
+    apply(new, "connect", "take-over")
+    assert _called(new) == set(codex_hooks.EVENTS)
+    if destination == "checkout":
+        back = new.model_copy(update={"source_root": released, "source_python": Path(sys.executable)})
+        apply(back, "connect", "back")
+        assert _file(back) == before and not _asks_again(back, approved)
+    else:
+        back = old
+        apply(back, "connect", "back")
+        commands = [handler["command"] for handler in handlers(hooks(back)).values()]
+        assert len(commands) == 9 and all("aiteam-host" in command for command in commands)
+    assert not _called(back) and execute(back, "status").ok
+    apply(back, "disconnect", "leave")
+    assert _file(back) == before
+
+
+def _source_install_with_a_group_of_its_own(released: Path, target: AdapterTarget) -> None:
+    """Where the user keeps the second command of a session's start in a group of its own, with a hook of
+    theirs behind it. The calls make that command redundant."""
+    _source_install(released, target)
     document = hooks(target)
     telemetry = document["hooks"]["SessionStart"][0]["hooks"].pop()
     assert "send_event_codex.py" in telemetry["command"]
@@ -294,6 +323,25 @@ def test_the_running_service_decides_unless_it_is_being_replaced(new: AdapterTar
         assert _file(here) == first
     apply(here, "repair", "service-stopped")
     assert _called(here) == set(codex_hooks.EVENTS) and not unswitched(here)
+
+
+def _provides_the_service(source: RuntimeProvider) -> None:
+    registry.save(registry.selected_db(), RuntimeStatus(ok=True, state="stopped", provider=source))
+
+
+def test_an_older_checkout_that_starts_the_service_keeps_the_commands_until_the_program_replaces_it(
+        new: AdapterTarget, released: Path) -> None:
+    _provides_the_service(RuntimeProvider(kind="source", code_root=str(released / "src"), python=sys.executable))
+    assert "aiteam-app desktop switch --to package" in _said(new, "connect")
+    assert not _called(new)
+    codex_program.add_version(new.program_root, "another")
+    _select(new, "another")  # replaced: this version is not the selected one
+    assert "Codex Hook 注册" in execute(new, "repair").changes
+    _select(new, "one")
+    assert "Codex Hook 注册" not in execute(new, "repair").changes
+    _provides_the_service(provider.current())
+    apply(new, "repair", "switched")
+    assert _called(new) == set(codex_hooks.EVENTS)
 
 
 def _program_change(target: AdapterTarget) -> DesktopOperation:

@@ -1,9 +1,10 @@
 """Whether Codex can call the service itself at its hook events here, and what to tell the user when not.
 
 What a call needs: every Codex that reads this hooks.json knows such a handler, Codex reaches the
-service over HTTP, the user's own tool lists let the call through, and the service that runs answers
-it. Each question returns what stands in the way, or None. The registration is changed only when
-nothing does; ``explain`` is the line the user reads otherwise.
+service over HTTP, the user's own tool lists let the call through, and the service answers it: the one
+that runs, and the one that starts next, which the installers ask the runtime about. Each question
+returns what stands in the way, or None. The registration is changed only when nothing does;
+``explain`` is the line the user reads otherwise.
 
 Standard library only, and no name or path of its own: the installers pass the version, the tool and
 the file they mean. Codex's state database is opened for reading only; one that cannot be read leaves
@@ -34,6 +35,8 @@ UNSUPPORTED_SYSTEM = "unsupported_system"
 TOOL_NOT_ENABLED = "tool_not_enabled"
 TOOL_DISABLED = "tool_disabled"
 OLD_SERVICE = "old_service"
+OTHER_INSTALLATION = "other_installation"          # one older than the calls starts the service next
+UNSETTLED_INSTALLATION = "unsettled_installation"  # which one does cannot be told
 SILENT_SERVICE = "silent_service"
 
 # An older Codex not opened for this long does not hold the change up.
@@ -50,6 +53,7 @@ class Blocker(NamedTuple):
     newer: str = ""      # the one used beside it
     last_used: str = ""  # local date of the older one's last session
     path: str = ""       # the file that could not be read
+    detail: str = ""     # what the line quotes: the command to run, or the error
 
 
 def codex_versions(state_db: Path, minimum: str, now: float) -> Blocker | None:
@@ -115,7 +119,7 @@ def connection(server: dict, tool: str, *, http_supported: bool) -> Blocker | No
 
 
 def service(url: str, tool: str, open_url: Callable) -> Blocker | None:
-    """Whether the service at ``url`` answers ``tool``. One that is not running starts with the new code.
+    """Whether the service at ``url`` answers ``tool``. One that is not running has nothing against it.
 
     ``open_url``: how a request reaches this machine's API (hook_core.open_api).
     """
@@ -179,6 +183,18 @@ _LINES = {
         "请先重启 AI Team OS 服务，再运行一次更新。",
         "The AI Team OS service that is running is still the old version and cannot answer the new hook "
         "registration. Only the files were updated. Restart the AI Team OS service, then run the update again."),
+    OTHER_INSTALLATION: (
+        "下次启动 AI Team OS 服务的是另一份安装，它答不了新的 hook 注册（运行 aiteam service status 能看到启动来源）。"
+        "这次只更新了文件，没有改 hook 注册。请先更新那份安装，或者运行 {detail} 改由这份安装提供服务，"
+        "再运行一次更新。",
+        "Another installation starts the AI Team OS service next, and it cannot answer the new hook registration "
+        "(aiteam service status shows which one). Only the files were updated. Update that installation, or run "
+        "{detail} to have this one provide the service, then run the update again."),
+    UNSETTLED_INSTALLATION: (
+        "定不下来下次由哪份安装启动 AI Team OS 服务（{detail}）。这次只更新了文件，没有改 hook 注册。"
+        "请先处理好括号里的问题，再运行一次更新。",
+        "Which installation starts the AI Team OS service next could not be told ({detail}). Only the files were "
+        "updated. Settle that first, then run the update again."),
     SILENT_SERVICE: (
         "AI Team OS 服务在运行，但没有回答它能不能接新的 hook 注册。这次只更新了文件，没有改 hook 注册。"
         "请等它空下来或重启它，再运行一次更新。",
