@@ -411,7 +411,8 @@ def _decisions(world: World) -> list[tuple]:
 async def test_a_meeting_and_a_task_handed_out_are_told_once_whatever_events_came(world, came):
     """They are told of as the call starts; Codex names OS's tools in its own way."""
     calls = [mcp("exec-1", tool="meeting_create", arguments={"topic": "批 6", "participants": ["a"]}),
-             mcp("exec-2", tool="task_run", arguments={"title": "修补账", "agent_name": "fixer"})]
+             mcp("exec-2", tool="task_run", arguments={"team_id": "t-1", "description": "补上缺的调用",
+                                                       "title": "修补账", "assigned_to": "fixer"})]
     unknown = came == "before-its-caller-is-known"
     session = world.codex().begin() if unknown else await _began(world)
     for call in calls:

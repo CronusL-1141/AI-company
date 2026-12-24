@@ -31,13 +31,15 @@
 - 用过这个配置目录的 Codex 都认识这种注册（最低版本是 `surface.py` 的 `CODEX_MIN_VERSION`）。版本从 Codex 自己的
   会话记录里读。30 天内开过会话的旧版本会挡住，用新版开过一次会话就放行；两个版本来回用的，
   旧的那个最后一次会话之后，要用新版在 3 个不同的日子开过会话。会话记录读不出来按「不知道」处理，不改；
-- OS 的 MCP 是通过 HTTP 接上本机服务的。只接了 hook、仍走 stdio，或在 Windows 上，都保留命令；
+- OS 的 MCP 是通过 HTTP 接上本机服务的。仍走 stdio，或在 Windows 上，都保留命令；
+- 这条 MCP 连接归这份安装管。用 `--hooks-only` 只更新 hook 时，连接可能通向另一份安装的服务，所以保留命令；
+  用 `--no-hooks-only` 再更新一次，连接和注册会一起换；
 - `config.toml` 里 OS 的 `enabled_tools`、`disabled_tools` 没有挡住 `os_hook_event`。安装器不改这两份名单；
 - 运行中的服务会答这个工具（`/api/mcp/http-readiness` 的 `hook_tool` 字段）。服务还是旧进程时只更新文件，
   提示先重启服务、再运行一次更新；
 - 下次启动服务的那份安装也会答。由谁启动看数据库登记的来源（`src/aiteam/runtime/provider.py` 的 `select`），
   不一定是正在更新的这份；桌面版查的是它安装时选定的那份数据库。是另一份旧安装时只更新文件，提示更新那份安装，
-  或用提示里的命令换成这份（对方是桌面版时用 `aiteam-app desktop switch`，否则用 `aiteam service restart --source-root`），
+  或用提示里的命令换成这份（对方是桌面版时用 `aiteam-app desktop switch`，提示里写的是它的完整路径；否则用 `aiteam service restart --source-root`），
   再运行一次更新。定不下来由谁启动时也只更新文件，提示里带原因。
 
 已经改用直接调用的安装，后来某一条不满足了也不会被改回命令。旧脚本留在原处，升级前就开着的会话还在用它们。

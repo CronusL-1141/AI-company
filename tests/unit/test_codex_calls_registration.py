@@ -304,7 +304,8 @@ def test_a_checkout_does_not_take_over_from_the_desktop_app_by_the_command_that_
     _registers(RuntimeProvider(kind="desktop", code_root=str(code), python=str(python)))
     codex.update()
     said = capsys.readouterr().out
-    assert shlex.join(["aiteam-app", "desktop", "switch", "--to", "source", "--root", str(ROOT)]) in said
+    app = tmp_path.resolve() / "program/aiteam-app"  # not on PATH by itself
+    assert shlex.join([str(app), "desktop", "switch", "--to", "source", "--root", str(ROOT)]) in said
     assert "service restart" not in said and not codex.called()
 
 
@@ -365,9 +366,11 @@ def _user_lists(line: str):
     (_in_turns, False, ("0.180.0 和 0.147.0，0.147.0 最后一次开会话是", "0.180.0 and 0.147.0")),
     (_unreadable, False, ("读不出 Codex 的会话记录", "record of sessions")),
     (None, True, ("没有通过 HTTP 接上本机 OS 的 MCP", "over HTTP")),
+    (_user_lists(""), True, ("加上 --no-hooks-only 再更新一次", "once more with --no-hooks-only")),
     (_user_lists('enabled_tools = ["task_list_project"]'), False, ("设了 enabled_tools", "sets enabled_tools")),
     (_user_lists('disabled_tools = ["os_hook_event"]'), False, ("设了 disabled_tools", "sets disabled_tools")),
-], ids=["codex-too-old", "two-codex-in-turns", "sessions-unreadable", "hooks-only", "enabled-tools", "disabled-tools"])
+], ids=["codex-too-old", "two-codex-in-turns", "sessions-unreadable", "hooks-only", "connection-kept", "enabled-tools",
+        "disabled-tools"])
 @pytest.mark.parametrize("installed", [False, True], ids=["new-install", "update"])
 def test_where_codex_cannot_call_the_service_the_commands_stay(
         codex: Installer, capsys: pytest.CaptureFixture, prepare, hooks_only: bool, says, installed: bool) -> None:
@@ -387,6 +390,21 @@ def test_where_codex_cannot_call_the_service_the_commands_stay(
         now = tomllib.loads(user_config.read_text(encoding="utf-8"))["mcp_servers"]["ai-team-os"]
         for key in ("enabled_tools", "disabled_tools"):
             assert now.get(key) == settings.get("mcp_servers", {}).get("ai-team-os", {}).get(key)
+
+
+def test_hooks_alone_keep_the_commands_until_the_connection_is_taken_over_too(
+        codex: Installer, capsys: pytest.CaptureFixture) -> None:
+    """The connection that is kept may lead to a service of another installation, one that cannot be called."""
+    def run(command: str, *mode: str) -> str:
+        assert codex.rules.main([command, *mode, "--codex-home", str(codex.home)]) == 0
+        return capsys.readouterr().out
+
+    _user_lists("")(codex)
+    run("install", "--hooks-only")
+    for command in ("status", "update"):  # neither says there is something to repair
+        assert "--no-hooks-only" in run(command) and not codex.called()
+    run("update", "--no-hooks-only")
+    assert codex.called() == sorted(codex_hooks.EVENTS)
 
 
 def test_a_call_registered_already_stays_whatever_answers_now(codex: Installer) -> None:

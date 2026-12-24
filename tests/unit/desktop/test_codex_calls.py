@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -325,6 +327,15 @@ def test_the_running_service_decides_unless_it_is_being_replaced(new: AdapterTar
     assert _called(here) == set(codex_hooks.EVENTS) and not unswitched(here)
 
 
+def _takes_over(target: AdapterTarget) -> str:
+    """The command to type; the program's folder is not on PATH by itself."""
+    return shlex.join([str(target.program_root / "aiteam-app"), "desktop", "switch", "--to", "package"])
+
+
+def _connection(target: AdapterTarget) -> dict:
+    return tomllib.loads((target.root / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]["ai-team-os"]
+
+
 def _provides_the_service(source: RuntimeProvider) -> None:
     registry.save(registry.selected_db(), RuntimeStatus(ok=True, state="stopped", provider=source))
 
@@ -332,7 +343,7 @@ def _provides_the_service(source: RuntimeProvider) -> None:
 def test_an_older_checkout_that_starts_the_service_keeps_the_commands_until_the_program_replaces_it(
         new: AdapterTarget, released: Path) -> None:
     _provides_the_service(RuntimeProvider(kind="source", code_root=str(released / "src"), python=sys.executable))
-    assert "aiteam-app desktop switch --to package" in _said(new, "connect")
+    assert _takes_over(new) in _said(new, "connect")
     assert not _called(new)
     codex_program.add_version(new.program_root, "another")
     _select(new, "another")  # replaced: this version is not the selected one
@@ -353,7 +364,38 @@ def test_the_data_the_program_was_installed_for_says_which_installation_starts_t
     with monkeypatch.context() as patch:
         patch.setenv("AITEAM_DB_PATH", str(chosen))
         _provides_the_service(RuntimeProvider(kind="source", code_root=str(released / "src"), python=sys.executable))
-    assert "aiteam-app desktop switch --to package" in _said(new, "connect") and not _called(new)
+    assert _takes_over(new) in _said(new, "connect") and not _called(new)
+
+
+def test_a_connection_that_stays_the_checkouts_keeps_the_commands(
+        new: AdapterTarget, released: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its service has the data of the checkout, where another installation may start it; the program knows its own."""
+    _source_install(released, new)
+    server = _connection(new)
+    _provides_the_service(RuntimeProvider(kind="source", code_root=str(released / "src"), python=sys.executable))
+    chosen = tmp_path / "chosen data/aiteam.db"
+    chosen.parent.mkdir()
+    codex_program.bind(new.program_root, chosen)
+    with monkeypatch.context() as patch:
+        patch.setenv("AITEAM_DB_PATH", str(chosen))
+        _provides_the_service(provider.current())
+    hooks_alone = new.model_copy(update={"hooks_only": True})
+    said = _said(hooks_alone, "hooks-alone")
+    assert not _called(new) and _connection(new) == server
+    assert unswitched(hooks_alone) in said and "没有动已有的 MCP 连接" in said
+    apply(new, "connect", "all")
+    assert _called(new) == set(codex_hooks.EVENTS) and _connection(new) != server
+
+
+def test_a_checkout_that_takes_the_connection_over_from_an_earlier_program_is_called(
+        new: AdapterTarget, old: AdapterTarget) -> None:
+    apply(old, "connect", "connect")
+    assert not _called(old)
+    _select(new, "one")
+    checkout = new.model_copy(update={"source_root": codex_program.ROOT, "source_python": Path(sys.executable)})
+    apply(checkout, "connect", "back")
+    assert _called(checkout) == set(codex_hooks.EVENTS) and not unswitched(checkout)
+    assert "aiteam-host" not in _file(checkout).decode() + _connection(checkout)["http_headers_helper"]
 
 
 def _program_change(target: AdapterTarget) -> DesktopOperation:

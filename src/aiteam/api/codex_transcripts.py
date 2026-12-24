@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -58,7 +58,8 @@ class CodexTranscripts:
         homes = {paths.codex_home(), *map(Path, await self._repo.list_codex_homes())}
 
         def list_them() -> list[Path]:
-            found = set().union(*map(_session_files, homes))
+            folders = set().union(*(_look(journal_directories, home) for home in homes))  # accounts may share one
+            found = set().union(*(_look(_session_files, folder) for folder in folders))
             return sorted(found, key=lambda path: path.name)  # named after when its thread started
 
         return await asyncio.to_thread(list_them)
@@ -128,13 +129,17 @@ class CodexTranscript:
             harness_version=self._head.cli_version, last_active_at=parse_utc(batch.starts[-1].at))
 
 
-def _session_files(home: Path) -> set[Path]:
-    """Every session file of a Codex home; none of one that cannot be read, which costs the other homes nothing."""
+def _look(find: Callable[[Path], Iterable[Path]], place: Path) -> set[Path]:
+    """What is found there; nothing where it cannot be read, which costs the other places nothing."""
     try:
-        return {path for folder in journal_directories(home) for path in folder.rglob("rollout-*.jsonl")}
+        return set(find(place))
     except OSError:
-        logger.warning("could not look for the session files of the Codex home %s", home, exc_info=True)
+        logger.warning("could not look for Codex session files in %s", place, exc_info=True)
         return set()
+
+
+def _session_files(folder: Path) -> Iterable[Path]:
+    return folder.rglob("rollout-*.jsonl")
 
 
 def _is_codex(agent: Agent) -> bool:

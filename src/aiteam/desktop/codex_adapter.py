@@ -233,12 +233,21 @@ def _usable_executable(target: AdapterTarget) -> Path:
     return executable
 
 
-def _calling(policy: dict, target: AdapterTarget, document: dict, server: dict) -> tuple[dict, str]:
+def _connection_kept(target: AdapterTarget, server: dict, receipt: dict) -> bool:
+    """Whether the MCP entry is not of this target's installation, which then does not know the service behind it."""
+    helper = server.get("http_headers_helper")
+    if not helper or helper != receipt.get("mcp_installed", {}).get("http_headers_helper"):
+        return True
+    host = hook_versions.command_line([str(layout.executable(target.program_root, "aiteam-host")), "http-headers"])
+    return helper.startswith(host) != (target.provider == "package")
+
+
+def _calling(policy: dict, target: AdapterTarget, document: dict, server: dict, receipt: dict) -> tuple[dict, str]:
     """(the registration with Codex calling the service where it can, why it cannot here)."""
     package = target.provider == "package"
     document, why = policy["plan_registration"](
         target.materials, target.root, _executable(target), document, server, package=package,
-        replacing_service=_replacing_service(target),
+        connection_kept=_connection_kept(target, server, receipt), replacing_service=_replacing_service(target),
         database=install.database_path(target.program_root) if package else None)
     return document, why[0] if why else ""
 
@@ -253,17 +262,19 @@ def unswitched(target: AdapterTarget) -> str:
         if not _answers_calls(policy, target):
             return ""
         document = codex_transaction.manifest_document(_read(target.root, MANIFEST, follow=True))
-        return _calling(policy, target, document, _configuration(target.root, follow=True)[1])[1]
+        return _calling(policy, target, document, _configuration(target.root, follow=True)[1],
+                        _receipt(target.root, follow=True))[1]
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Why Codex's hooks of %s still start processes could not be told: %s", target.root, exc)
         return ""
 
 
-def _registration(policy: dict, target: AdapterTarget, manifest: bytes | None, server: dict,
+def _registration(policy: dict, target: AdapterTarget, manifest: bytes | None, server: dict, receipt: dict,
                   prior: dict) -> tuple[bytes | None, set[str], str]:
     """(the registration file for this target, the OS scripts it ran so far, why it stays with commands).
 
-    ``manifest``: the file to start from. ``server``: the MCP entry as the operation leaves it.
+    ``manifest``: the file to start from. ``server``, ``receipt``: the MCP entry and the record of it, as the
+    operation leaves them.
     """
     document = codex_transaction.manifest_document(manifest)
     desired = policy["installed_manifest"](target.materials, target.root, _executable(target),
@@ -272,7 +283,7 @@ def _registration(policy: dict, target: AdapterTarget, manifest: bytes | None, s
     changes, registered = codex_registration.plan(document, desired, prior, target.root / OBSERVER, append=not answers)
     document, why = codex_registration.apply(document, changes, forward=True), ""
     if answers:
-        document, why = _calling(policy, target, document, server)
+        document, why = _calling(policy, target, document, server, receipt)
     return codex_transaction.manifest_bytes(manifest, document), registered, why
 
 
@@ -303,7 +314,7 @@ def _connect(target: AdapterTarget, state: dict, policy: dict, *,
         _read(root, CONFIG, follow=False)
         policy["edit_mcp_config"](text, {key: edit["after"] for key, edit in mcp.items()}, set())
     registration, registered, why = _registration(
-        policy, target, base, {**server, **{key: edit["after"] for key, edit in mcp.items()}}, prior)
+        policy, target, base, {**server, **{key: edit["after"] for key, edit in mcp.items()}}, metadata, prior)
     if not _answers_calls(policy, target) and codex_registration.has_calls(
             codex_transaction.manifest_document(registration)):
         kept.append("hooks.json 里还有由 Codex 直接调用服务的注册，这个版本的服务答不了，每次工具调用会多出两段红字。"

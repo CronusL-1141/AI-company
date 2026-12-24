@@ -32,6 +32,7 @@ MIXED_CODEX = "mixed_codex"        # one below it, beside one that is not
 UNKNOWN_CODEX = "unknown_codex"    # its record of sessions cannot be read
 NO_HTTP_MCP = "no_http_mcp"
 UNSUPPORTED_SYSTEM = "unsupported_system"
+KEPT_CONNECTION = "kept_connection"  # the installation leaves the MCP entry it found as it is
 TOOL_NOT_ENABLED = "tool_not_enabled"
 TOOL_DISABLED = "tool_disabled"
 OLD_SERVICE = "old_service"
@@ -166,6 +167,13 @@ _LINES = {
         "OS 在这个系统上还不能通过 HTTP 接上 Codex，hook 照旧每次起进程，记录照常。不用做什么。",
         "OS cannot connect to Codex over HTTP on this system yet, so hooks keep starting a process each and "
         "recording goes on. Nothing to do."),
+    KEPT_CONNECTION: (
+        "这次只更新 hook，没有动已有的 MCP 连接，所以 hook 照旧每次起进程，记录照常。想换成不起进程的做法，"
+        "要让这份安装一并管理 MCP 连接：源码安装加上 --no-hooks-only 再更新一次，桌面版不带 --hooks-only 再接入一次。",
+        "Only the hooks were updated and the existing MCP connection was left alone, so hooks keep starting a "
+        "process each and recording goes on. To change that, let this installation manage the MCP connection too: "
+        "from a checkout, update once more with --no-hooks-only; with the desktop app, connect once more without "
+        "--hooks-only."),
     TOOL_NOT_ENABLED: (
         "你在 config.toml 里给 OS 的 MCP 设了 enabled_tools，里面没有 {tool}，Codex 的 hook 用不了它。"
         "这次没有改你的名单，也没有改 hook 注册。请把 {tool} 加进 enabled_tools，再运行一次更新。",

@@ -365,11 +365,12 @@ def _merge_hooks(document: dict[str, Any], form: _Form, install_dir: Path) -> di
 
 def plan_registration(repo_root: Path, home: Path, executable: Path, document: dict[str, Any],
                       server: dict[str, Any], *, package: bool = False,
-                      replacing_service: bool = False,
+                      connection_kept: bool = False, replacing_service: bool = False,
                       database: Path | None = None) -> tuple[dict[str, Any], tuple[str, ...]]:
     """(hooks.json with this distribution's registration, why Codex is not calling the service itself).
 
     ``server``: the OS entry of config.toml as the installation leaves it.
+    ``connection_kept``: that entry is not this installation's, so which service it leads to is not known.
     ``replacing_service``: the service gives way to this distribution's, so what
     answers now or would start next does not matter. Nothing is asked when nothing would change.
     ``database``: the one the service has, where it is not the one this process would use.
@@ -385,6 +386,8 @@ def plan_registration(repo_root: Path, home: Path, executable: Path, document: d
     if calling == document:
         return calling, ()
     blocker = _call_blocker(home, server, minimum, calls.TOOL)
+    if blocker is None and connection_kept:
+        blocker = _readiness.Blocker(_readiness.KEPT_CONNECTION)
     if blocker is None and not replacing_service:
         blocker = _service_blocker(repo_root, executable, server["url"], calls.TOOL, package=package,
                                    database=database)
@@ -402,6 +405,12 @@ def _call_blocker(home: Path, server: dict[str, Any], minimum: str, tool: str) -
         url = ""
     return (_readiness.connection({**server, "url": url}, tool, http_supported=os.name == "posix")
             or _readiness.codex_versions(_paths.codex_state_db_path(home), minimum, time.time()))
+
+
+def _desktop_app(program_root: Path) -> str:
+    from aiteam.desktop import layout
+
+    return str(layout.executable(program_root, "aiteam-app"))
 
 
 def _service_blocker(repo_root: Path, executable: Path, url: str, tool: str, *, package: bool,
@@ -426,10 +435,12 @@ def _service_blocker(repo_root: Path, executable: Path, url: str, tool: str, *, 
         return _readiness.Blocker(_readiness.UNSETTLED_INSTALLATION, detail=str(error))
     else:
         if not (Path(next_one.code_root) / "aiteam" / CALLS_SOURCE).is_file():
+            # The app's own command by its full path: its installer promises no place on PATH.
             if package:
-                command = ["aiteam-app", "desktop", "switch", "--to", "package"]
-            elif provider.desktop_version(next_one):  # one the app keeps running is given up through the app only
-                command = ["aiteam-app", "desktop", "switch", "--to", "source", "--root", str(repo_root)]
+                command = [_desktop_app(executable.parent), "desktop", "switch", "--to", "package"]
+            elif version := provider.desktop_version(next_one):  # the app gives up one it keeps running itself
+                command = [_desktop_app(version.parent.parent), "desktop", "switch", "--to", "source",
+                           "--root", str(repo_root)]
             else:
                 command = ["aiteam", "service", "restart", "--source-root", str(repo_root)]
             return _readiness.Blocker(_readiness.OTHER_INSTALLATION, detail=shlex.join(command))
@@ -721,14 +732,18 @@ def _baseline(repo_root: Path) -> dict[str, str]:
     return values
 
 
+def _only_hooks(receipt: dict[str, Any]) -> bool:
+    """Whether the installation left the MCP entry alone. An older receipt names no mode, but MCP if it wrote it."""
+    return bool(receipt) and bool(receipt.get("hooks_only", not receipt.get("mcp_installed")))
+
+
 def _update_options(codex_home: Path, interpreter: Path | None = None, *,
                     api_url: str | None = None, runtime_dir: Path | None = None,
                     hooks_only: bool | None = None) -> dict[str, Any]:
     """Recover the installer's choices before considering ambient defaults."""
     receipt = _receipt(codex_home / "hooks" / OBSERVER_DIRNAME)
     if hooks_only is None:
-        # Older receipts did not store a mode. Only full installs recorded MCP.
-        hooks_only = bool(receipt.get("hooks_only", not bool(receipt.get("mcp_installed")))) if receipt else False
+        hooks_only = _only_hooks(receipt)
     chosen_python = interpreter or Path(receipt.get("python") or sys.executable)
     chosen_runtime = runtime_dir or (Path(receipt["runtime_dir"]) if receipt.get("runtime_dir") else None)
     chosen_url = api_url or receipt.get("mcp_installed", {}).get("url")
@@ -849,7 +864,8 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
         api_url = mcp_meta["mcp_installed"]["url"].removesuffix("/mcp/")
     config = pending.get(codex_home / "config.toml")
     server = _server(config.decode() if config is not None else _config_toml(codex_home))
-    merged, kept_commands = plan_registration(repo_root, codex_home, interpreter, document, server)
+    merged, kept_commands = plan_registration(repo_root, codex_home, interpreter, document, server,
+                                              connection_kept=hooks_only)
     registration_changed = merged != document
     agent_pending, agent_meta, agent_warnings = _agent_plan(repo_root, codex_home, receipt)
     pending.update(agent_pending)
@@ -1422,7 +1438,8 @@ def _report_orca_hooks(repo_root: Path, result: dict[str, Any], mirrors: list[Pa
     for home in mirrors:
         try:
             document, _ = _load_hooks(home)
-            missing = plan_registration(repo_root, default, Path(sys.executable), document, server)[0] != document
+            missing = plan_registration(repo_root, default, Path(sys.executable), document, server,
+                                        connection_kept=result["options"]["hooks_only"])[0] != document
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             missing = True
         if missing:
@@ -1667,8 +1684,8 @@ def _name_aside(judged: list[tuple[str, Path, str, Any]], *, kept: bool) -> None
             print(f"无法判定的{what}（读不出）{'，保留未删' if kept else ''}: {path}")
 
 
-def _registration_problems(repo_root: Path, codex_home: Path, interpreter: Path,
-                           names: tuple[str, ...]) -> tuple[list[str], list[str]]:
+def _registration_problems(repo_root: Path, codex_home: Path, interpreter: Path, names: tuple[str, ...], *,
+                           connection_kept: bool) -> tuple[list[str], list[str]]:
     """(why the registration is not the adapter's, notes); no problems when it is.
 
     hooks.json is read through ``_load_hooks``, following the user's link (reads may,
@@ -1689,7 +1706,8 @@ def _registration_problems(repo_root: Path, codex_home: Path, interpreter: Path,
         return [f"MCP 配置读不出，判断不了 hook 该怎么注册: {refused}"], []
     linked = _user_link(codex_home, codex_home / MANIFEST_NAME)
     notes = [f"注册文件是你的链接（{_managed.describe_link(linked.link)}），OS 只读不改写"] if linked else []
-    merged, kept_commands = plan_registration(repo_root, codex_home, interpreter, document, server)
+    merged, kept_commands = plan_registration(repo_root, codex_home, interpreter, document, server,
+                                              connection_kept=connection_kept)
     notes += kept_commands
     problems = [] if merged == document else [
         "注册声明不是适配器装的那一份（未登记，少了 handler，或还是每次起进程的旧写法）" + (
@@ -1733,7 +1751,8 @@ def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
         recorded_hooks.get(name), *_versions.STUB_SHA256], stub)) for name in entries]
     states = [state for _what, _path, state, _seen in hooks]
     _name_aside(hooks, kept=False)
-    problems, notes = _registration_problems(repo_root, codex_home, interpreter, files)
+    problems, notes = _registration_problems(repo_root, codex_home, interpreter, files,
+                                             connection_kept=_only_hooks(receipt))
     for line in [*notes, *problems]:
         print(line)
     chain = _versions.current(codex_home, install_dir, known=files)
