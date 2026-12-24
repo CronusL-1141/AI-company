@@ -317,7 +317,7 @@ def test_distribution_ast_matches_the_actual_installer_set():
     # production detector only parses the receipt-selected repo using AST.
     exec(compile(surface_path.read_bytes(), str(surface_path), "exec"), surface.__dict__)
     expected = frozenset((*surface.CODEX_HOOK_SCRIPTS, *surface.CODEX_SUPPORT_MODULES,
-                          "hook_core.py", "session_facts.py", "user_notice.py"))
+                          "hook_core.py", "user_notice.py"))
     entries, files = copies._distribution(surface_path, copies.file_signature(surface_path))
     assert files == expected and entries == tuple(surface.CODEX_HOOK_SCRIPTS)
 
