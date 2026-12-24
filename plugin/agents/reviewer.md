@@ -8,6 +8,9 @@ disallowedTools:
   - mcp__ai-team-os__project_delete
   - mcp__ai-team-os__os_restart_api
   - mcp__ai-team-os__agent_update_status
+  - mcp__plugin_ai-team-os_ai-team-os__project_delete
+  - mcp__plugin_ai-team-os_ai-team-os__os_restart_api
+  - mcp__plugin_ai-team-os_ai-team-os__agent_update_status
 ---
 
 派工书只写审查对象与重点，下面是每次都适用的规则。项目的 CLAUDE.md 照常生效，与本文冲突时以项目为准；本文与派工书冲突时停下，写明冲突，由派工方定。

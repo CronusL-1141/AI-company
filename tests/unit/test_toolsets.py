@@ -7,7 +7,9 @@ default 组 ≤50 硬顶、AITEAM_READONLY 剔除写工具且保留读工具、�
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from pathlib import Path
 
 import pytest
 from fastmcp import FastMCP
@@ -256,25 +258,26 @@ def test_write_tools_all_exist_in_full_registry(
     assert not ghosts, f"WRITE_TOOLS 含已不存在的工具：{ghosts}"
 
 
-def test_agent_templates_deny_no_ghost_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """plugin/agents/*.md 的 disallowedTools 不得点名已退役的工具。
+def test_agent_templates_deny_live_tools_under_both_installs_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """plugin/agents/*.md 的 disallowedTools：工具都还在，而且两种安装下的全名都写了。
 
-    frontmatter 里的 denylist 是靠手工维护的第二份工具清单，工具一退役它就烂在
-    那儿——CC 对未知工具名不报错，于是幽灵名可以一直挂着没人发现（2026-07-27
-    批 8a 实测：5 个模板全都还在拒 git_auto_commit / git_create_pr）。
+    宿主按全名比对，对不认识的名字不报错：退役的工具会一直挂着没人发现（2026-07-27 批 8a
+    实测：5 个模板全都还在拒 git_auto_commit / git_create_pr）；插件带来的服务器，工具名另有
+    前缀，只写源码安装的名字时，插件用户派出的子 agent 照样能调 project_delete（任务 d17be1ec）。
     """
-    import re
-    from pathlib import Path
-
+    plugin = Path(__file__).resolve().parents[2] / "plugin"
+    [server] = json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    name = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
     live = set(_registered_names(monkeypatch))
-    repo_root = Path(__file__).resolve().parents[2]
-    ghosts: dict[str, list[str]] = {}
-    for md in sorted((repo_root / "plugin" / "agents").glob("*.md")):
-        named = re.findall(r"^\s*-\s*mcp__ai-team-os__([\w-]+)\s*$", md.read_text(encoding="utf-8"), re.M)
-        missing = [n for n in named if n not in live]
-        if missing:
-            ghosts[md.name] = missing
-    assert not ghosts, f"agent 模板 disallowedTools 含已不存在的工具：{ghosts}"
+    denied = 0
+    for template in sorted((plugin / "agents").glob("*.md")):
+        by_source, by_plugin = (
+            set(re.findall(rf"^\s*- {re.escape(prefix)}__([\w-]+)$", template.read_text(encoding="utf-8"), re.M))
+            for prefix in (f"mcp__{server}", f"mcp__plugin_{name}_{server}"))
+        assert by_source == by_plugin, f"{template.name}: 两种安装下的名字不成对"
+        assert by_source <= live, f"{template.name}: 含已不存在的工具"
+        denied += bool(by_source)
+    assert denied
 
 
 # A write call: a literal non-GET verb as the first argument (_api_call("POST", ...),

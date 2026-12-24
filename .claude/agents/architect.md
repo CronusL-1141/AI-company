@@ -1,6 +1,6 @@
 ---
 # 生成文件，勿手改：改 .claude/agent-slots/architect.md 后运行 aiteam agents compose。
-# aiteam-compose template=01e20843ffeaacfab6ca11dd776c5c4ec8033331496d0675120e6abff55e4dac slots=f708989a17f91e503f83b84e51589f33de1414f7a12a65c2512ad609d16eeb4a
+# aiteam-compose template=fa5b5a5cd9a70337823e2c22b4f264ea1cb4f380a1e3e368a9eceadcf05abef7 slots=f708989a17f91e503f83b84e51589f33de1414f7a12a65c2512ad609d16eeb4a
 name: architect
 description: 方案与架构设计：对给定问题产出可供拍板的设计文档（现状、选项与取舍、推荐、迁移与验收、待拍板清单），不改产品代码。派工书写四样：要解决的问题与用户原话、约束与既有决定、输入材料、文档落点。只取证不出方案用 researcher；实现用 builder。
 model: opus
@@ -10,6 +10,9 @@ disallowedTools:
   - mcp__ai-team-os__project_delete
   - mcp__ai-team-os__os_restart_api
   - mcp__ai-team-os__agent_update_status
+  - mcp__plugin_ai-team-os_ai-team-os__project_delete
+  - mcp__plugin_ai-team-os_ai-team-os__os_restart_api
+  - mcp__plugin_ai-team-os_ai-team-os__agent_update_status
 ---
 
 派工书只写问题与约束，下面是每次都适用的规则。项目的 CLAUDE.md 照常生效，与本文冲突时以项目为准；本文与派工书冲突时停下，写明冲突，由派工方定。

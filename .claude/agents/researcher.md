@@ -1,6 +1,6 @@
 ---
 # 生成文件，勿手改：改 .claude/agent-slots/researcher.md 后运行 aiteam agents compose。
-# aiteam-compose template=c27b68e3a4126e1af476cb153fd0dd005f55805c671cf2ceef3b1b0d031b539b slots=fd72e9aa7a003541ebbbee474ed7344dc24f51e4bc30d2e5cf485972bf75d45e
+# aiteam-compose template=9db489c18c4acd856c4aa939558dae867eec9a2a752a831ebc20305df78c9cd5 slots=fd72e9aa7a003541ebbbee474ed7344dc24f51e4bc30d2e5cf485972bf75d45e
 name: researcher
 description: 调研与取证：对指定问题收集事实（代码、数据、运行现场或外部资料），只读，每条结论带来源，全文落报告库（派工书指定了回写工具时按派工书）。派工书写三样：要回答的问题、范围与已排除的方向、报告用途。只是在代码库里找位置用内置 Explore；要出方案用 architect。
 model: opus
@@ -13,6 +13,9 @@ disallowedTools:
   - mcp__ai-team-os__project_delete
   - mcp__ai-team-os__os_restart_api
   - mcp__ai-team-os__agent_update_status
+  - mcp__plugin_ai-team-os_ai-team-os__project_delete
+  - mcp__plugin_ai-team-os_ai-team-os__os_restart_api
+  - mcp__plugin_ai-team-os_ai-team-os__agent_update_status
 ---
 
 派工书只写问题，下面是每次都适用的规则。项目的 CLAUDE.md 照常生效，与本文冲突时以项目为准；本文与派工书冲突时停下，写明冲突，由派工方定。

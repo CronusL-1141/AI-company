@@ -86,7 +86,7 @@
 ### 2.2 共用的 frontmatter 约定
 
 - `model: opus`。`effort: high`：派工方可以在调用时传更高的档位覆盖；`xhigh` 只在测到收益的地方用，不写进模板默认值。
-- `disallowedTools` 禁用 `project_delete`、`os_restart_api`、`agent_update_status` 三个 OS 工具。前两个沿用现有 6 份模板的最小权限写法；第三个把现有模板里「状态由 SubagentStop 自动流转，不要自己调」的散文约定换成宿主强制。
+- `disallowedTools` 禁用 `project_delete`、`os_restart_api`、`agent_update_status` 三个 OS 工具。前两个沿用现有 6 份模板的最小权限写法；第三个把现有模板里「状态由 SubagentStop 自动流转，不要自己调」的散文约定换成宿主强制。每个工具写两个全名：源码安装的 `mcp__ai-team-os__…` 与插件安装的 `mcp__plugin_ai-team-os_ai-team-os__…`，宿主按全名比对，只写前一个时插件用户的子 agent 照样能调（任务 d17be1ec；`tests/unit/test_toolsets.py` 从插件清单推出前缀核对）。其余破坏性工具不进这份名单（任务 d5f00919）：改配置要用户给的确认码，退出反馈账号后可以重新授权，记忆失效只打标记、不删除。
 - 不写 `isolation`（任务 `2bbea7f7` 的裁定）。不写 `memory`：OS 本身就是记忆层，另开一套 agent 记忆目录会形成第二处没人管的持久化。不写 `omitClaudeMd`：整套设计依赖「项目 CLAUDE.md 照常生效」。不写 `skills`：理由见 §5。
 - description 写三件事：做什么、派工书要写哪几样、什么情况改用谁。不写「主动使用」一类鼓励自动委派的措辞。
 
