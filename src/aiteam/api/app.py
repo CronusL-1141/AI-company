@@ -12,6 +12,7 @@ from aiteam.session_env import scrub_process_env
 scrub_process_env()
 
 import asyncio
+import gc
 import logging
 import multiprocessing
 import os
@@ -306,9 +307,11 @@ async def _service_lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Callable[[
                 async with source_snapshot.serving("api"), _application_lifespan(app):
                     record_lifecycle_event("api.startup.complete", startup_process=startup_process)
                     phase = "running"
+                    gc.freeze()  # what the start left stays: a full collection of it held every request up
                     try:
                         yield {"publish_runtime_address": publication.ready}
                     finally:
+                        gc.unfreeze()
                         await publication.close()
                         app.state.runtime_publication = None
                     phase = "shutdown"
@@ -468,10 +471,14 @@ def create_app() -> FastAPI:
     if mcp_app is not None:
         from fastapi.responses import RedirectResponse
 
+        from aiteam.mcp import codex_hooks
+        from aiteam.services.codex_hook_readiness import READINESS_FIELD
+
         @app.get("/api/mcp/http-readiness", tags=["mcp"])
         async def _http_mcp_readiness():
             return {"status": "ok", "transport": "streamable-http",
-                    "project_context": "connection-cwd-v1", "session_context": "unavailable"}
+                    "project_context": "connection-cwd-v1", "session_context": "unavailable",
+                    READINESS_FIELD: codex_hooks.TOOL}
 
         @app.api_route("/mcp", methods=["GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS"],
                        include_in_schema=False)
@@ -479,6 +486,12 @@ def create_app() -> FastAPI:
             return RedirectResponse("/mcp/", status_code=308)
 
         app.mount("/mcp/", route_surface(ROUTE_SURFACE)(mcp_app))
+
+        # Codex's hook events arrive there too, as calls of a tool no list shows.
+        from aiteam.api.codex_turns import CodexTurns
+        from aiteam.mcp.server import hook_channel
+
+        hook_channel.serve(CodexTurns(app).answer)
 
     # Mount Dashboard static files (must be after API routes to avoid intercepting /api/*)
     _project_root = Path(__file__).resolve().parent.parent.parent.parent

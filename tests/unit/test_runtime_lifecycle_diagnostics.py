@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
 import importlib.util
 import os
 import signal
@@ -307,6 +309,24 @@ async def test_lifespan_boundaries_include_mcp_exit(lifecycle, application, monk
         "api.startup.begin", "api.service_lock.acquired", "api.startup.complete", "api.shutdown.begin",
         "api.shutdown.complete",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_what_a_start_leaves_in_memory_is_not_gone_through_again_while_serving(application, fails):
+    """A full collection of it holds every request up; it is collected as ever once the service stopped."""
+    module, _ = application
+    of_the_start = [[]]
+    with contextlib.suppress(RuntimeError):
+        async with module.lifespan(FastAPI()):
+            while_serving = [[]]
+            collected = gc.get_objects()
+            assert not any(each is of_the_start for each in collected)
+            assert any(each is while_serving for each in collected)
+            del collected
+            if fails:
+                raise RuntimeError
+    assert any(each is of_the_start for each in gc.get_objects())
 
 
 @pytest.mark.asyncio

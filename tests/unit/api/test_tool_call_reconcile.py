@@ -19,7 +19,6 @@ import pytest
 import pytest_asyncio
 
 from aiteam.api import tool_call_reconcile
-from aiteam.api.hook_translator import HookTranslator
 from aiteam.clock import parse_utc, utc_now
 from aiteam.ids import cc_tool_activity_id
 from aiteam.storage import transcript_tool_calls as storage
@@ -356,8 +355,15 @@ async def test_a_transcript_never_written_costs_the_database_nothing(world, monk
     assert opened == []
 
 
-async def test_a_codex_session_is_left_to_its_own_reader(world, monkeypatch):
-    monkeypatch.setattr(HookTranslator, "_tool_calls", None)  # any use of it fails
-    await world.post({"hook_event_name": "Stop", "session_id": SESSION, "harness": "codex",
+async def test_a_path_that_is_no_hosts_transcript_is_left_alone(world, monkeypatch):
+    read = []
+
+    async def catch_up(self, transcript):
+        read.append(transcript)
+
+    monkeypatch.setattr(tool_call_reconcile.ToolCallReconciler, "catch_up", catch_up)
+    named = {"hook_event_name": "Stop", "session_id": SESSION, "cwd": str(world.root)}
+    await world.post(named)
+    await world.post({**named, "harness": "codex",
                       "transcript_path": f"/home/x/.codex/sessions/2026/12/01/rollout-{SESSION}.jsonl"})
-    await world.post({"hook_event_name": "Stop", "session_id": SESSION, "cwd": str(world.root)})
+    assert read == []

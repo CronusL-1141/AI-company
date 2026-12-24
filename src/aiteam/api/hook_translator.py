@@ -33,7 +33,9 @@ from aiteam.api import (
     session_presence,
     workflow_ingest,
 )
+from aiteam.api.cc_transcripts import ClaudeCodeTranscripts
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver, bare_tool_name
+from aiteam.api.codex_transcripts import CodexTranscripts
 from aiteam.api.event_bus import EventBus, broadcast
 from aiteam.api.hook_copies import HookCopies
 from aiteam.api.project_context import registered_directory
@@ -289,7 +291,7 @@ def _reported_codex_home(payload: dict) -> str | None:
 
 
 def _root_thread(payload: dict) -> bool:
-    """A redelivered Codex event is the root thread's when its agent is none or the session itself."""
+    """Whether the event is the session's own, not a sub-agent's: its agent is none or, in Codex, the session itself."""
     agent_id = payload.get("agent_id")
     return not agent_id or agent_id == payload.get("session_id")
 
@@ -343,6 +345,8 @@ REPLAYABLE_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"
 _DEFERRED_LEADER_SOURCES = frozenset({"startup", "clear"})
 # The events that only open or close a CC session; every other event is its activity.
 _SESSION_BOUNDARY_EVENTS = frozenset({"SessionStart", "SessionEnd"})
+# After these a transcript holds something finished: a turn, a sub-agent's run, the session.
+_ENDS = frozenset({"Stop", "SubagentStop", "SessionEnd"})
 # Longest tool duration accepted from the host; anything else is ignored.
 _MAX_HOST_DURATION_MS = 24 * 60 * 60 * 1000
 # Handled in one write transaction with their receipt (HookTranslator.handles_whole):
@@ -605,8 +609,11 @@ class HookTranslator:
             )
         if replay is not None and payload.get("hook_event_name") not in REPLAYABLE_EVENTS:
             return {"status": "skipped", "reason": "replay_unsupported_event"}
-        with _handling(replay, arrived):
-            return await self._handle_event(payload)
+        try:
+            with _handling(replay, arrived):
+                return await self._handle_event(payload)
+        finally:
+            self.catch_up_at_its_end(payload)
 
     async def _handle_event(self, payload: dict) -> dict:
         """Dispatch one hook payload to its handler."""
@@ -1435,7 +1442,6 @@ class HookTranslator:
         cc_agent_id = payload.get("agent_id", "")
         agent_name = payload.get("agent_type", "")
         session_id = payload.get("session_id", "")
-        self._reconcile_tool_calls(payload.get("agent_transcript_path"))
 
         updated: list[str] = []
         if cc_agent_id:
@@ -2129,6 +2135,8 @@ class HookTranslator:
         """
         if not tool_call_records.leaves_records(payload):
             return
+        if agent is None and self._codex_tool_call_id(payload):
+            return  # a Codex call is identified by its caller too: filled in from its file once that is known
         if payload.get("tool_name") == WORKFLOW_TOOL:
             with beside("workflow run", payload):
                 await self._observe_workflow_call(phase, payload)
@@ -2140,15 +2148,17 @@ class HookTranslator:
         with beside("event", payload):
             if (event := tool_call_records.call_event(phase, payload)) is not None:
                 event_type, data = event
-                await self._emit_for_call(payload, event_type, f"session:{data['session_id']}", data)
+                await self._emit_for_call(payload, event_type, f"session:{data['session_id']}", data, agent)
 
-    async def _emit_for_call(self, payload: dict, event_type: str, source: str, data: dict, **entity: str) -> None:
+    async def _emit_for_call(self, payload: dict, event_type: str, source: str, data: dict,
+                             agent: Agent | None = None, **entity: str) -> None:
         """Emit an event a tool call makes once, however often the call is handled."""
-        call_id = self._cc_tool_use_id(payload)
-        await self.event_bus.emit(
-            event_type, source, data, **entity,
-            event_id=row_ids.cc_tool_event_id(payload.get("session_id", ""), call_id, event_type) if call_id else None,
-        )
+        session_id, event_id = payload.get("session_id", ""), None
+        if cc_call := self._cc_tool_use_id(payload):
+            event_id = row_ids.cc_tool_event_id(session_id, cc_call, event_type)
+        elif agent and (codex_call := self._codex_tool_call_id(payload)):
+            event_id = row_ids.codex_tool_event_id(agent.id, session_id, codex_call, event_type)
+        await self.event_bus.emit(event_type, source, data, **entity, event_id=event_id)
 
     async def _observe_workflow_call(self, phase: CallPhase, payload: dict) -> None:
         """The planned roster at the call (the run's skeleton is seen before any agent works), and
@@ -3048,9 +3058,17 @@ class HookTranslator:
            conversation (startup, clear): then the first activity creates it
            (see _DEFERRED_LEADER_SOURCES and _ensure_session_leader)
         No longer creates session-xxx ghost agents each time.
+
+        A sub-agent whose context was compacted starts again under its session's id
+        (``agent_id`` names it): only that is recorded, the session did not start.
         """
         session_id = payload.get("session_id", "")
         cwd = payload.get("cwd", "")
+        if not _root_thread(payload):
+            await self.event_bus.emit(
+                EventType.CC_SESSION_START.value, f"session:{session_id}",
+                {"session_id": session_id, "agent_id": payload["agent_id"], "cwd": cwd})
+            return {"status": "recorded", "agent_id": payload["agent_id"]}
         leader = None
         deferred = False
 
@@ -3170,7 +3188,6 @@ class HookTranslator:
         11 of them from a single day and three of those inside one team.
         """
         session_id = payload.get("session_id", "")
-        self._reconcile_tool_calls(payload.get("transcript_path"))
         agents = await self.repo.find_agents_by_session(session_id)
         if (
             payload.get("harness") != HarnessId.CODEX
@@ -3280,7 +3297,6 @@ class HookTranslator:
         and stragglers are already reaped by liveness.
         """
         session_id = payload.get("session_id", "")
-        self._reconcile_tool_calls(payload.get("transcript_path"))
         updated: list[str] = []
 
         # Mode 1: find by session_id -> only update last_active_at, don't change status
@@ -3334,18 +3350,24 @@ class HookTranslator:
     @cached_property
     def _tool_calls(self) -> ToolCallReconciler:
         """Fills in tool calls from transcripts, over the repository's database."""
-        return ToolCallReconciler(self.repo.db_url, self._transcript_owner, self._record_lost_event)
+        hosts = [ClaudeCodeTranscripts(self.repo.db_url, self._transcript_owner), CodexTranscripts(self.repo)]
+        return ToolCallReconciler(self.repo.db_url, hosts, self._record_lost_event)
+
+    def catch_up_at_its_end(self, payload: dict) -> None:
+        """At the end of a turn or a sub-agent, known or not: all events of whose it is may be lost."""
+        if payload.get("hook_event_name") in _ENDS:
+            self._reconcile_tool_calls(payload.get("agent_transcript_path") or payload.get("transcript_path"))
 
     def _reconcile_tool_calls(self, transcript: object) -> None:
-        """Once this event is handled, fill in the tool calls of a Claude Code transcript that
-        no event brought (aiteam.api.tool_call_reconcile). Another host's transcript is left alone."""
-        if transcript_path.parse_transcript_path(transcript) is not None:
+        """Fill in, in the background, the tool calls of this transcript that no event brought
+        (aiteam.api.tool_call_reconcile). A path that is no transcript is left alone."""
+        if isinstance(transcript, str) and self._tool_calls.takes(transcript):
             self._schedule(("tool-calls", transcript), lambda: self._tool_calls.catch_up(transcript))
 
     async def start_tool_call_reconcile(self) -> None:
         """At a service start: tool calls count from the first of these on, and the background
         reads what transcripts hold of the time no service ran."""
-        await self._tool_calls.since()
+        await self._tool_calls.start()
         self._schedule(("tool-calls", "every transcript"), self._tool_calls.catch_up_all)
 
     async def _transcript_owner(self, path: str, ref: TranscriptRef, batch: TranscriptBatch) -> Agent | None:
@@ -3379,6 +3401,7 @@ class HookTranslator:
         rest of handling an event speaks of the present and is left out: no sign of life, no
         wake, no notice, no file conflict, nothing shown live.
         """
+        payload = {**payload, tool_call_records.SENT_ONCE: True}
         with _handling(HookReplay(at, from_transcript=True), at):
             if bare_tool_name(payload["tool_name"]) == tool_call_records.CHANNEL_IDENTITY_TOOL:
                 await self._channel_identity.observe(payload, main="agent_id" not in payload, at=at)
@@ -3473,7 +3496,9 @@ class HookTranslator:
         # 它定的是"压缩发生在哪个水位"，并覆盖 compact/resume 之后会话另起文件
         # 的交接点（新文件重放的 pre-compact 行 usage 全 0，两份各自解析不重复计数）。
         # PostCompact 的载荷最容易被 hook 侧裁剪，路径缺失时由 slug 反查兜底。
-        usage, usage_skip = await self._capture_leader_usage(payload, force=True)
+        # A sub-agent's compaction (``agent_id``) is not a point of the main session.
+        own = _root_thread(payload)
+        usage, usage_skip = (await self._capture_leader_usage(payload, force=True)) if own else (None, "sub-agent")
         await self.event_bus.emit(
             "session.compact_completed",
             f"session:{session_id}",
@@ -3481,6 +3506,7 @@ class HookTranslator:
                 "session_id": session_id,
                 "trigger": payload.get("trigger", ""),
                 "summary_chars": summary_chars,
+                **({} if own else {"agent_id": payload["agent_id"]}),
             },
         )
         return {

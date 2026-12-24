@@ -46,6 +46,7 @@ from aiteam.api import channel_identity
 from aiteam.services.notices import ledger
 from aiteam.services.tool_call_records import CHANNEL_IDENTITY_TOOL as TOOL
 from aiteam.services.tool_call_records import beside
+from aiteam.services.tool_call_text import normalize_tool_name
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import SHARED_NAMES, TASK_MENTION_PREFIX, ChannelDeclarationState, ChannelSessionIdentity, HarnessId
@@ -53,9 +54,6 @@ from aiteam.types import SHARED_NAMES, TASK_MENTION_PREFIX, ChannelDeclarationSt
 logger = logging.getLogger(__name__)
 
 ACK_TOOL = "channel_read_ack"
-# How each host names this server's tools: Claude Code keeps the server name, Codex
-# turns its dashes into underscores.
-_TOOL_PREFIXES = ("mcp__ai-team-os__", "mcp__ai_team_os__")
 # A session seen outside every registered project is looked at again after this long
 # (its project may be registered in the meantime); its channel_identity calls always are.
 _MISS_RETRY_S = 60.0
@@ -65,12 +63,7 @@ _EXEC_SOURCE = "exec"
 
 def bare_tool_name(name: object) -> str:
     """The tool name without this server's prefix, for either host."""
-    if not isinstance(name, str):
-        return ""
-    for prefix in _TOOL_PREFIXES:
-        if name.startswith(prefix):
-            return name[len(prefix):]
-    return name
+    return normalize_tool_name(name) if isinstance(name, str) else ""
 
 
 def call_arguments(payload: dict) -> dict | None:

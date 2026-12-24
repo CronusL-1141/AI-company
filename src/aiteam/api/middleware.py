@@ -20,7 +20,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from aiteam.api.guardrails import LONE_SURROGATE_DETAIL, check_dict
 from aiteam.api.request_ledger import request_ledger
@@ -32,7 +32,7 @@ from aiteam.surrogates import has_lone_surrogate
 logger = logging.getLogger(__name__)
 
 # Paths that don't hit the database (skip throttling)
-_SKIP_PATHS = frozenset({"/api/health", "/docs", "/openapi.json", "/favicon.ico"})
+_SKIP_PATHS = frozenset({"/api/health", "/api/mcp/http-readiness", "/docs", "/openapi.json", "/favicon.ico"})
 
 # Methods that carry a JSON body worth inspecting
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -110,16 +110,17 @@ _HOOK_SLOW_LOGGED_PER_MINUTE = 5
 #   replay_skipped - redelivered lifecycle events, which have no replay semantics
 #       yet (hook_translator.REPLAYABLE_EVENTS) and are not handled.
 #   slow - queue + handler over _HOOK_SLOW_SECONDS.
-# Events Claude Code posted itself (/api/hooks/cc), whose answer never says so:
+# Events a host handed over itself (/api/hooks/cc, the MCP hook channel), whose answer never says so:
 #   oversized - over _MAX_RAW_HOOK_BYTES, dropped unread.
 #   failed - it waited too long for a DB slot, or a step of handling it raised; the debug log says which.
+#   unplaced - Codex's state database could not say whose the calling thread is; not recorded.
 # These are this process's totals since start. Each count also goes to the request
 # ledger, which rolls it up hourly into the event stream (and on exit), so the
 # numbers outlive a restart; os_health_check reads them via /api/hooks/ingest-stats.
 hook_ingest_stats = {
     "client_gone": 0, "body_lost": 0, "slow": 0,
     "replayed": 0, "replay_duplicate": 0, "replay_skipped": 0,
-    "oversized": 0, "failed": 0,
+    "oversized": 0, "failed": 0, "unplaced": 0,
 }
 
 
@@ -172,6 +173,13 @@ class _SlowHookLog:
 _slow_hook_log = _SlowHookLog()
 
 
+def note_hook_time(request: Request, total: float, name: str) -> None:
+    """A hook event took ``total`` seconds, its wait for :func:`database_slot` included; slow ones are logged."""
+    slot = getattr(request.state, "database_slot", None)
+    waited = slot.waited if slot else 0.0
+    _slow_hook_log.observe(total, waited, total - waited, name)
+
+
 def _is_hook_ingest(request: Request) -> bool:
     """One of the two entries hook events arrive at."""
     return request.method == "POST" and request.url.path in ("/api/hooks/event", http_hooks.PATH)
@@ -183,7 +191,7 @@ def _is_raw_hook(request: Request) -> bool:
 
 
 class DatabaseSlot:
-    """A hook request's turn at the database, which its route takes around the work that needs one.
+    """A hook's turn at the database, which whoever handles it takes around the work that needs one.
 
     A tool call is judged without the database, so the judgement must not wait in line
     for it. ``taken`` runs each time a turn is obtained; ``waited`` is the time spent in line.
@@ -213,51 +221,65 @@ class DatabaseSlot:
 
 
 def database_slot(request: Request) -> AbstractAsyncContextManager[None]:
-    """The turn :class:`SQLiteConcurrencyMiddleware` left for this request's route to take."""
+    """The turn :class:`SQLiteConcurrencyMiddleware` left for the route, or the MCP tool, of this request to take."""
     return getattr(request.state, "database_slot", None) or nullcontext()
 
 
 Sent = Callable[[bool], Awaitable[None]]
 
 
-def when_out(request: Request, sent: Sent | None) -> None:
-    """Have ``sent`` told, once the answer to a hook is written, whether its client was still connected."""
-    request.state.answer_sent = sent
+async def when_out(request: Request, sent: Sent | None) -> None:
+    """Have ``sent`` told, once the answer to a hook is written, whether its client was still connected.
+
+    An MCP tool answers into a response that is already open, so its client may have left and
+    the response ended before it asks: ``sent`` is then told at once.
+    """
+    if getattr(request.state, "answer_over", False):
+        await _tell(sent, reached=False)
+    else:
+        request.state.answer_sent = sent
 
 
-def _telling_when_out(request: Request, response: Response) -> ASGIApp:
-    """``response``, keeping what the route promised with :func:`when_out`."""
-    sent = getattr(request.state, "answer_sent", None)
-    return response if sent is None else _WrittenOut(request, response, sent)
+async def _tell(sent: Sent | None, *, reached: bool) -> None:
+    if sent is None:
+        return
+    try:
+        await sent(reached)
+    except Exception:  # noqa: BLE001 - the answer is out; what it said is then given again
+        logger.exception("hook answer: what was said could not be recorded")
 
 
-class _WrittenOut:
-    """A response that tells ``sent`` whether a client was there to read it.
+class _WrittenOut(Response):
+    """A response that also tells whoever asked with :func:`when_out` whether a client was there to read it.
 
     For the outermost layer that streams responses, the one that writes to the connection:
     what the layers inside it send is taken over by the next one, client or no client.
     """
 
-    def __init__(self, request: Request, response: Response, sent: Sent) -> None:
-        self._request, self._response, self._sent = request, response, sent
+    def __init__(self, request: Request, response: Response) -> None:
+        self._request, self._response = request, response
+        self.status_code, self.raw_headers = response.status_code, response.raw_headers
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         reached = False
 
         async def written(message: Message) -> None:
             nonlocal reached
-            # An empty part says nothing: the client has the whole answer by then, and may have closed.
-            connected = not await self._request.is_disconnected() if message.get("body") else reached
+            # What goes out before anyone asks is not the answer (a stream's pings). An empty part
+            # says nothing: the client has the whole answer by then, and may have closed.
+            answer = message.get("body") and self._sent() is not None
+            connected = not await self._request.is_disconnected() if answer else reached
             await send(message)
             reached = connected
 
         try:
             await self._response(scope, receive, written)
         finally:
-            try:
-                await self._sent(reached)
-            except Exception:  # noqa: BLE001 - the answer is out; what it said is then given again
-                logger.exception("hook answer: what was said could not be recorded")
+            self._request.state.answer_over = True
+            await _tell(self._sent(), reached=reached)
+
+    def _sent(self) -> Sent | None:
+        return getattr(self._request.state, "answer_sent", None)
 
 
 def _body_limit(request: Request) -> int:
@@ -400,6 +422,7 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
     MCP is a transport shell: its tools call the separately throttled REST API.
     Counting both layers can exhaust all normal permits before the inner call
     runs, particularly when the transport waits for a complete JSON response.
+    What answers there without such a call takes its own turn (``database_slot``).
 
     Hook events read their body before queueing (see ``dispatch``), so an event
     whose client gave up while it waited is still handled; only its receipt is lost.
@@ -428,9 +451,12 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         # MCP control requests and streams must remain available even when DB
         # capacity is full. Match the mount boundary, not lookalikes like /mcpx.
+        if path == "/mcp" or path.startswith("/mcp/"):
+            self._offer_turn(request, body_read=True)  # a tool runs once the call was read
+            return _WrittenOut(request, await call_next(request))
         # A sync operation is a transport shell too: the center runs it through this
         # app again, and that inner request takes its own slot.
-        if path == "/mcp" or path.startswith("/mcp/") or path == "/api/sync/ops":
+        if path == "/api/sync/ops":
             return await call_next(request)
 
         # Skip other non-DB paths.
@@ -438,8 +464,8 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # A tool call handed on to be judged is only that: nothing is recorded.
         if path == workflow_reminder.PATH:
-            when_out(request, None)  # nobody yet: the route says who, in the state it shares with this request
-            return _telling_when_out(request, await call_next(request))
+            request.state.answer_sent = None  # the route says who, in the state it shares with this request
+            return _WrittenOut(request, await call_next(request))
 
         is_hook = _is_hook_ingest(request)
         body_read = False
@@ -507,22 +533,26 @@ class SQLiteConcurrencyMiddleware(BaseHTTPMiddleware):
                         elapsed, request.method, request.url.path,
                     )
 
-    async def _leave_the_turn_to_the_route(self, request: Request, body_read: bool, call_next) -> Response:
-        """Pass an event Claude Code posted on at once; its route takes the :class:`DatabaseSlot`."""
+    def _offer_turn(self, request: Request, *, body_read: bool) -> DatabaseSlot:
+        """Leave the turn at the database to whoever handles the request (:func:`database_slot`)."""
 
         async def taken(waited: float) -> None:
             if body_read and await request.is_disconnected():
                 self._note_client_gone(request, waited)
 
         slot = request.state.database_slot = DatabaseSlot(self._semaphore, self._queue_timeout, taken)
+        return slot
+
+    async def _leave_the_turn_to_the_route(self, request: Request, body_read: bool, call_next) -> Response:
+        """Pass an event Claude Code posted on at once; its route takes the :class:`DatabaseSlot`."""
+        slot = self._offer_turn(request, body_read=body_read)
         start = time.monotonic()
         try:
             response = await call_next(request)
             _add_server_timing(response, slot.waited, time.monotonic() - start - slot.waited)
-            return _telling_when_out(request, response)
+            return _WrittenOut(request, response)
         finally:
-            total = time.monotonic() - start
-            _slow_hook_log.observe(total, slot.waited, total - slot.waited, request.url.path)
+            note_hook_time(request, time.monotonic() - start, request.url.path)
 
     @staticmethod
     async def _preread_body(request: Request) -> tuple[Response | None, bool]:

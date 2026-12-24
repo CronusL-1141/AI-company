@@ -50,12 +50,16 @@ def _report(change: DesktopOperation, *, preview: bool = False, removed: dict | 
 
 
 def _undelivered(change: DesktopOperation) -> list[str]:
-    """Why Claude Code will not hand its tool events to OS in a changed profile, each reason once."""
-    from aiteam.desktop import claude_chain
+    """Why Claude Code will not hand its tool events to OS in a changed profile, and why Codex's hooks still
+    start a process each in one; each reason once, without its full stop."""
+    from aiteam.desktop import claude_chain, codex_adapter
 
-    targets = [target for target in change.connections.targets if target.host == "cc"]
-    version = claude_chain.cc_version() if targets else ""
-    return list(dict.fromkeys(filter(None, (claude_chain.undelivered(target, version) for target in targets))))
+    claude, codex = ([target for target in change.connections.targets if target.host == host]
+                     for host in ("cc", "codex"))
+    version = claude_chain.cc_version() if claude else ""
+    lines = [*(claude_chain.undelivered(target, version) for target in claude),
+             *(codex_adapter.unswitched(target).removesuffix("。") for target in codex)]
+    return list(dict.fromkeys(filter(None, lines)))
 
 
 def _undo_preparation(root: Path, change: DesktopOperation) -> None:

@@ -1104,7 +1104,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `src/aiteam/desktop/claude_assets.py` | `_path`（ledger.install_asset_group）；`plan`（ledger.classify_install_assets、ledger.classify_install_templates、ledger.copy_action、managed_paths.metadata）；`publish`（ledger.publish_asset、managed_paths.inspect）；`restore`（managed_paths.inspect） |
 | `src/aiteam/desktop/claude_chain.py` | `plan`（managed_paths.inspect）；`restore_files`（managed_paths.inspect） |
 | `src/aiteam/desktop/claude_config.py` | `read_document`（managed_paths.inspect）；`write_document`（managed_paths.unlink、managed_paths.write_bytes） |
-| `src/aiteam/desktop/codex_adapter.py` | `_connect`（codex_receipt.parse）；`_operate`（managed_paths.physical_root）；`_publish`（managed_paths.write_bytes）；`_read`（managed_paths.inspect）；`_receipt`（codex_receipt.parse）；`_restored_source_receipt`（codex_receipt.parse） |
+| `src/aiteam/desktop/codex_adapter.py` | `_operate`（managed_paths.physical_root）；`_publish`（managed_paths.write_bytes）；`_read`（managed_paths.inspect）；`_receipt`（codex_receipt.parse）；`_recorded_receipt`（codex_receipt.parse）；`_restored_source_receipt`（codex_receipt.parse） |
 | `src/aiteam/desktop/codex_transaction.py` | `_file_bytes`（managed_paths.inspect）；`stage`（managed_paths.write_bytes）；`write_file`（managed_paths.unlink、managed_paths.write_bytes） |
 | `src/aiteam/desktop/hooks.py` | `run_hook`（managed_paths.inspect） |
 | `src/aiteam/desktop/install.py` | `_install`（managed_paths.write_bytes） |

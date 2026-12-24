@@ -121,6 +121,22 @@ def test_each_kind_of_upgrade_fact_is_listed(repo: Path) -> None:
     assert found["interface_breaking"] == []
 
 
+def test_a_codex_command_that_becomes_a_call_is_a_changed_registration(repo: Path) -> None:
+    """Codex calls the service itself: such a handler has no command, and its lock entry one digest of its own."""
+    call = {"type": "mcp_tool", "server": "ai-team-os", "tool": "os_hook_event", "input": {}, "timeout": 5}
+    lock = "plugin/harness/codex/hook-trust.lock"
+    command = _commit(repo, {lock: json.dumps({"entries": [{"key": "pre_tool_use:0:0", "command_sha256": "sha256:a",
+                                                            "command_windows_sha256": "sha256:b"}]})})
+    candidate = _commit(repo, {
+        "plugin/harness/codex/hooks.json": json.dumps({"hooks": {"PreToolUse": [{"hooks": [call]}]}}),
+        lock: json.dumps({"entries": [{"key": "pre_tool_use:0:0", "handler_sha256": "sha256:c"}]})})
+    found = release_facts.facts(release_facts.Repo(repo), command, candidate)
+    assert found["codex_hooks"] == {"removed": ["PreToolUse send_event_codex.py"],
+                                    "added": ["PreToolUse ai-team-os/os_hook_event"]}
+    assert found["trust_lock"] == {"removed": [], "added": [],
+                                   "changed": ["pre_tool_use:0:0: sha256:a -> sha256:c"]}
+
+
 def test_a_quiet_change_turns_no_module_on(repo: Path) -> None:
     candidate = _commit(repo, {"README.md": "words\n"})
     modules = release_facts.facts(release_facts.Repo(repo), "v1.0.0", candidate)["modules"]

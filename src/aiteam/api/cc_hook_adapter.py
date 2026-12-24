@@ -18,6 +18,7 @@ import logging
 from fastapi.responses import JSONResponse
 
 from aiteam import paths
+from aiteam.api import hook_ingest
 from aiteam.api.turns.facts import Answer, Refused
 from aiteam.hooks import hook_core, user_notice
 from aiteam.services.tool_call_records import IGNORED_TOOLS
@@ -58,14 +59,7 @@ def normalize(payload: dict) -> dict | None:
     if name in _TEAM_EVENTS and "cc_team_name" not in event:
         if team := _team_of(event.get("session_id")):
             event["cc_team_name"] = team
-    event = hook_core.trim_payload(event)
-    size = len(json.dumps(event).encode("utf-8"))
-    if size <= hook_core.MAX_PAYLOAD_BYTES:
-        return event
-    logger.info("Claude Code hook payload cut to its essential fields (%d bytes): %s", size, name)
-    kept = {key: value for key, value in event.items() if key in hook_core.ESSENTIAL_FIELDS}
-    body = hook_core.fit_body({**kept, "_stripped": True, "_original_size": size}, name)
-    return None if body is None else json.loads(body)
+    return hook_ingest.fitted(hook_core.trim_payload(event), hook_core.ESSENTIAL_FIELDS)
 
 
 # Claude Code puts a longer string in a file and shows the model its first 2,000 characters.

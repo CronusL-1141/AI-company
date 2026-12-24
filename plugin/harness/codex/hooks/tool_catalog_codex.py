@@ -134,13 +134,15 @@ def _configs(home: Path, payload: dict) -> list[tuple[Path, dict]]:
     return result
 
 
-def render_catalog(payload: dict, *, audience: str = "main", language: str = "zh") -> str:
-    """Return hints filtered by known local policy; never echo config values."""
+def render_catalog(payload: dict, *, audience: str = "main", language: str = "zh", home: Path | None = None) -> str:
+    """Return hints filtered by known local policy; never echo config values.
+
+    ``home``: the Codex home whose policy it is, for a caller that is not installed in it.
+    """
     if audience not in {"main", "subagent"}:
         return ""
-    home = codex_home()
     try:
-        configs = _configs(home, payload)
+        configs = _configs(home or codex_home(), payload)
         if not any(SERVER in config.get("mcp_servers", {}) for _, config in configs):
             return ""
         names = {row[0] for row in CORE_TOOLS}

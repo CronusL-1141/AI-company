@@ -36,6 +36,7 @@ rollup 落库、进程退出时（lifespan 收尾与 HTTP 硬退两条路径）�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timedelta
@@ -58,7 +59,7 @@ ROLLUP_EVENT = "api.request_rollup"
 HOOK_INGEST = "hook_ingest"
 HOOK_INGEST_COUNTERS = (
     "client_gone", "body_lost", "slow", "replayed", "replay_duplicate", "replay_skipped",
-    "oversized", "failed",
+    "oversized", "failed", "unplaced",
 )
 # Interface contracts the requests declared, by caller bucket (aiteam.api.contract):
 # how many clients still send none is what decides when to stop serving them.
@@ -126,6 +127,7 @@ class RequestLedger:
         # bucket, so a process idle since startup becomes visible again in the
         # hour its traffic resumes (see summarize_hook_ingest).
         self._announce = False
+        self._writing: set[asyncio.Task[None]] = set()
 
     def record(self, method: str, path_template: str, source: str, bucket: str) -> None:
         if self._bucket is None:
@@ -161,16 +163,23 @@ class RequestLedger:
             buckets.update(self._meter.closed_labels())
         return buckets
 
-    async def observe_bucket(self, bucket: str) -> None:
-        """Called on every request; flushes the buckets that bucket has rolled past."""
+    def observe_bucket(self, bucket: str) -> asyncio.Task[None] | None:
+        """Called on every request; rolls up the buckets that bucket has rolled past.
+
+        Returns the task that writes them. No request waits for it: with the database busy,
+        the first answer of an hour would be as late as the database is.
+        """
         if self._meter is not None:
             self._meter.poll()  # close the CPU bucket of an hour that has just ended
         stale = sorted(b for b in self._open_buckets() if b < bucket)
         if not stale:
-            return
-        for old in stale:
-            await self._flush(old)
+            return None
+        rollups = [self._take(old) for old in stale]
         self._bucket = bucket
+        writing = asyncio.create_task(self._write(rollups))
+        self._writing.add(writing)
+        writing.add_done_callback(self._writing.discard)
+        return writing
 
     async def mark_opened(self) -> None:
         """Write an empty rollup naming this process; called once at startup.
@@ -205,19 +214,20 @@ class RequestLedger:
         if self._meter is not None:
             self._meter.rotate()
         buckets = sorted(self._open_buckets())
-        for bucket in buckets[:-1]:
-            await self._flush(bucket)
-        await self._flush(buckets[-1] if buckets else hour_bucket(), final=True)
+        rollups = [self._take(bucket) for bucket in buckets[:-1]]
+        rollups.append(self._take(buckets[-1] if buckets else hour_bucket(), final=True))
+        await asyncio.gather(*self._writing)
+        await self._write(rollups)
 
-    async def _flush(self, bucket: str, *, final: bool = False) -> None:
+    def _take(self, bucket: str, *, final: bool = False) -> dict | None:
+        """The rollup of a bucket, whose counts start anew; None when there is nothing to say."""
         counts = self._counts if bucket == self._bucket else {}
         tallies = self._tallies.pop(bucket, {})
         cpu = self._meter.take(bucket) if self._meter is not None else None
-        # Clear first: a failing flush must not make the next one double-count.
         if bucket == self._bucket:
             self._counts = {}
         if not counts and not tallies and cpu is None and not final and not self._announce:
-            return
+            return None
         self._announce = False
         endpoints = {key.split("|", 1)[0] for key in counts}
         data = {
@@ -233,11 +243,14 @@ class RequestLedger:
             data[CPU] = cpu
         if final:
             data["final"] = True
-        try:
-            await self._bus.emit(ROLLUP_EVENT, "api:request_ledger", data)
-        except Exception:  # noqa: BLE001
-            # Bookkeeping must never take down the request path it observes.
-            logger.debug("request ledger flush failed", exc_info=True)
+        return data
+
+    async def _write(self, rollups: list[dict | None]) -> None:
+        for data in filter(None, rollups):
+            try:
+                await self._bus.emit(ROLLUP_EVENT, "api:request_ledger", data)
+            except Exception:  # noqa: BLE001 - bookkeeping must never take down what it observes
+                logger.debug("request ledger flush failed", exc_info=True)
 
 
 class _LazyBus:
@@ -264,7 +277,11 @@ INGEST_NOTES = {
     ),
     "slow": "hook requests over 1s from arrival to response (queue + handler)",
     "oversized": "events Claude Code posted whose payload was too large to read; not recorded",
-    "failed": "handling an event Claude Code posted raised; the API's debug log has the traceback",
+    "failed": "handling an event a host handed over itself raised; the API's debug log has the traceback",
+    "unplaced": (
+        "Codex events of a thread its state database did not say the kind of yet; not recorded then, "
+        "the session log makes up for tool calls"
+    ),
 }
 
 
@@ -357,7 +374,7 @@ class RequestLedgerMiddleware(BaseHTTPMiddleware):
             bucket = hour_bucket()
             # Roll the previous hour first, so the first request of a new hour is
             # counted in its own hour, not in the one being rolled up.
-            await self._ledger.observe_bucket(bucket)
+            self._ledger.observe_bucket(bucket)
             self._ledger.record(request.method, template, source, bucket)
         except Exception:  # noqa: BLE001
             logger.debug("request ledger record failed", exc_info=True)

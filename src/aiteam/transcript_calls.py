@@ -1,7 +1,8 @@
-"""What a read of a Claude Code transcript finds, in the words of it that pass between modules.
+"""What a read of a session's transcript finds, in the words of it that pass between modules.
 
-aiteam.services.transcript_tool_calls reads them from a file, aiteam.api.tool_call_reconcile
-decides what of them is missing, aiteam.storage.transcript_tool_calls writes it.
+A reader (aiteam.services.transcript_tool_calls for Claude Code, codex_rollout_calls there for
+Codex) takes them from a file, aiteam.api.tool_call_reconcile decides what of them is missing,
+aiteam.storage.transcript_tool_calls writes it.
 
 A leaf module (standard library only), like aiteam.usage_tally: a long read runs in a child
 process, which imports nothing it does not need. Everything else takes these from aiteam.types.
@@ -30,6 +31,7 @@ class TranscriptCallStart:
     input_summary: str
     at: str  # ISO 8601, UTC
     line: int  # where its line begins in the file
+    turn_id: str | None = None  # the turn it is of, for a host that tells
 
 
 @dataclass(frozen=True)

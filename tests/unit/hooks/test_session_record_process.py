@@ -199,3 +199,40 @@ def test_a_start_v1171_left_owed_is_brought_by_the_first_prompt(home, host):
     assert not f1.exists()
     record = _record(home, host)
     assert record["start"] is None and record["memories"] is not None
+
+
+SUB_AGENT = {"agent_id": "a5d1f1e8663e64eaa", "agent_type": "builder"}
+
+
+@pytest.mark.parametrize("served", [True, pytest.param(False, marks=REFUSAL_IS_SLOW)], ids=["served", "refused"])
+def test_a_sub_agent_starting_again_after_its_compaction_is_not_the_session(home, served, production_limits):
+    """It comes under its session's id; the session's record, facts and notices are left as they are."""
+    def kept() -> dict[str, bytes]:
+        return {str(path.relative_to(home)): path.read_bytes() for path in sorted(data_dir(home).rglob("*"))
+                if path.is_file()}
+
+    with FakeApi() as api:
+        _serve(api, home)
+        api.routes[("GET", "/api/agents/whoami")] = lambda _: (
+            200, {"found": True, "agent_id": "row-of-builder", "team_id": "team-1"})
+        _run("cc-start", home, api.url)
+        before, told = kept(), len(api.pending_bodies())
+        script, _, fields = PATHS["cc-start"]
+        result = run_hook(script, {"session_id": "s", "cwd": str(home), **fields, "source": "compact", **SUB_AGENT},
+                          hook_env(home, api.url if served else REFUSED_URL), cwd=home)
+        assert kept() == before and len(api.pending_bodies()) == told
+    document = output(result.stdout)
+    context = _context(document)
+    assert list(document) == ["hookSpecificOutput"], "no line for the user"
+    assert "你的 OS 身份" in context and "builder" in context and CC_HEAD not in context and COUNTS not in context
+    assert (MEMORY in context) is served and ("row-of-builder" in context) is served
+
+
+def test_a_session_of_an_agent_type_is_a_session(home):
+    """`claude --agent builder` names the type and no agent_id."""
+    with FakeApi() as api:
+        _serve(api, home)
+        script, _, fields = PATHS["cc-start"]
+        result = run_hook(script, {"session_id": "s", "cwd": str(home), **fields, "agent_type": "builder"},
+                          hook_env(home, api.url), cwd=home)
+    assert CC_HEAD in _context(output(result.stdout)) and _record(home, "cc")["gen"] == 1

@@ -90,6 +90,7 @@ CODEX_LIBRARY_FILES = {
     "codex_observation.py": "Codex 线程元信息观测库，由适配器入口调用",
     "codex_completion_delivery.py": "Codex 完成事件投递库，由适配器入口调用",
     "tool_catalog_codex.py": "Codex 工具提示目录库，由适配器入口调用",
+    "session_facts.py": "两宿主共用的会话事实存取，由适配器入口调用",
 }
 # Every observer version folder carries these shared modules besides surface.py's entries and
 # CODEX_SUPPORT_MODULES (src/aiteam/services/codex_release.py SHARED_MODULES); I1 pins their bytes.

@@ -1,6 +1,6 @@
 """Branch claims (S5): which session is committing on which branch of which checkout.
 
-Why (2026-07-10 incident): two Claude Code sessions shared one checkout, one
+Why (2026-07-10 incident): two sessions shared one checkout, one
 switched branches, and the other's commits silently landed on that branch -
 "code disappeared" until reflog recovery. A session's first commit attempt in a
 checkout claims the branch HEAD is on; while that session is still there, a
@@ -12,8 +12,13 @@ commit by any other session onto that branch is blocked.
     session. The claim holds while that process runs, with no expiry; once `ps` says
     the pid is gone or names a process started at another time, it has lapsed. A
     crash or a reboot needs no end event.
-  * A claim whose process could not be verified holds for ACTIVE_TTL after it
-    was last recorded. It may hold too long; it never lets a live owner go early.
+  * A Claude Code claim whose process could not be verified holds for ACTIVE_TTL after
+    it was last recorded. It may hold too long; it never lets a live owner go early.
+  * A Codex claim without a process holds only while its session's window is seen open,
+    asked when another session is about to commit there (task 0e9d1ec7). Closed or not
+    to be told, it has lapsed: most Codex sessions share one background process that
+    outlives their windows, and a claim left by a closed one would block its own user's
+    next session.
   * The owner is the session: its subagents commit in its name and never block
     one another. A claim is also its owner's when it names the very process the
     committing session runs in (a /clear starts a new session in the same process).
@@ -40,6 +45,7 @@ Entry points:
 from __future__ import annotations
 
 import calendar
+import functools
 import json
 import os
 import subprocess
@@ -51,6 +57,7 @@ from dataclasses import dataclass
 
 from aiteam.clock import utc_now
 from aiteam.paths import os_data_dir
+from aiteam.types import HarnessId
 
 STORE_FILE = "branch-claims.json"
 ACTIVE_TTL = 24 * 3600           # an unverifiable claim holds this long after it was last recorded
@@ -60,11 +67,14 @@ RELEASED_KEEP = 200              # release records kept in the store
 _WRITE_ATTEMPTS = 8
 _WRITE_MARGIN_S = 0.1            # what a write still needs, kept back from the deadline
 _CLI_PS_TIMEOUT_S = 10.0         # the command line has no deadline; this only stops a hung ps
+_WINDOW_S = 2.0                  # at most this long, and half of the time left, to find out about a window
 
-# Claim states. ALIVE / UNKNOWN hold the branch; GONE / EXPIRED do not.
+# Claim states. ALIVE / UNKNOWN / OPEN hold the branch; GONE / EXPIRED / CLOSED do not.
 # TIMEOUT and NO_ANSWER are what ps left open: out of time, or no usable answer.
+# BY_WINDOW is what the record alone says of a claim that is OPEN or CLOSED with its window.
 ALIVE, UNKNOWN, GONE, EXPIRED, TIMEOUT, NO_ANSWER = "alive", "unknown", "gone", "expired", "timeout", "no_answer"
-HOLDING = frozenset({ALIVE, UNKNOWN, NO_ANSWER})  # an unanswered ps never lets a branch go
+BY_WINDOW, OPEN, CLOSED = "by_window", "open", "closed"
+HOLDING = frozenset({ALIVE, UNKNOWN, NO_ANSWER, OPEN})  # an unanswered ps never lets a branch go
 
 
 _REPLACING = threading.Lock()
@@ -79,6 +89,10 @@ class Committer:
     # The host process this session runs in, {"pid", "start"}, by the host's own registry; None when
     # that cannot be told. Asked only when there is a branch to judge: it takes a `ps`.
     find_process: Callable[[Processes], dict | None] = lambda procs: None
+    harness: HarnessId = HarnessId.CLAUDE_CODE
+    # Whether the window of a Codex session, another one, is open, told within so many seconds; False when
+    # that cannot be told. Asked only when that session's claim is in this commit's way.
+    window_open: Callable[[str, float], bool] = lambda session, seconds: False
 
 
 def _store_path() -> str:
@@ -140,9 +154,9 @@ def _same_process(a: object, b: object) -> bool:
             and abs(a["start"] - b["start"]) <= START_TOLERANCE_S)
 
 
-def runs_since(procs: Processes, pid: int, recorded_start: object) -> dict | None:
-    """{"pid", "start"} when process `pid` runs and started when the host's registry says; else None."""
-    started, recorded = procs.start(pid), parse_start(recorded_start)
+def runs_since(procs: Processes, pid: int, recorded: float | None) -> dict | None:
+    """{"pid", "start"} when process `pid` runs and started when the host's own record says; else None."""
+    started = procs.start(pid)
     if not isinstance(started, float) or recorded is None or abs(started - recorded) > START_TOLERANCE_S:
         return None
     return {"pid": pid, "start": started}
@@ -153,10 +167,21 @@ def _ts(rec: dict) -> float:
     return float(ts) if isinstance(ts, (int, float)) else 0.0
 
 
+def _is_codex(rec: dict) -> bool:
+    """A claim names its host only when that is not Claude Code: no claim did, when there was no other."""
+    return rec.get("harness") == HarnessId.CODEX
+
+
+def _program(rec: dict) -> str:
+    return "Codex" if _is_codex(rec) else "Claude Code"
+
+
 def status(rec: dict, now: float, procs: Processes) -> str:
     """Whether a claim holds, from its record and `ps` alone (no file is read or written)."""
     host = rec.get("host")
     if not _is_host(host):
+        if _is_codex(rec):
+            return BY_WINDOW
         return EXPIRED if now - _ts(rec) > ACTIVE_TTL else UNKNOWN
     started = procs.start(host["pid"])
     if isinstance(started, float):
@@ -220,11 +245,14 @@ def _replace_if_unchanged(path: str, data: dict, expect: tuple[int, int, int] | 
 
 
 def _prune(store: dict, now: float, procs: Processes) -> None:
-    """Drop records past PRUNE_TTL whose claim has lapsed; rides along with a write already due."""
+    """Drop records past PRUNE_TTL whose claim has lapsed; rides along with a write already due.
+
+    One that goes by its window goes unasked: its owner's next commit there records it again.
+    """
     for root in list(store["claims"]):
         held = store["claims"][root]
         for sid in [sid for sid, rec in held.items()
-                    if now - _ts(rec) > PRUNE_TTL and status(rec, now, procs) in (GONE, EXPIRED)]:
+                    if now - _ts(rec) > PRUNE_TTL and status(rec, now, procs) in (GONE, EXPIRED, BY_WINDOW)]:
             del held[sid]
         if not held:
             del store["claims"][root]
@@ -246,13 +274,23 @@ def check(committer: Committer, targets: list[tuple[str, str]], deadline: float 
     """
     procs = Processes(deadline)
     process = committer.find_process(procs)
+
+    @functools.cache
+    def by_window(session: str) -> str:
+        seconds = _WINDOW_S if deadline is None else min(_WINDOW_S, (deadline - time.monotonic()) / 2)
+        return OPEN if seconds > 0 and committer.window_open(session, seconds) else CLOSED
+
+    def state_of(session: str, rec: dict) -> str:
+        state = status(rec, time.time(), procs)
+        return by_window(session) if state == BY_WINDOW else state
+
     verdict = _verdict()
     try:
         path = _store_path()
         for _attempt in range(_WRITE_ATTEMPTS):
             store, identity = read_store()
             before = json.dumps(store, sort_keys=True)
-            verdict = _judge(store, committer, process, targets, procs, time.time())
+            verdict = _judge(store, committer, process, targets, state_of, time.time())
             if verdict["block"] or verdict["unfinished"] or json.dumps(store, sort_keys=True) == before:
                 return verdict
             _prune(store, time.time(), procs)
@@ -269,7 +307,7 @@ def check(committer: Committer, targets: list[tuple[str, str]], deadline: float 
 
 
 def _judge(store: dict, committer: Committer, process: dict | None, targets: list[tuple[str, str]],
-           procs: Processes, now: float) -> dict:
+           state_of: Callable[[str, dict], str], now: float) -> dict:
     """Decide on a fresh read, editing `store` in place; blocking returns before any edit is kept."""
     verdict, session = _verdict(), committer.session
     for root, branch in targets:
@@ -279,7 +317,7 @@ def _judge(store: dict, committer: Committer, process: dict | None, targets: lis
         for sid, rec in held.items():
             if sid in mine or rec.get("branch") != branch:
                 continue
-            state = status(rec, now, procs)
+            state = state_of(sid, rec)
             if state == TIMEOUT:
                 verdict["unfinished"].append("查认领方的进程时用完了时限")
                 return verdict
@@ -293,20 +331,25 @@ def _judge(store: dict, committer: Committer, process: dict | None, targets: lis
                 del held[sid]
         here = {sid for sid in mine if held[sid].get("branch") == branch}
         if session in here:
-            _refresh_own(held[session], process, now)
+            own = held[session]
+            if process is None and _is_codex(own) and _is_host(own.get("host")) and state_of(session, own) == GONE:
+                own["host"] = None  # it goes on in a process it shares: by its window from now on
+            _refresh_own(own, process, now)
         elif not here and mine:
             recorded = str(held[session if session in mine else min(mine)].get("branch") or "")
             verdict["warnings"].append(_switched_note(root, recorded, branch))
             verdict["switches"].append((root, recorded, branch))
         elif not here:
-            store["claims"].setdefault(root, held)[session] = {"branch": branch, "ts": now, "host": process,
-                                                               "agent": committer.agent}
+            claim = {"branch": branch, "ts": now, "host": process, "agent": committer.agent}
+            if committer.harness != HarnessId.CLAUDE_CODE:
+                claim["harness"] = committer.harness
+            store["claims"].setdefault(root, held)[session] = claim
     return verdict
 
 
 def _refresh_own(rec: dict, host: dict | None, now: float) -> None:
-    """My claim on this branch. A recorded host is replaced only by a newly verified one, never
-    cleared (even once it has left: an unverifiable commit must not turn it into a fresh 24h
+    """My claim on this branch. A recorded host is replaced only by a newly verified one, not
+    cleared here (even once it has left: an unverifiable commit must not turn it into a fresh 24h
     claim); a claim without a host is refreshed."""
     if host is not None:
         if not _same_process(rec.get("host"), host):
@@ -346,8 +389,11 @@ def _held_text(root: str, branch: str, other: str, rec: dict, state: str, me: st
             f"（记于 {_ago(now - _ts(rec))}前）。")
     tail = ("你正要把提交落到别人的分支上（2026-07-10 就是这样丢过代码）。"
             "请先 git worktree add 开自己的隔离工作区再提交。")
+    if state == OPEN:
+        return (head + f"认领方还在：它的 {_program(rec)} 窗口还开着，关掉那个窗口就能在这条分支上提交。" + tail
+                + "需要接手这条分支时，请对方或用户关掉那个窗口。不要原样重放这条被拦的命令。")
     if state != UNKNOWN:
-        return (head + f"认领方还在：它的 Claude Code 进程 pid {rec['host']['pid']} 没有退出。" + tail
+        return (head + f"认领方还在：它的 {_program(rec)} 进程 pid {rec['host']['pid']} 没有退出。" + tail
                 + "需要接手这条分支时，请让对方结束会话，或请用户处理。不要原样重放这条被拦的命令。")
     return (head + "认领方是否还在无从核对（认领时没能核实它的 Claude Code 进程），认领有效到 "
             f"{_local_time(_ts(rec) + ACTIVE_TTL)}（本机时间）。" + tail
@@ -357,7 +403,10 @@ def _held_text(root: str, branch: str, other: str, rec: dict, state: str, me: st
 
 def _takeover_note(root: str, branch: str, other: str, rec: dict, state: str, now: float) -> str:
     if state == GONE:
-        why = "但它的 Claude Code 进程已经不在（会话已退出、崩溃或整机重启）"
+        why = f"但它的 {_program(rec)} 进程已经不在（会话已退出、崩溃或整机重启）"
+        tail = "若它留下了没提交的改动，先看一眼再继续。"
+    elif state == CLOSED:
+        why = f"但没看到它的 {_program(rec)} 窗口还开着（已经关掉，或这次判断不了）"
         tail = "若它留下了没提交的改动，先看一眼再继续。"
     else:
         why = f"但该认领无从核对且已过期（{(now - _ts(rec)) / 3600:.1f} 小时前，超过 {ACTIVE_TTL // 3600}h）"
@@ -426,8 +475,12 @@ def _release(args, procs: Processes) -> int:
             print(_VOID)
             return 0
         if state == ALIVE:
-            print(f"不能释放：会话 {args.owner} 的 Claude Code 进程 pid {rec['host']['pid']} 没有退出。"
+            print(f"不能释放：会话 {args.owner} 的 {_program(rec)} 进程 pid {rec['host']['pid']} 没有退出。"
                   "请让对方结束会话，或请用户处理。", file=sys.stderr)
+            return 1
+        if state == BY_WINDOW:
+            print(f"不用释放：会话 {args.owner} 的认领只在它的 {_program(rec)} 窗口开着时有效，"
+                  "关掉那个窗口就能提交。", file=sys.stderr)
             return 1
         if state in (TIMEOUT, NO_ANSWER):
             print(f"不能释放：会话 {args.owner} 的进程是否还在，这次没查清（ps 没有答复）。请稍后重试。",

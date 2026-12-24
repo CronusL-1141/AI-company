@@ -13,6 +13,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from aiteam.mcp import codex_hooks
+
 ROOT = Path(__file__).resolve().parents[2]
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 UNREAD_SCRIPT = "channel_unread_codex.py"
@@ -114,7 +116,7 @@ def test_unread_handler_is_a_takeover_and_appended(surface: ModuleType) -> None:
 
 
 def test_generated_files_match_renderers(surface: ModuleType) -> None:
-    assert (CODEX_DIR / "hooks.json").read_text() == surface.render()
+    assert (CODEX_DIR / "hooks.json").read_text() == surface.render(codex_hooks)
     manifest = json.loads((CODEX_DIR / "hooks.json").read_text())
     assert (CODEX_DIR / "hook-trust.lock").read_text() == surface.render_trust_lock(manifest)
 

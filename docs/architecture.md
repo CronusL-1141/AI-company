@@ -76,7 +76,8 @@ OS 要同时给两个 harness（CC 与 Codex）当持久化治理层，切法是
   - 每项都带一个 `command` 字段，写的是它顶替的旧命令：Claude Code 不读它，旧版安装器
     靠它认出并清掉这些项，回退时不会留下多余的注册。
   - 工具执行之前的守卫与提醒在 `services/tool_guard/` 判定，只有一份，入参是显式事实，不认任何宿主的
-    字段名；`api/cc_tool_guard.py` 把 CC 的载荷变成这些事实，把结论写成回答。判定与记录同时进行，
+    字段名；`api/cc_tool_guard.py` 把 CC 的载荷变成这些事实，把结论写成回答，
+    `api/codex_tool_guard.py` 对 Codex 做同一件事（0.166.0 及以上，只在拦下时回答）。判定与记录同时进行，
     超过时限由服务替它回答：明写的拆除命令拒绝，其他放行。服务连不上时不拦任何命令。
 - **更新前打开的会话还走旧入口**。`send_event.py` 与 `POST /api/hooks/event` 原样保留；同一次
   事件从两个入口都到时，`api/hook_copies.py` 只让先到的那份落库。
@@ -116,20 +117,27 @@ I17（授信锁与清单一致）、I18（AGENTS.md ≡ CLAUDE.md + 标准头）
 
 ## 工具调用的记录与补账
 
-一次 Claude Code 工具调用是活动表（`agent_activities`）里的一行，主键由会话 id 与宿主的工具调用 id 派生
-（`aiteam.ids.cc_tool_activity_id`），开始与结束两个事件写的是同一行。事件只发一次，服务不在或太忙时丢掉的，
-由服务端从会话记录（transcript）补上（`src/aiteam/api/tool_call_reconcile.py`）：
+一次工具调用是活动表（`agent_activities`）里的一行，主键由会话 id 与宿主的工具调用 id 派生（`aiteam.ids` 的
+`cc_tool_activity_id` 与 `codex_tool_activity_id`，后者还含 agent 的 id），开始与结束两个事件写的是同一行。事件只发
+一次，服务不在或太忙时丢掉的，由服务端从宿主自己的会话记录（transcript）补上：
 
+- **两个宿主共用一套**：`src/aiteam/api/tool_call_reconcile.py` 决定读哪些、缺什么、按什么顺序写。每个宿主另有两个
+  模块：哪些文件是它的、文件里的调用归谁（`api/cc_transcripts.py`、`api/codex_transcripts.py`），以及一行怎么读成一次
+  调用（`services/transcript_tool_calls.py`、`services/codex_rollout_calls.py`）。读文件时接着上次、分批、换到子进程
+  这些共同的部分在 `services/transcript_lines.py`。下面没有点名宿主的，对两边都成立。
 - **什么时候读**：每轮结束与会话结束（Stop、SessionEnd）读该会话及其子 agent 的会话记录，子 agent 结束
   （SubagentStop）读它自己的那份，服务启动时读停机期间写过的全部会话记录。没有定时器。
 - **从哪接着读**：本机表 `cc_transcript_positions` 记着每份文件读到哪、之前那段内容的摘要，以及那时还没有结果的
-  调用各从哪一行开始。位置与补的行在同一个事务里提交，进程随时被杀都不漏不重。只算写完整的行，事件到达时还没落盘的
-  几行由下一次读到。
-- **补什么**：库里没有的调用补一行；还停在 running、记录里已有结果的，用结果收尾；已结束的行一律不改。没有结果的
-  调用保持 running。补的内容与实时记录同一套取法（`src/aiteam/services/tool_call_text.py`），归属也走同一条路；
+  调用各从哪一行开始。Claude Code 按路径记，Codex 按文件名记，归档换目录后不重读。位置与补的行在同一个事务里提交，
+  进程随时被杀都不漏不重。只算写完整的行，事件到达时还没落盘的几行由下一次读到。
+- **补什么**：库里没有的调用补一行；还停在 running、记录里已有结果的，用结果收尾，只填空着的字段；已结束的行一律
+  不改。没有结果的调用保持 running。补的内容与实时记录同一套取法（`src/aiteam/services/tool_call_text.py`），归属也走同一条路；
   派工事件整个丢了的子 agent，按会话记录旁边的 `.meta.json` 补登记。
   宿主没运行就退回的调用（结果以 `<tool_use_error>` 开头）从不发事件，也按失败的调用补一行。OS 有意不记的几个工具
   （`tool_call_records.IGNORED_TOOLS`，与 hook 脚本不转发的是同一份名单，有用例钉住）不补。
+- **Codex 的调用从哪几种行读**：命令、改文件、MCP 调用、看图、扩展工具读 `item_completed`，一行就有开始、结束与
+  结果；派子 agent、发消息这类读 `function_call` 与它的结果行。Codex 不为失败的调用和没人等到结束的命令发完成事件，
+  这些行平时停在 running，由补账收尾。改文件的补行只有文件清单，没有补丁正文，会话文件里没有原文。
 - **旁路记录**：少数工具的调用除了活动行还留别的记录：派工、唤醒与交回（`agent_dispatches`）、`cc.message_sent`、
   `cc.task_stopped`、`decision.*`、工作流运行、频道身份声明、Codex 启动。哪些工具留什么只在
   `src/aiteam/services/tool_call_records.py` 定义，写入走 `HookTranslator._record_beside`（频道身份声明走它自己的
@@ -143,20 +151,21 @@ I17（授信锁与清单一致）、I18（AGENTS.md ≡ CLAUDE.md + 标准头）
 - **旁路记录恰好一次**：它们不与位置同一事务，靠的是两条。先写旁路记录，再提交行与位置，所以被杀后会重做，不会漏；
   每条记录的主键都由调用派生（事件是 `aiteam.ids.cc_tool_event_id`，派工按活动行派生），重做或与迟到的实时事件相撞
   时，后到的不写也不推送，所以不会重。数据库写不进时（锁得太久、磁盘满），这一相整个不记，留给下一次对账，频道身份声明
-  也一样；这条规则只在 `tool_call_records.beside`。已有的派工记录只有一处可以后补：派工方当时还没登记、留空的
+  也一样；这条规则只在 `tool_call_records.beside`。实时的 Codex 事件例外：它的完成事件会重发，写不进只记日志。已有的派工记录只有一处可以后补：派工方当时还没登记、留空的
   `caller_agent_id`。
 - **谁的会话才补**：会话有 Leader、且 Leader 属于某个已注册项目，才从它的会话记录补东西，行、收尾与旁路记录同一个判据
   （`HookTranslator._transcript_owner`）。其他会话只把读到的位置往后移。实时处理会登记这些会话的子 agent，但那不说明
-  主会话的调用是它们做的。
+  主会话的调用是它们做的。Codex 按根会话判，判据相同但要求 Leader 恰好一个；子 agent 的调用归它自己，一个事件都没到
+  过的补登记，评审这类不是子 agent 的线程归 Leader。不认识的 Codex 会话不存位置，以后认识了从头补。
 - **只补记录，不补当下**：补账不经过实时事件的其余处理，不唤醒、不提醒、不推送、不改会话、团队与 agent 的活跃状态，
   也不做文件冲突检测。补登记的 agent 从一开始就是 waiting，它所在的团队已经收工的，保持收工。
 - **怎么认出来**：补的那一相在 `tool_events` 里带 `recorded_from: "transcript"`，事件列表里也看得到；补的事件在
   `data` 里带同一个标记，时间是会话记录里的调用时间；补的派工记录 `source` 是 `backfill`。
-- **不补历史**：只算这份数据库第一次由带本功能的版本启动之后开始的调用，那个时刻存在 `cc_transcript_cutoff`。用时刻
-  而不是「第一次见到时的文件末尾」作界线，是因为文件可能很晚才被见到（某个配置目录还没有会话报过），那时它的末尾
-  已经越过了该补的部分。
-- **分叉来的行不算**：分叉会话与分叉子 agent 的文件开头带着原会话的行，按宿主写的标记跳过，规则在
-  `src/aiteam/services/transcript_tool_calls.py`。
+- **不补历史**：只算这份数据库第一次由带本功能的版本启动之后开始的调用，那个时刻存在 `cc_transcript_cutoff`，两个宿主
+  各一行，因为支持它们的版本不同。用时刻而不是「第一次见到时的文件末尾」作界线，是因为文件可能很晚才被见到（某个
+  配置目录还没有会话报过），那时它的末尾已经越过了该补的部分。
+- **别的会话的行不算**：分叉会话与分叉子 agent 的文件开头带着原会话的行，按宿主写的标记跳过；Codex 发起评审的文件
+  里还夹着评审线程的行，按行上的线程 id 跳过。规则在两个读取器里。
 
 ## 可能压缩存放的列
 

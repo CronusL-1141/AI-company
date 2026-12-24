@@ -69,7 +69,8 @@ if os.path.isfile(surface_path):
             problems.append("CODEX_SUPPORT_MODULES 存在重复登记")
         if codex_support & codex_entries:
             problems.append("配套模块与 Hook 入口重复登记")
-    codex_only = codex_entries | codex_support
+    # 声明为共用副本的配套模块不算适配器私有：下面按三方逐字节一致核对，缺一份就红。
+    codex_only = codex_entries | (codex_support - set(getattr(mod, "CODEX_SHARED_COMPANIONS", ())))
 for name in sorted(codex_only & (p | s)):
     where = " / ".join(d for d, files in ((plugin, p), (src, s)) if name in files)
     problems.append(f"{name}: 适配器私有文件名污染了 CC hook 目录（{where}）")

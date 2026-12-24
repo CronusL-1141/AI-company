@@ -29,7 +29,7 @@ Layer 1: Storage          - SQLite (WAL journaling) · PostgreSQL support on the
 
 ## Host Adapters
 
-Claude Code's plugin and Codex's adapter feed the same OS through separate installation and trust surfaces. The Codex adapter lives in `plugin/harness/codex/`; its observation entry and matching helper modules must be installed together. The following event map describes the Claude Code adapter only.
+Claude Code's plugin and Codex's adapter feed the same OS through separate installation and trust surfaces. The Codex adapter lives in `plugin/harness/codex/`; its observation entry and matching helper modules must be installed together. The event map below describes the Claude Code adapter; what differs in Codex follows it.
 
 ## Hook System (3 scripts across 16 Lifecycle Events - Claude Code Adapter)
 
@@ -56,6 +56,16 @@ PreCompact       → POST                          - Note which context is being
 PostCompact      → POST                          - Confirm the compaction actually happened; when the compact start did not run, mark the brief as gone from the context, so the next prompt brings it
 WorktreeRemove   → POST                          - An isolated worktree is gone
 ```
+
+### Codex
+
+Codex 0.149.0 or later hands its events to the local service over the OS MCP connection it already has. Only the session start runs a process, so that it can tell you when no service is there.
+
+- **Events**: session start, prompt, before and after a tool, sub-agent start and stop, and stop.
+- **Refused commands**: from Codex 0.166.0 on, the three kinds Claude Code has refused too. The user sees one line, the model also gets the reason and the right way to do it. A command that may run is let through without a word.
+- **Who holds a branch**: a commit onto a branch another session holds is refused while that session's Codex window is open. Close the window and the branch is free. Sessions in the desktop app or VS Code whose window OS cannot see hold no branch.
+- **While the service is down**: Codex prints its own hook failure at each tool call and runs the tool. OS fills in those calls from the session file later.
+- **Setups that cannot switch** keep one process per event: an older Codex, an OS MCP server that is not connected over HTTP, or a tool list of your own that leaves out `os_hook_event`. The installer says which one it is and what to do.
 
 ## Agent templates
 

@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from testlib import host_stdin
 
+from aiteam.services import tool_catalog_codex
+
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "plugin/harness/codex/hooks"
 
@@ -42,6 +44,15 @@ def test_main_catalog_covers_core_without_parameter_schemas(home, language):
     assert {"unified_search", "task_create", "report_read"} <= names
     assert len(result) <= catalog.MAX_CATALOG_CHARS
     assert "inputSchema" not in result and "properties" not in result
+
+
+def test_the_service_lists_the_same_tools_by_the_policy_of_the_home_it_is_given(home, tmp_path):
+    other = tmp_path / "another-home"
+    other.mkdir()
+    (other / "config.toml").write_text('[mcp_servers.ai-team-os]\nenabled_tools=["report_read"]\n')
+    assert "- report_read:" in tool_catalog_codex.render_catalog({}, home=other)
+    assert "- task_status:" not in tool_catalog_codex.render_catalog({}, home=other)
+    assert "- task_status:" in tool_catalog_codex.render_catalog({})
 
 
 @pytest.mark.parametrize("config", [

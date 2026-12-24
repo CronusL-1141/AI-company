@@ -260,9 +260,14 @@ async def latest_written_files(db_url: str, agent_ids: Sequence[str]) -> dict[st
 
 
 async def compact_times(db_url: str, session_id: str, start: datetime, end: datetime) -> list[datetime]:
-    """When the session's context was compacted, within the window."""
+    """When the session's own context was compacted, within the window.
+
+    A sub-agent's compaction names its ``agent_id``; those stored before that was
+    recorded cannot be told apart and count as the session's.
+    """
     statement = text(
         "SELECT timestamp FROM events WHERE type = :type AND source = :source"
+        " AND json_extract(data, '$.agent_id') IS NULL"
         " AND timestamp >= :start AND timestamp < :end ORDER BY timestamp"
     ).bindparams(
         bindparam("type", COMPACT_EVENT), bindparam("source", f"session:{session_id}"),

@@ -19,8 +19,11 @@ import tomllib
 from collections.abc import Iterable
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
-# The modules both harnesses share (scripts/check_codex_isolation.py VERBATIM_COPIES):
-# every observer version folder carries them beside the entries that load them.
+# The modules both harnesses have shared since the first observer release: every version
+# folder carries them beside the entries that load them. Never add to these. A released
+# adapter reads this list out of the program that runs it, a newer one when an update is
+# undone, and then looks for each name in its own files. A module shared since then is one
+# of its tree's CODEX_SUPPORT_MODULES (plugin/harness/codex/surface.py).
 SHARED_MODULES = ("hook_core.py", "user_notice.py")
 PROJECT = "pyproject.toml"
 

@@ -11,6 +11,9 @@ looks exactly like "the feature just does not do anything".
 So the manifest is checked at generation time instead:
 
   1:1        plugin/harness/codex/hooks.json is byte-for-byte render() output
+  calls      an mcp_tool handler names the service's own server and tool, sends
+             exactly the fields the service reads, and carries none of the four
+             fields an older host leaves out of what it trusts
   shape      top level carries `hooks` only - no description, no version
   events     only events this harness delivers; no CC-only event names
   timeouts   integer seconds; a session-end handler stays inside its hard budget
@@ -26,7 +29,12 @@ reports the standalone binary on PATH, which was measured to differ from the
 carrying core on the same machine the same day), and R8(c) forbids version
 literals outside the two constants in the surface module.
 
-Usage: python3 scripts/check_codex_hook_surface.py    (from the repo root)
+Two forms are checked: hooks.json, where Codex calls the service itself, and the
+command form (render_manifest() without the calls), which installations that
+cannot switch keep.
+
+Usage: python3 scripts/check_codex_hook_surface.py            # check (from the repo root)
+       python3 scripts/check_codex_hook_surface.py --write    # regenerate hooks.json and hook-trust.lock
 Exit code: 0 = aligned, 1 = drift.
 """
 
@@ -47,6 +55,13 @@ ROOT = Path(__file__).resolve().parent.parent
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 MANIFEST_PATH = CODEX_DIR / "hooks.json"
 SURFACE_PATH = CODEX_DIR / "surface.py"
+LOCK_PATH = CODEX_DIR / "hook-trust.lock"
+CALLS_PATH = ROOT / "src" / "aiteam" / "mcp" / "codex_hooks.py"
+
+# All a call may carry. A newer host also reads additionalContextLimit, onFailure, statusMessage and
+# includeWorkspaceRoots; an older one leaves them out of what it trusts, so two versions of Codex on one
+# hooks.json would each void the other's approval.
+_CALL_FIELDS = {"type", "server", "tool", "input", "timeout"}
 
 # Home-directory shaped literals. The manifest is a placeholder rendering; the
 # moment somebody pastes their own absolute path in, it stops being portable and
@@ -91,9 +106,9 @@ _CLI_VERSION_RE = (
 _SCAN_SUFFIXES = (".py", ".json", ".md", ".lock", ".rules", ".toml", ".txt")
 
 
-def _load_surface():
-    """Import the surface module by path, without importing the package."""
-    spec = importlib.util.spec_from_file_location("codex_surface", SURFACE_PATH)
+def _load(path: Path):
+    """Import a module by path, without importing the package it is in."""
+    spec = importlib.util.spec_from_file_location(f"codex_{path.stem}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -109,14 +124,11 @@ def _iter_handlers(manifest: dict):
                 yield event, group_index, matcher, handler_index, handler
 
 
-def check_render_identity(surface, text: str, errors: list[str]) -> None:
-    if text != surface.render():
+def check_render_identity(surface, calls, text: str, errors: list[str]) -> None:
+    if text != surface.render(calls):
         errors.append(
-            "hooks.json 不等于 surface.render() 的产物 —— 清单被手改过，或改了 surface 没重新生成。"
-            "修法：python3 -c \"import importlib.util,pathlib;"
-            "s=importlib.util.spec_from_file_location('s','plugin/harness/codex/surface.py');"
-            "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
-            "pathlib.Path('plugin/harness/codex/hooks.json').write_text(m.render(),encoding='utf-8')\""
+            "hooks.json 不等于 surface.render() 的产物 —— 清单被手改过，或改了 surface.py / codex_hooks.py 没重新生成。"
+            "修法：python3 scripts/check_codex_hook_surface.py --write"
         )
 
 
@@ -139,7 +151,7 @@ def check_events(surface, manifest: dict, errors: list[str]) -> None:
 
 
 def check_surface_manifest_one_to_one(surface, manifest: dict, errors: list[str]) -> None:
-    """Compare the two as unordered sets of comparable rows plus ordered keys.
+    """Compare the command form with the table as unordered sets of comparable rows.
 
     render() identity already pins the text, but this comparison is what tells a
     human *which* row drifted when somebody edits both sides.
@@ -166,17 +178,46 @@ def check_surface_manifest_one_to_one(surface, manifest: dict, errors: list[str]
     only_surface = [row for row in from_surface if row not in from_manifest]
     only_manifest = [row for row in from_manifest if row not in from_surface]
     for row in only_surface:
-        errors.append(f"CODEX_HOOK_SURFACE 有而 hooks.json 无: {row}")
+        errors.append(f"CODEX_HOOK_SURFACE 有而命令形态的清单无: {row}")
     for row in only_manifest:
-        errors.append(f"hooks.json 有而 CODEX_HOOK_SURFACE 无: {row}")
+        errors.append(f"命令形态的清单有而 CODEX_HOOK_SURFACE 无: {row}")
+
+
+def check_calls(surface, calls, manifest: dict, errors: list[str]) -> None:
+    """Every event the service answers is one call to it, with the fields and the limit it reads."""
+    called = [event for event, *_position, handler in _iter_handlers(manifest) if handler.get("type") == "mcp_tool"]
+    if sorted(called) != sorted(calls.EVENTS):
+        errors.append(f"走 mcp_tool 的事件应恰为 {sorted(calls.EVENTS)}，各一条，实为 {sorted(called)}")
+    scripts = [_script_of(handler["command"]) for *_position, handler in _iter_handlers(manifest)
+               if handler.get("type") == "command"]
+    if scripts != [surface.CODEX_PROCESS_SCRIPT]:
+        errors.append(f"还起进程的应只有 {surface.CODEX_PROCESS_SCRIPT}，实为 {scripts}")
+    for event, group_index, _matcher, handler_index, handler in _iter_handlers(manifest):
+        if handler.get("type") != "mcp_tool" or event not in calls.EVENTS:
+            continue
+        where, expected = f"{event}:{group_index}:{handler_index}", calls.EVENTS[event]
+        if extra := set(handler) - _CALL_FIELDS:
+            errors.append(f"{where}: 多写了 {sorted(extra)} —— 旧宿主不把它们算进授信，新旧两个 Codex 会互相让对方失信")
+        if (handler.get("server"), handler.get("tool")) != (calls.SERVER, calls.TOOL):
+            errors.append(f"{where}: 服务器与工具名应为 {calls.SERVER} / {calls.TOOL}，"
+                          f"实为 {handler.get('server')} / {handler.get('tool')} —— 服务端不会答")
+        fields = {name: f"${{{name}}}" for name in expected.fields}
+        given = handler.get("input", {})
+        constants = {key for key in given if key not in fields}
+        if {key: value for key, value in given.items() if key in fields} != fields:
+            errors.append(f"{where}: 参数不等于服务端读的字段表 {list(fields)}，实为 {given}")
+        if constants - ({calls.READER, calls.PROJECT} if event == "UserPromptSubmit" else set()):
+            errors.append(f"{where}: 多送了服务端不读的参数 {sorted(constants)}")
+        if handler.get("timeout") != expected.timeout_s:
+            errors.append(f"{where}: timeout 应为 {expected.timeout_s}，实为 {handler.get('timeout')}")
 
 
 def check_handlers(surface, manifest: dict, errors: list[str]) -> None:
+    """What every handler and every command needs. The calls are ``check_calls``'s."""
     for event, group_index, _matcher, handler_index, handler in _iter_handlers(manifest):
         where = f"{event}:{group_index}:{handler_index}"
-
-        if handler.get("type") != "command":
-            errors.append(f"{where}: type 应为 command，实为 {handler.get('type')!r}")
+        if handler.get("type") not in ("command", "mcp_tool"):
+            errors.append(f"{where}: type 应为 command 或 mcp_tool，实为 {handler.get('type')!r}")
 
         if "async" in handler:
             errors.append(f"{where}: 带 async 键 —— 异步 handler 的产出与超时都不可观测，禁用")
@@ -192,6 +233,8 @@ def check_handlers(surface, manifest: dict, errors: list[str]) -> None:
                 f"{surface.SESSION_END_MAX_TIMEOUT_SEC}s —— 超出部分的产出会被直接丢弃"
             )
 
+        if handler.get("type") == "mcp_tool":
+            continue
         for column in ("command", "command_windows"):
             value = handler.get(column)
             if not isinstance(value, str) or not value.strip():
@@ -372,21 +415,29 @@ def check_r8_version_constants(surface, errors: list[str]) -> None:
                 )
 
 
+def _write(surface, calls) -> int:
+    """Regenerate the manifest and its trust lock from the two modules they are rendered from."""
+    MANIFEST_PATH.write_text(surface.render(calls), encoding="utf-8")
+    LOCK_PATH.write_text(surface.render_trust_lock(surface.render_manifest(calls)), encoding="utf-8")
+    print(f"[OK] 已重新生成 {MANIFEST_PATH.relative_to(ROOT)} 与 {LOCK_PATH.relative_to(ROOT)}")
+    return 0
+
+
 def main() -> int:
     errors: list[str] = []
 
-    if not MANIFEST_PATH.exists():
-        print(f"[FAIL] I15: 缺 {MANIFEST_PATH.relative_to(ROOT)}")
-        return 1
-    if not SURFACE_PATH.exists():
-        print(f"[FAIL] I15: 缺 {SURFACE_PATH.relative_to(ROOT)}")
-        return 1
+    for path in (MANIFEST_PATH, SURFACE_PATH, CALLS_PATH):
+        if not path.exists():
+            print(f"[FAIL] I15: 缺 {path.relative_to(ROOT)}")
+            return 1
 
     try:
-        surface = _load_surface()
+        surface, calls = _load(SURFACE_PATH), _load(CALLS_PATH)
     except Exception as exc:  # noqa: BLE001 - a surface that will not import is itself the finding
-        print(f"[FAIL] I15: surface.py 无法导入 —— {type(exc).__name__}: {exc}")
+        print(f"[FAIL] I15: surface.py 或 codex_hooks.py 无法导入 —— {type(exc).__name__}: {exc}")
         return 1
+    if "--write" in sys.argv:
+        return _write(surface, calls)
     text = MANIFEST_PATH.read_text(encoding="utf-8")
     try:
         manifest = json.loads(text)
@@ -394,26 +445,29 @@ def main() -> int:
         print(f"[FAIL] I15: hooks.json 不是合法 JSON —— {exc}")
         return 1
 
-    check_render_identity(surface, text, errors)
+    commands = surface.render_manifest()
+    check_render_identity(surface, calls, text, errors)
     check_manifest_shape(manifest, errors)
-    check_events(surface, manifest, errors)
-    check_surface_manifest_one_to_one(surface, manifest, errors)
-    check_handlers(surface, manifest, errors)
-    check_matchers(surface, manifest, errors)
+    check_calls(surface, calls, manifest, errors)
+    check_surface_manifest_one_to_one(surface, commands, errors)
+    for form in (manifest, commands):
+        check_events(surface, form, errors)
+        check_handlers(surface, form, errors)
+        check_matchers(surface, form, errors)
     check_no_home_literals(text, errors)
     check_r8_version_source(errors)
     check_r8_version_constants(surface, errors)
 
     if errors:
         print(f"[FAIL] I15/R8: {len(errors)} 处问题")
-        for error in errors:
+        for error in dict.fromkeys(errors):
             print(f"  - {error}")
         return 1
 
-    handlers = sum(1 for _ in _iter_handlers(manifest))
     events = len(manifest.get("hooks", {}))
     print(
-        f"[OK] I15/R8: Codex hook 清单与 surface 1:1（{events} 事件 / {handlers} handler），"
+        f"[OK] I15/R8: Codex hook 清单与 surface 1:1（{events} 事件，{len(calls.EVENTS)} 条由 Codex 直接调用服务；"
+        f"命令形态 {sum(1 for _ in _iter_handlers(commands))} handler），"
         "占位符成对、matcher 全为 payload 面且已登记、版本字面量只在两个常量里"
     )
     return 0

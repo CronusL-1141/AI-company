@@ -435,7 +435,7 @@ def test_status_reads_a_linked_hooks_json_and_fails_only_when_the_registration_i
     assert module.status(ROOT, codex_home, Path(sys.executable)) == (0 if registered else 1)
     out = capsys.readouterr().out
     assert "注册文件是你的链接" in out and "OS 只读不改写" in out
-    assert ("手动把下面这些组" in out and str(_observer(module, codex_home)) in out) is not registered
+    assert ("手动把下面这些事件整段换成这样" in out and str(_observer(module, codex_home)) in out) is not registered
 
 
 def test_uninstall_reads_a_linked_receipt_and_keeps_the_link(adapter, tmp_path, capsys) -> None:

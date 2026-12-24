@@ -66,14 +66,17 @@ FORBIDDEN_LITERALS = (
     ("settings.json", "CC 全局配置文件名 —— 适配器不得有任何写入点"),
 )
 
-# One narrow exemption, and it defends itself. The shared hook core is a
-# verbatim third copy pinned byte-for-byte by I1; it legitimately names the OS
-# data directory, which happens to live under the CC home path today. The
-# exemption is void the moment the copy stops being verbatim, so it cannot be
-# used to smuggle anything in.
+# Adapter files that are copies of another file of the tree, and must stay so byte for byte.
+# One narrow exemption from the scan below, and it defends itself: a copy of a CC hook is
+# not scanned, as the shared hook core legitimately names the OS data directory, which
+# happens to live under the CC home path today. The exemption is void the moment the copy
+# stops being verbatim, so it cannot be used to smuggle anything in. A copy of anything
+# else (the tool index, which the service renders too) is scanned like the adapter's own.
 VERBATIM_COPIES = {
     Path("hooks/hook_core.py"): CC_HOOKS_DIR / "hook_core.py",
+    Path("hooks/session_facts.py"): CC_HOOKS_DIR / "session_facts.py",
     Path("hooks/user_notice.py"): CC_HOOKS_DIR / "user_notice.py",
+    Path("hooks/tool_catalog_codex.py"): ROOT / "src" / "aiteam" / "services" / "tool_catalog_codex.py",
 }
 
 _SOURCE_DIR_RE = re.compile(r'project_root\s*/\s*"plugin"\s*/\s*"([^"]+)"')
@@ -121,10 +124,11 @@ def check_one_way_dependency(errors: list[str]) -> None:
             if source.read_bytes() != path.read_bytes():
                 errors.append(
                     f"{relative}: 与 {source.relative_to(ROOT)} 不再逐字节相同 —— "
-                    "它的字面量豁免以「逐字节副本」为唯一前提，前提没了豁免就没了"
+                    "两份必须一起改；CC hook 副本的字面量豁免也以此为唯一前提"
                 )
                 continue
-            continue
+            if source.parent == CC_HOOKS_DIR:
+                continue
 
         try:
             text = path.read_text(encoding="utf-8")
@@ -205,9 +209,11 @@ def check_same_name_ban(surface, errors: list[str]) -> None:
         if not directory.exists():
             errors.append(f"缺 CC hook 目录 {directory.name} —— 无法断言同名禁令")
         cc_names.update(path.name for path in directory.glob("*.py"))
+    declared = getattr(surface, "CODEX_SHARED_COMPANIONS", ())
+    shared = {name for name in declared if Path("hooks") / name in VERBATIM_COPIES}
     owned = (*surface.CODEX_HOOK_SCRIPTS, *_support_module_names(surface, errors))
     for script in owned:
-        if script in cc_names:
+        if script in cc_names and script not in shared:
             errors.append(
                 f"适配器文件 {script} 与 CC hook 同名 —— 同名会让副本对钉读不懂，"
                 "也让运行时路径分不出属于哪个 harness"
@@ -246,7 +252,7 @@ def main() -> int:
     print(
         f"[OK] I20: 适配器单向依赖成立；install.py 取源集合仍为 {sorted(EXPECTED_SOURCE_DIRS)}；"
         f"{len(surface.CODEX_HOOK_SCRIPTS)} 个入口与 "
-        f"{len(getattr(surface, 'CODEX_SUPPORT_MODULES', ()))} 个配套模块与 CC hook 零重名"
+        f"{len(getattr(surface, 'CODEX_SUPPORT_MODULES', ()))} 个配套模块，除声明的共用副本外与 CC hook 零重名"
     )
     return 0
 

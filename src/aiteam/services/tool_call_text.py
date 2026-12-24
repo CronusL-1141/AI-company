@@ -16,8 +16,9 @@ import re
 
 from aiteam.text_safety import clean_text
 
-# How Claude Code names this server's tools: agent_activities.tool_name keeps the prefix.
-TOOL_PREFIX = "mcp__ai-team-os__"
+# How each host names this server's tools, which agent_activities.tool_name keeps: Claude
+# Code keeps the server name, Codex turns its dashes into underscores.
+_TOOL_PREFIXES = ("mcp__ai-team-os__", "mcp__ai_team_os__")
 
 # A tool_use_id usable as a call's identity. A call without one is recorded live under
 # a random row id, so nothing else may record it a second time.
@@ -87,5 +88,8 @@ def clean_error(error: object) -> str:
 
 
 def normalize_tool_name(full_name: str) -> str:
-    """The tool's own name, without this server's prefix; any other name as it is."""
-    return full_name.removeprefix(TOOL_PREFIX)
+    """The tool's own name, without this server's prefix by either host; any other name as it is."""
+    for prefix in _TOOL_PREFIXES:
+        if full_name.startswith(prefix):
+            return full_name[len(prefix):]
+    return full_name

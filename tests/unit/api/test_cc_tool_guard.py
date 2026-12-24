@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from testlib import use_home
 
-from aiteam.api import cc_tool_guard, middleware
+from aiteam.api import cc_tool_guard, middleware, tool_refusal
 from aiteam.api.routes import hooks as routes
 from aiteam.hooks import hook_core, http_hooks, workflow_reminder
 from aiteam.services.tool_guard import dispatch, look, teardown_guard
@@ -130,7 +130,7 @@ def stuck(stage, monkeypatch):
 def test_the_answer_is_on_its_way_before_claude_code_stops_waiting():
     """It runs the tool then: a refusal must be out by that time, for either entry."""
     [registered] = [timeout for event, _matcher, timeout in http_hooks.HTTP_HOOKS if event == cc_tool_guard.EVENT]
-    late = cc_tool_guard.ANSWERED_WITHIN_S
+    late = tool_refusal.ANSWERED_WITHIN_S
     assert cc_tool_guard.LIMIT.host_s == registered >= cc_tool_guard.LIMIT.answer_s + late + 1
     assert late < workflow_reminder.WAY_BACK_S
     assert workflow_reminder.ANSWER_S + workflow_reminder.WAY_BACK_S <= workflow_reminder.HOST_S - 0.5
@@ -161,8 +161,8 @@ async def test_a_refusal_goes_out_without_its_line_when_that_cannot_be_had(stage
             release.wait(60)
         raise OSError("notice log")
 
-    monkeypatch.setattr(cc_tool_guard, "_notice", render)
-    monkeypatch.setattr(cc_tool_guard, "_LAST_NOTICE_S", 0.05)
+    monkeypatch.setattr(tool_refusal, "notice", render)
+    monkeypatch.setattr(tool_refusal, "_LAST_NOTICE_S", 0.05)
     try:
         answer = await hook_output(stage.bash("git add .env"), limit=_SOON)
     finally:

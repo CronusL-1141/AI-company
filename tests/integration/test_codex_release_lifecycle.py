@@ -18,6 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from aiteam.mcp import codex_hooks
+
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = ROOT / "scripts/codex_adapter.py"
 RUNTIME = ROOT / "scripts/codex_runtime.py"
@@ -186,7 +188,17 @@ def test_real_published_no_receipt_upgrade_keeps_custom_registration(sandbox, ar
     observer.rename(aside)
     result = adapter(info, "update", *options)
     assert result.returncode == 0, result.stderr
-    assert json.loads(hooks.read_text()) == manifest
+    registered = json.loads(hooks.read_text())
+    if hooks_only:
+        assert registered == manifest, "without the HTTP connection the commands stay as they are"
+    else:
+        prompt = registered["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        assert prompt == {**codex_hooks.handler("UserPromptSubmit", reader="release-reader",
+                                                project_id="pinned-project"), "timeout": 7}
+        assert registered["hooks"]["SessionStart"][0]["hooks"][0] == (
+            manifest["hooks"]["SessionStart"][0]["hooks"][0])
+        assert {event for event, groups in registered["hooks"].items() for group in groups
+                for handler in group["hooks"] if codex_hooks.owns(handler)} == set(codex_hooks.EVENTS)
     migrated = tomllib.loads(config.read_text())
     assert migrated["model"] == "user-model"
     assert migrated["mcp_servers"]["third-party"] == {"command": "preserve"}
@@ -205,7 +217,7 @@ def test_real_published_no_receipt_upgrade_keeps_custom_registration(sandbox, ar
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert adapter(info, "update", *options).returncode == 0
-    assert json.loads(hooks.read_text()) == manifest
+    assert json.loads(hooks.read_text()) == registered
 
 
 @pytest.mark.skipif(not os.environ.get("AITEAM_TEST_CODEX_BINARY"), reason="native Codex binary opt-in required")

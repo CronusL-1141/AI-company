@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import logging
 import os
 import runpy
 import stat
 import tomllib
 from pathlib import Path
 
-from aiteam.desktop import codex_registration, codex_transaction, layout
+from aiteam.desktop import codex_registration, codex_transaction, install, layout
 from aiteam.desktop.adapter_state import read_state, write_state
 from aiteam.desktop.layout import PackageError
 from aiteam.hooks import hook_versions
 from aiteam.services import codex_receipt, managed_paths
 from aiteam.types import AdapterAction, AdapterPhase, AdapterResult, AdapterTarget
+
+logger = logging.getLogger(__name__)
 
 OBSERVER = Path("hooks") / "ai-team-os-observer"
 RECEIPT = OBSERVER / ".aiteam-codex-install.json"
@@ -32,17 +34,6 @@ def _read(root: Path, path: Path, *, follow: bool = False) -> bytes | None:
     if seen.kind != "file" and not (follow and seen.kind == "linked"):
         raise PackageError("codex_path_conflict", f"Codex {path} 不是可安全修改的普通文件。")
     return seen.data
-
-
-def _document(root: Path, *, follow: bool = False) -> dict:
-    raw = _read(root, MANIFEST, follow=follow)
-    try:
-        document = json.loads(raw) if raw is not None else {}
-    except (UnicodeError, ValueError) as exc:
-        raise PackageError("codex_hooks_invalid", "Codex hooks.json 无法解析。") from exc
-    if not isinstance(document, dict) or not isinstance(document.get("hooks", {}), dict):
-        raise PackageError("codex_hooks_invalid", "Codex hooks.json 的结构无效。")
-    return document
 
 
 def _configuration(root: Path, *, follow: bool = False) -> tuple[str, dict]:
@@ -65,6 +56,14 @@ def _receipt(root: Path, *, follow: bool = False) -> dict:
     receipt, problem = codex_receipt.parse(raw)
     if problem:
         raise PackageError("codex_receipt_invalid", f"Codex 安装回执无效（{problem}）。请先核对原安装。")
+    return receipt
+
+
+def _recorded_receipt(raw: bytes | None) -> dict:
+    """The receipt as the recovery record has it; empty when there was none then."""
+    receipt, problem = codex_receipt.parse(raw) if raw is not None else ({}, "")
+    if problem:
+        raise PackageError("codex_state_invalid", "本机恢复记录中的 Codex 安装回执无效。")
     return receipt
 
 
@@ -118,7 +117,7 @@ def _transport(server: dict) -> str:
 
 def _status(target: AdapterTarget, state: dict) -> AdapterResult:
     receipt = _receipt(target.root, follow=True)
-    document = _document(target.root, follow=True)
+    manifest = _read(target.root, MANIFEST, follow=True)
     _, server = _configuration(target.root, follow=True)
     release = hook_versions.current(target.root, target.root / OBSERVER, known=receipt.get("files", []))
     provider = receipt.get("provider", "source") if receipt else "none"
@@ -131,8 +130,8 @@ def _status(target: AdapterTarget, state: dict) -> AdapterResult:
     if state.get("active"):
         # Compare recorded fields to what is on disk. This also distinguishes
         # changing a command from merely keeping an install receipt around.
-        codex_transaction.check_active(target.root, document, server, state["active"])
-    elif not receipt and any(document.get("hooks", {}).values()):
+        codex_transaction.check_active(target.root, manifest, server, state["active"])
+    elif not receipt and any(codex_transaction.manifest_document(manifest).get("hooks", {}).values()):
         provider = "other"
     if receipt and (release.layout not in {"flat", "versioned"}
                     or (release.layout == "versioned" and not release.whole)):
@@ -206,33 +205,120 @@ def _mcp_plan(policy: dict, target: AdapterTarget, receipt: dict, server: dict, 
     return changes, files, metadata, "http", kept
 
 
-def _connect(target: AdapterTarget, state: dict, policy: dict, *,
-             repairing: bool = False) -> tuple[dict, dict[Path, bytes]]:
-    root = target.root
-    document, (text, server), receipt = _document(root), _configuration(root, follow=True), _receipt(root)
-    active = state.get("active", [])
-    if repairing and not receipt:
-        prior = codex_transaction.recorded_file(active, RECEIPT)
-        if prior is not None:
-            receipt, reason = codex_receipt.parse(prior)
-            if reason:
-                raise PackageError("codex_state_invalid", "本机恢复记录中的 Codex 安装回执无效。")
-    if receipt.get("provider") == "package" and not active:
-        raise PackageError("codex_desktop_receipt_missing", "此 Codex 根缺少可验证的桌面接入前值，请先恢复接入记录。")
-    codex_transaction.check_active(root, document, server, active, repairing=repairing)
-    executable = target.source_python or layout.executable(target.program_root, "aiteam-host")
+def _replacing_service(target: AdapterTarget) -> bool:
+    """Whether the running service gives way to the one of this target: a program change is under way, or previewed."""
+    from aiteam.desktop import handoff, program_state
+
+    change = program_state.pending(target.program_root)
+    if change is not None:
+        return handoff.changes_source(change)
+    return target.version_dir != layout.selected_version(target.program_root)
+
+
+def _answers_calls(policy: dict, target: AdapterTarget) -> bool:
+    """Whether this target's service answers Codex's own calls. The rules of an earlier release know no calls."""
+    return "service_calls" in policy and policy["service_calls"](target.materials) is not None
+
+
+def _executable(target: AdapterTarget) -> Path:
+    return target.source_python or layout.executable(target.program_root, "aiteam-host")
+
+
+def _usable_executable(target: AdapterTarget) -> Path:
+    executable = _executable(target)
     if target.source_root:
         _source_paths({"root": str(target.source_root), "python": str(executable)})
-    elif (not executable.is_file() or executable.resolve() != executable
-          or not os.access(executable, os.X_OK)):
+    elif not executable.is_file() or executable.resolve() != executable or not os.access(executable, os.X_OK):
         raise PackageError("missing_launcher", "找不到可用的桌面固定入口 aiteam-host。")
-    prior = _old_manifest(policy, target, receipt)
-    desired = policy["installed_manifest"](target.materials, root, executable, package=target.provider == "package")
-    registration, registered = codex_registration.plan(document, desired, prior, root / OBSERVER)
+    return executable
+
+
+def _connection_kept(target: AdapterTarget, server: dict, receipt: dict) -> bool:
+    """Whether the MCP entry is not of this target's installation, which then does not know the service behind it."""
+    helper = server.get("http_headers_helper")
+    if not helper or helper != receipt.get("mcp_installed", {}).get("http_headers_helper"):
+        return True
+    host = hook_versions.command_line([str(layout.executable(target.program_root, "aiteam-host")), "http-headers"])
+    return helper.startswith(host) != (target.provider == "package")
+
+
+def _calling(policy: dict, target: AdapterTarget, document: dict, server: dict, receipt: dict) -> tuple[dict, str]:
+    """(the registration with Codex calling the service where it can, why it cannot here)."""
+    package = target.provider == "package"
+    document, why = policy["plan_registration"](
+        target.materials, target.root, _executable(target), document, server, package=package,
+        connection_kept=_connection_kept(target, server, receipt), replacing_service=_replacing_service(target),
+        database=install.database_path(target.program_root) if package else None)
+    return document, why[0] if why else ""
+
+
+def unswitched(target: AdapterTarget) -> str:
+    """Why the hooks of this root still start a process each, for the user; "" when they do not have to.
+
+    Asked once an operation is over, so what cannot be read any more must not turn it into a failure.
+    """
+    try:
+        policy = _policy(target)
+        if not _answers_calls(policy, target):
+            return ""
+        document = codex_transaction.manifest_document(_read(target.root, MANIFEST, follow=True))
+        return _calling(policy, target, document, _configuration(target.root, follow=True)[1],
+                        _receipt(target.root, follow=True))[1]
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Why Codex's hooks of %s still start processes could not be told: %s", target.root, exc)
+        return ""
+
+
+def _registration(policy: dict, target: AdapterTarget, manifest: bytes | None, server: dict, receipt: dict,
+                  prior: dict) -> tuple[bytes | None, set[str], str]:
+    """(the registration file for this target, the OS scripts it ran so far, why it stays with commands).
+
+    ``manifest``: the file to start from. ``server``, ``receipt``: the MCP entry and the record of it, as the
+    operation leaves them.
+    """
+    document = codex_transaction.manifest_document(manifest)
+    desired = policy["installed_manifest"](target.materials, target.root, _executable(target),
+                                           package=target.provider == "package")
+    answers = _answers_calls(policy, target)
+    changes, registered = codex_registration.plan(document, desired, prior, target.root / OBSERVER, append=not answers)
+    document, why = codex_registration.apply(document, changes, forward=True), ""
+    if answers:
+        document, why = _calling(policy, target, document, server, receipt)
+    return codex_transaction.manifest_bytes(manifest, document), registered, why
+
+
+def _connect(target: AdapterTarget, state: dict, policy: dict, *,
+             repairing: bool = False) -> tuple[dict, dict[Path, bytes]]:
+    """(the plan of this connection, the version files to put in place first).
+
+    A release whose service does not answer Codex's calls gets the commands back: the
+    registration is first taken to what it was before the calls. The program of that
+    release cannot read their record either, so the plan has the ``active`` to leave it.
+    """
+    root = target.root
+    manifest, (text, server), receipt = _read(root, MANIFEST), _configuration(root, follow=True), _receipt(root)
+    active = state.get("active", [])
+    if repairing and not receipt:
+        receipt = _recorded_receipt(codex_transaction.recorded_file(active, RECEIPT))
+    if receipt.get("provider") == "package" and not active:
+        raise PackageError("codex_desktop_receipt_missing", "此 Codex 根缺少可验证的桌面接入前值，请先恢复接入记录。")
+    codex_transaction.check_active(root, manifest, server, active, repairing=repairing)
+    executable = _usable_executable(target)
+    base, earlier, later = ((manifest, active, []) if _answers_calls(policy, target)
+                            else codex_transaction.before_calls(manifest, active))
+    # What is taken back to an earlier step runs the commands of that step's receipt.
+    then = _recorded_receipt(codex_transaction.restored_file(root, later, RECEIPT)) if later else receipt
+    prior = _old_manifest(policy, target, then)
     mcp, helper, metadata, transport, kept = _mcp_plan(policy, target, receipt, server, executable)
     if mcp:
         _read(root, CONFIG, follow=False)
         policy["edit_mcp_config"](text, {key: edit["after"] for key, edit in mcp.items()}, set())
+    registration, registered, why = _registration(
+        policy, target, base, {**server, **{key: edit["after"] for key, edit in mcp.items()}}, metadata, prior)
+    if not _answers_calls(policy, target) and codex_registration.has_calls(
+            codex_transaction.manifest_document(registration)):
+        kept.append("hooks.json 里还有由 Codex 直接调用服务的注册，这个版本的服务答不了，每次工具调用会多出两段红字。"
+                    "请在 hooks.json 里删掉类型是 mcp_tool、服务器是 ai-team-os 的条目。")
     hooks_only = not metadata.get("mcp_installed")
     files, release, warnings = policy["desktop_hook_plan"](
         target.materials, root, executable, receipt, registered,
@@ -248,12 +334,15 @@ def _connect(target: AdapterTarget, state: dict, policy: dict, *,
     staged = {path: content for path, content in files.items()
               if hook_versions.VERSIONS in path.relative_to(root).parts}
     files = codex_transaction.file_changes(root, (files | helper).items(), exclude=staged)
-    return {
-        "registration": registration, "mcp": mcp, "files": files, "release": release,
-        "source": _from_source(receipt), "kept": kept + warnings, "provider": target.provider,
-        "mcp_table_present": "ai-team-os" in tomllib.loads(text).get("mcp_servers", {}),
-        "transport": transport,
-    }, staged
+    edit = {**codex_transaction.registration_edit(manifest, registration), "mcp": mcp, "files": files,
+            "source": _from_source(receipt),
+            "mcp_table_present": "ai-team-os" in tomllib.loads(text).get("mcp_servers", {})}
+    plan = {"edits": [edit], "forward": True, "release": release, "provider": target.provider,
+            "transport": transport, "kept": kept + warnings, "unswitched": why}
+    if later:
+        net = codex_transaction.registration_edit(base, registration)
+        plan["active"] = [*earlier, codex_transaction.combined([*later, edit], net)]
+    return plan, staged
 
 
 def _selection(target: AdapterTarget) -> str:
@@ -262,9 +351,7 @@ def _selection(target: AdapterTarget) -> str:
 
 def _plan(target: AdapterTarget, action: AdapterAction, state: dict, policy: dict) -> tuple[dict, dict[Path, bytes]]:
     if action not in {"disconnect", "detach"}:
-        edit, stage = _connect(target, state, policy, repairing=action == "repair")
-        return {"edits": [edit], "forward": True, "release": edit["release"], "provider": edit["provider"],
-                "transport": edit["transport"], "kept": edit["kept"]}, stage
+        return _connect(target, state, policy, repairing=action == "repair")
     return _disconnect(target, state, discard_source=action == "detach"), {}
 
 
@@ -280,7 +367,7 @@ def _disconnect(target: AdapterTarget, state: dict, *, discard_source: bool) -> 
     edits = active
     if removing_source:
         prior = _restored_source_receipt(target.root, active)
-        edits = codex_transaction.detach_edits(_document(target.root), server, active, prior, OBSERVER)
+        edits = codex_transaction.detach_edits(_read(target.root, MANIFEST), server, active, prior, OBSERVER)
         kept.append("已选择断开且不恢复原 Codex 源码注册。")
     for edit in reversed(edits):
         for key, values in edit["mcp"].items():
@@ -342,12 +429,13 @@ def _has_package_mcp(program: Path, server: dict) -> bool:
 
 def _pending(target: AdapterTarget, plan: dict, policy: dict, *, reverse: bool = False,
              verify_restore: bool = False) -> tuple:
+    """(files to write, whether the registration changes, the MCP configuration to write), each empty when done."""
     root = target.root
     edits, forward = plan["edits"], plan["forward"] != reverse
     disconnect = not plan["forward"] and not reverse
     writes = codex_transaction.file_writes(root, edits, forward, policy, retain_stubs=disconnect)
-    document = _document(root)
-    hooks = codex_transaction.render_registration(document, edits, forward)
+    manifest = _read(root, MANIFEST)
+    hooks = codex_transaction.rendered_registration(manifest, edits, forward)
     text, server = _configuration(root, follow=True)
     mcp = codex_transaction.render_mcp(policy, text, server, edits, forward)
     projected_server = server
@@ -355,17 +443,18 @@ def _pending(target: AdapterTarget, plan: dict, policy: dict, *, reverse: bool =
         _read(root, CONFIG)
         projected_server = tomllib.loads(mcp.decode()).get("mcp_servers", {}).get("ai-team-os", {})
     if disconnect:
-        projected_hooks = json.loads(hooks) if hooks is not None else document
+        projected_hooks = codex_transaction.manifest_document(hooks)
         launcher = layout.executable(target.program_root, "aiteam-host")
         if codex_registration.references_launcher(projected_hooks, launcher) or _has_package_mcp(
             target.program_root, projected_server,
         ):
             raise PackageError("codex_program_referenced", "保留的 Codex 注册仍引用桌面程序，请先在 Codex 中核对。")
     restoring_disconnect = disconnect and not plan.get("discard_source")
-    undoing_connect = reverse and plan["forward"] and any((writes, hooks, mcp))
+    pending = writes, hooks != manifest, mcp
+    undoing_connect = reverse and plan["forward"] and any(pending)
     if verify_restore and edits and (restoring_disconnect or undoing_connect):
         _check_restore_source(target, edits, projected_server)
-    return writes, hooks, mcp
+    return pending
 
 
 def _publish(target: AdapterTarget, plan: dict, policy: dict, *, reverse: bool = False) -> None:
@@ -379,9 +468,9 @@ def _publish(target: AdapterTarget, plan: dict, policy: dict, *, reverse: bool =
     # Re-read use-facing files after touching the Hook files; the user can edit
     # them between individual atomic replaces.
     edits, forward = plan["edits"], plan["forward"] != reverse
-    hooks = codex_transaction.render_registration(_document(root), edits, forward)
-    if hooks is not None:
-        managed_paths.write_bytes(root, root / MANIFEST, hooks)
+    manifest = _read(root, MANIFEST)
+    hooks = codex_transaction.rendered_registration(manifest, edits, forward)
+    codex_transaction.write_file(root, root / MANIFEST, manifest, hooks)
     mcp = codex_transaction.render_mcp(policy, *_configuration(root, follow=True), edits, forward)
     if mcp is not None:
         _read(root, CONFIG)
@@ -399,7 +488,9 @@ def _projected_changes(pending: tuple) -> list[str]:
 def _outcome(target: AdapterTarget, plan: dict, *, applied: bool) -> AdapterResult:
     changes = plan["changes"]
     needs_reload = any(change in changes for change in ("Codex MCP 连接", "Codex Hook 注册"))
-    message = "配置已写入，重新载入 Codex 后生效。" if applied and needs_reload else ""
+    written = "配置已写入，重新载入 Codex 后生效。" if needs_reload else ""
+    # A plan of an earlier release knows no reason.
+    message = " ".join(filter(None, (written, plan.get("unswitched")))) if applied else ""
     return _result(target, changed=bool(changes), changes=changes, kept=plan["kept"], message=message,
                    provider=plan["provider"], transport=plan["transport"], hook_version=plan["release"],
                    needs_reload=applied and needs_reload)
@@ -464,8 +555,7 @@ def _operate(target: AdapterTarget, action: AdapterAction, phase: AdapterPhase,
             if any(_pending(target, plan, policy)):
                 raise PackageError("codex_recovery_conflict", "Codex 接入尚有变更待提交，请再次执行提交或撤回。")
             if plan["forward"] and plan["changes"]:
-                fields = ("registration", "mcp", "mcp_table_present", "files", "source")
-                active = [*active, *({key: edit[key] for key in fields} for edit in plan["edits"])]
+                active = plan["active"] if "active" in plan else [*active, *plan["edits"]]
             elif not plan["forward"]:
                 active = []
         elif pending["phase"] != "undone":

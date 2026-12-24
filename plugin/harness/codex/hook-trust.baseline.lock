@@ -3,6 +3,15 @@
   "meaning": "the declaration set as of the last published release - what installed users have already trusted",
   "released_version": "1.19.0",
   "advance_when": "a release publishes; see release step \"发版后登记\" (the os-release skill)",
+  "retrust_meaning": "positions whose registration the next release changes on purpose; its notes ask the user to approve them again",
+  "retrust": [
+    "post_tool_use:0:0",
+    "pre_tool_use:0:0",
+    "stop:0:0",
+    "subagent_start:0:0",
+    "subagent_stop:0:0",
+    "user_prompt_submit:0:0"
+  ],
   "entries": [
     {
       "key": "pre_tool_use:0:0",

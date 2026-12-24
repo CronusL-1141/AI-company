@@ -156,6 +156,12 @@ def cc_tool_event_id(session_id: str, tool_use_id: str, event_type: str) -> str:
         ["aiteam:cc-tool-event:v1", session_id, tool_use_id, event_type], separators=(",", ":"))))
 
 
+def codex_tool_event_id(agent_id: str, session_id: str, tool_call_id: str, event_type: str) -> str:
+    """The events row of this type that one Codex tool call makes (keyed by the calling agent too)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
+        ["aiteam:codex-tool-event:v1", agent_id, session_id, tool_call_id, event_type], separators=(",", ":"))))
+
+
 def codex_tool_activity_id(agent_id: str, session_id: str, tool_call_id: str) -> str:
     """The agent_activities row of one Codex tool call (keyed by the calling agent too)."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(

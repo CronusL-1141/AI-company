@@ -113,7 +113,7 @@ _IMPORTED_KINDS = frozenset({"emitted", "local_notice", "consent", "notice_dismi
 # reason is not one of them: the host shows a reason with every block, so
 # emit_block states it every time.
 _IMMEDIATE_IDS = frozenset({"branch_switched"})
-_IMMEDIATE_SESSION_CAP = 5
+IMMEDIATE_SESSION_CAP = 5
 # Install state older than this is a killed attempt, not one in progress.
 INSTALL_STALE_S = 300
 
@@ -1216,6 +1216,14 @@ def valid_line(line: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def as_unsure(model_text: str) -> str:
+    """The model's notes once a user line was dropped: the user may not have seen what they quote."""
+    for language in ("zh", "en"):
+        model_text = model_text.replace(MODEL_HEADER[(language, True)].split("{line}")[0],
+                                        MODEL_HEADER[(language, False)].split("{line}")[0])
+    return model_text
+
+
 class Emitted(int):
     """What ``emit`` did: the stdout characters written (an int, for the invocation audits) and
     ``state``: "written", "empty" (nothing to write: no field survived, which is no failure) or
@@ -1273,11 +1281,7 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
                 kept = kept[:1]
                 _diag("codex output accepts one user line; remaining lines dropped")
             if dropped and isinstance(model_text, str):
-                for language in ("zh", "en"):
-                    model_text = model_text.replace(
-                        MODEL_HEADER[(language, True)].split("{line}")[0],
-                        MODEL_HEADER[(language, False)].split("{line}")[0],
-                    )
+                model_text = as_unsure(model_text)
             if kept:
                 doc["systemMessage"] = "\n".join(kept)
             if isinstance(model_text, str) and model_text:
@@ -1479,7 +1483,8 @@ def seen_local(host: str, session_id: str, key: str, *, events=None) -> bool:
     return seen
 
 
-def _immediate_shown(host: str, session_id: str) -> int:
+def immediate_shown(host: str, session_id: str) -> int:
+    """How many immediate lines this session was shown (at most IMMEDIATE_SESSION_CAP)."""
     return sum(
         1 for record in _tail_records(host)
         if record.get("kind") == "local_notice" and record.get("session_id") == session_id
@@ -1536,7 +1541,7 @@ def claim_local(catalog_id: str, params: dict, *, host: str, session_id: str, cw
     try:
         if seen_local(host, session_id, key, events=events):
             return None
-        displayed = not immediate or _immediate_shown(host, session_id) < _IMMEDIATE_SESSION_CAP
+        displayed = not immediate or immediate_shown(host, session_id) < IMMEDIATE_SESSION_CAP
     except Exception as exc:
         _diag(f"local notice {catalog_id} not claimed: {exc}")
         return None
@@ -1613,7 +1618,8 @@ def mark_api_down(host: str) -> None:
         pass
 
 
-def _api_up(host: str) -> None:
+def api_up(host: str) -> None:
+    """The service answers again: the next outage is said once more. Never raises."""
     try:
         flag = _api_down_flag(host)
         if not flag.exists():
@@ -2510,7 +2516,7 @@ def emit_contract_refusal(host: str, event: str, payload: dict, opening: Opening
                           *, source: str = "", model_text: str = "",
                           local_notices: tuple[LocalNotice | None, ...] = ()) -> Emitted:
     """Show an actionable refusal once per session and keep the skipped notices owed."""
-    _api_up(host)
+    api_up(host)
     session_id = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or os.getcwd())
     language = resolve_language_local(host, cwd)
@@ -2616,7 +2622,7 @@ def _read_offset(host: str) -> tuple[int, int]:
         return 0, 0
 
 
-def _write_offset(host: str, inode: int, value: int) -> None:
+def write_offset(host: str, inode: int, value: int) -> None:
     """Keep the larger offset of the same file; a new file generation starts over."""
     try:
         path = _offset_path(host)
@@ -2636,7 +2642,7 @@ def _write_offset(host: str, inode: int, value: int) -> None:
             pass
 
 
-def _unimported(host: str) -> tuple[list, int, int]:
+def unimported(host: str) -> tuple[list, int, int]:
     """Records appended since the last import, the file's inode and the offset they end at."""
     try:
         path = records_path(host)
@@ -2667,7 +2673,7 @@ def _unimported(host: str) -> tuple[list, int, int]:
     return records, stat.st_ino, offset + consumed
 
 
-def _rotate(host: str) -> None:
+def rotate(host: str) -> None:
     """Keep one old generation once everything in the current file was imported.
 
     The old generation holds only imported records, so losing it loses nothing
@@ -2768,7 +2774,7 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
     _failure("")
     payload = payload if isinstance(payload, dict) else {}
     try:
-        records, inode, end = _unimported(host)
+        records, inode, end = unimported(host)
         emitted = []
         for record in records:
             if record.get("kind") == "emitted":
@@ -2858,9 +2864,9 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
         skipped.codex_skip_wake_id = codex_wake_id
         return skipped
     if inode:
-        _write_offset(host, inode, end)
-        _rotate(host)
-    _api_up(host)
+        write_offset(host, inode, end)
+        rotate(host)
+    api_up(host)
     return Pending(
         language if language in ("zh", "en") else "en",
         user_text if isinstance(user_text, str) else "",

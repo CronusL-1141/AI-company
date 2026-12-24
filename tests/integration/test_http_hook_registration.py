@@ -280,8 +280,12 @@ def test_a_session_still_on_the_old_registration_is_not_recorded_twice(box: Box,
         with concurrent.futures.ThreadPoolExecutor() as pool:
             posts = pool.submit(_posts, box, config, service, payload)
             runs = [pool.submit(process, command) for registered, command in session if registered == event]
-            assert [_said(answer) for answer in posts.result()] == [event == "SubagentStart"]
-            assert runs and all(run.result().returncode == 0 for run in runs)
+            [posted], ran = posts.result(), [run.result() for run in runs]
+        assert ran and all(run.returncode == 0 for run in ran)
+        if event == "SubagentStart":  # whichever of the two came first: the other is a copy, which is not answered
+            assert _said(posted) or any(_said(json.loads(run.stdout)) for run in ran if run.stdout.strip())
+        else:
+            assert not _said(posted)
 
     everything("SubagentStart", **_agent("SubagentStart"))
     calls = [f"toolu_{index}" for index in range(4)]
