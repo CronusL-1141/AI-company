@@ -1,7 +1,8 @@
 """What Claude Code is told before a tool runs: its payload to facts, the judgement to an answer.
 
-The judging is ``aiteam.services.tool_guard``'s, for any host. Here are Claude Code's
-tools, its reminders about dispatching, and the lines and records of its notices.
+The judging is ``aiteam.services.tool_guard``'s and the user's line for a refusal is
+``aiteam.api.tool_refusal``'s, for any host. Here are Claude Code's tools, its reminders
+about dispatching, and what it says of a branch that changed.
 """
 
 from __future__ import annotations
@@ -10,36 +11,32 @@ import asyncio
 import json
 import logging
 import os
-import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from aiteam.api import session_registry
+from aiteam.api import session_registry, tool_refusal
+from aiteam.api.codex_tool_guard import window_open
 from aiteam.api.language import session_language
-from aiteam.api.turns.facts import Answer, Refused
+from aiteam.api.tool_refusal import EVENT
+from aiteam.api.turns.facts import Answer
 from aiteam.hooks import hook_core, http_hooks, user_notice
 from aiteam.hooks.agent_watermark import Said
 from aiteam.services.tool_guard import branch_claim, dispatch
-from aiteam.services.tool_guard.judge import GRACE_S, ShellCommand, in_time, judge_command, judge_write
-from aiteam.services.tool_guard.verdicts import BranchSwitch, Host, Judgement, Limit, Refusal
+from aiteam.services.tool_guard.judge import ShellCommand, in_time, judge_command, judge_write
+from aiteam.services.tool_guard.verdicts import BranchSwitch, Host, Judgement, Limit
 from aiteam.sync.routing import call_app
 from aiteam.text_safety import clean_text
 
 logger = logging.getLogger(__name__)
 
-EVENT = "PreToolUse"
 _CLAUDE_CODE = Host("Claude Code", "Claude")
 # Claude Code gives the hook its registered timeout and then runs the tool, so the
 # judgement ends well inside it: what remains is for the answer's own way back.
 LIMIT = Limit(host_s=next(timeout for event, _matcher, timeout in http_hooks.HTTP_HOOKS if event == EVENT),
               answer_s=8.0)
 _REMINDER_S = 3.0  # the API is asked about the task wall for no longer: a reminder is not worth the wait
-# Rendering and recording a notice: what the judgement left of its time, a second at most and this much
-# at least. A refusal goes out without its line sooner than late.
-_NOTICE_S, _LAST_NOTICE_S = 1.0, 0.25
-ANSWERED_WITHIN_S = GRACE_S + _LAST_NOTICE_S  # of the end of a judgement's time, whatever got stuck
 
 # Reminders of the first dispatch of a context: the session brief leaves them to it
 # (docs/session-brief-slim-design.md §4.2). A sub-agent's own dispatch is not one.
@@ -66,17 +63,16 @@ async def answer(payload: dict, app: Any, limit: Limit = LIMIT) -> Answer:
     ``payload`` as Claude Code sent it: the recorded event's is cut. Runs with the
     session's config folder bound; ``app`` is asked what the task wall holds.
     """
-    judged_by = time.monotonic() + limit.answer_s + GRACE_S
+    notice_time = tool_refusal.NoticeTime(limit)
     judgement = await _judged(payload, app, limit)
-    notice_s = min(_NOTICE_S, max(0.0, judged_by - time.monotonic()) + _LAST_NOTICE_S)
-    if (refusal := judgement.refusal) is not None:
-        reason = await in_time(partial(_refusal_line, payload, refusal), notice_s, str)
-        return Answer(refused=Refused(reason, refusal.message))
+    notice_s, asking = notice_time.left(), _asking(payload)
+    if judgement.refusal is not None:
+        return Answer(refused=await tool_refusal.refused(asking, judgement.refusal, notice_s))
     lines: tuple[str, ...] = ()
     said, sent = judgement.advice, None
     if judgement.switches:
         lines, notes = await in_time(
-            partial(_switch_lines, payload, judgement.switches), notice_s, lambda: ((), ()))
+            partial(_switch_lines, asking, judgement.switches), notice_s, lambda: ((), ()))
         said += notes
     if payload.get("tool_name") in _DISPATCH_TOOLS and not payload.get("agent_id"):
         hint, marker = await in_time(partial(_dispatch_hint, payload), notice_s, lambda: ("", None))
@@ -90,7 +86,8 @@ async def _judged(payload: dict, app: Any, limit: Limit) -> Judgement:
     given = given if isinstance(given, dict) else {}
     if tool == "Bash":
         committer = branch_claim.Committer(
-            _text(payload, "session_id") or "unknown", _text(payload, "agent_id"), _host_process(payload))
+            _text(payload, "session_id") or "unknown", _text(payload, "agent_id"), _host_process(payload),
+            window_open=window_open)
         return await judge_command(
             ShellCommand(_text(given, "command"), _text(payload, "cwd"), committer, _CLAUDE_CODE), limit)
     if tool in ("Write", "Edit"):
@@ -114,7 +111,8 @@ def _host_process(payload: dict) -> Callable[[branch_claim.Processes], dict | No
     def find(processes: branch_claim.Processes) -> dict | None:
         for record in session_registry.read_sessions():
             if record.session_id and record.session_id == payload.get("session_id"):
-                if process := branch_claim.runs_since(processes, record.pid, record.proc_start):
+                started = branch_claim.parse_start(record.proc_start)
+                if process := branch_claim.runs_since(processes, record.pid, started):
                     return process
         return None
 
@@ -152,45 +150,25 @@ async def _asked(app: Any, method: str, path: str, headers: dict[str, str], body
 # ── Notices ──────────────────────────────────────────────────────────────────
 
 
-def _notice(payload: dict, entry: str, params: dict, key: str, variant: str = "",
-            entrypoint: str = "") -> user_notice.LocalNotice | None:
-    """A notice entry rendered in the session's language; coloured only for the ``cli`` entrypoint."""
-    item = user_notice.prepare_local(entry, params, host="cc", session_id=_text(payload, "session_id"),
-                                     cwd=_text(payload, "cwd"), event=EVENT, key=key, variant=variant)
-    if item is None:
-        return None
-    language = session_language(payload)  # prepare_local only knows the environment it runs in: the service's
-    line, note = user_notice.render_local(entry, item.fields["params"], host="cc", language=language,
-                                          variant=variant, entrypoint=entrypoint)
-    return item._replace(line=line, note=note, fields={**item.fields, "language": language, "source": _NOTICE_SOURCE})
+def _asking(payload: dict) -> tool_refusal.Asking:
+    return tool_refusal.Asking("cc", _text(payload, "session_id"), _text(payload, "cwd"),
+                               partial(session_language, payload), _NOTICE_SOURCE)
 
 
-def _refusal_line(payload: dict, refusal: Refusal) -> str:
-    """The user's line for a refusal, recorded once per session and object; "" when it cannot be rendered."""
-    session_id = _text(payload, "session_id")
-    key = user_notice.block_key(refusal.notice, refusal.params, session_id, refusal.variant)
-    item = _notice(payload, refusal.notice, refusal.params, key, refusal.variant)
-    if item is None:
-        return ""
-    if not item.seen("cc"):
-        item.record("cc", displayed=True)
-    return item.line
-
-
-def _switch_lines(payload: dict, switches: tuple[BranchSwitch, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _switch_lines(asking: tool_refusal.Asking,
+                  switches: tuple[BranchSwitch, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(user lines, model notes) for branches switched under the session, each said once per session."""
-    session_id = _text(payload, "session_id")
-    record = session_registry.find_session(session_id)
+    record = session_registry.find_session(asking.session_id)
     items = []
     for checkout, old, new in switches:
-        item = _notice(
-            payload, "branch_switched",
+        item = tool_refusal.notice(
+            asking, "branch_switched",
             {"repo": os.path.basename(checkout.rstrip("/\\")) or checkout, "ob": old, "nb": new},
             f"branch_switched:{user_notice.sha8(checkout)}:{old}:{new}",
             entrypoint=record.entrypoint if record else "")
         if item is None or item.seen("cc"):
             continue
-        displayed = user_notice.immediate_shown("cc", session_id) < user_notice.IMMEDIATE_SESSION_CAP
+        displayed = user_notice.immediate_shown("cc", asking.session_id) < user_notice.IMMEDIATE_SESSION_CAP
         item.record("cc", displayed=displayed)
         if displayed:
             items.append(item)

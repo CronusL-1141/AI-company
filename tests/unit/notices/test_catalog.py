@@ -40,8 +40,12 @@ CODEX_PENDING_WORST = CODEX_PENDING_MAX + 1
 
 
 def _pending(entry, host: str) -> int:
-    """The pending count of a line's widest rendering: the suffix only where Codex shows the entry."""
-    return CODEX_PENDING_WORST if host == "codex" and "codex" in entry.hosts else 0
+    """The pending count of a line's widest rendering: the suffix only where Codex shows the entry.
+
+    An immediate line is not given by the ledger, which counts what else is pending: it never has one.
+    """
+    counted = "codex" in entry.hosts and "immediate" not in entry.render_at
+    return CODEX_PENDING_WORST if host == "codex" and counted else 0
 
 
 def _params(entry, char):

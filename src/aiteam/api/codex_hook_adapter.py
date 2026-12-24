@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from aiteam.api import hook_ingest
 from aiteam.api.codex_threads import Thread
-from aiteam.api.turns.facts import Answer, Brief, Wake
+from aiteam.api.turns.facts import Answer, Brief, Refused, Wake
 from aiteam.api.wake_push import template
 from aiteam.hooks import hook_core, user_notice
 from aiteam.surrogates import replace_lone_surrogates
@@ -95,14 +95,18 @@ def wake_in(payload: dict) -> Wake | None:
 # Codex puts more than 2,500 tokens, counted as a quarter of the bytes, in a file and shows the
 # model the beginning only.
 _MAX_CONTEXT_BYTES = 10_000
+_MEMORIES_ELSEWHERE = "；方向记忆的全文用 memory_list 看"
 
 
-def _context(texts: tuple[str, ...]) -> str:
-    """The texts in the size Codex shows whole: what is too much comes off the end of the longest."""
+def _context(texts: tuple[str, ...], elsewhere: str = "") -> str:
+    """The texts in the size Codex shows whole: what is too much comes off the end of the longest.
+
+    ``elsewhere``: where the rest can be read, for the note put in its place.
+    """
     parts = [part.rstrip("\n") for part in texts]
     while (over := _size("\n".join(parts)) - _MAX_CONTEXT_BYTES) > 0:
         longest = max(range(len(parts)), key=lambda index: _size(parts[index]))
-        parts[longest] = _shorter(parts[longest], over)
+        parts[longest] = _shorter(parts[longest], over, elsewhere)
     return "\n".join(parts)
 
 
@@ -110,13 +114,28 @@ def _size(part: str) -> int:
     return len(part.encode("utf-8", "replace"))
 
 
-def _shorter(part: str, over: int) -> str:
-    note = "…（超出长度上限，后面 {} 字未显示；方向记忆的全文用 memory_list 看）"
+def _shorter(part: str, over: int, elsewhere: str) -> str:
+    note = f"…（超出长度上限，后面 {{}} 字未显示{elsewhere}）"
     room = max(0, _size(part) - over - _size(note) - 10)
     head = part.encode("utf-8", "replace")[:room].decode("utf-8", "ignore")
     head = head.rpartition("\n")[0] or head
     logger.warning("hook answer: %d characters of context cut to %d", len(part), len(head))
     return f"{head}\n{note.format(len(part) - len(head))}"
+
+
+# Codex runs the tool after all when a refusal comes without a reason: this one stands in for a line that
+# could not be had, whatever language its user reads.
+_WITHOUT_ITS_LINE = "[AI Team OS] 已拦截这条命令，命令未执行 / Blocked this command. It did not run"
+
+
+def _deny(refused: Refused) -> dict:
+    """The user reads the reason, the model the reason and the explanation."""
+    line = user_notice.strip_ansi(refused.line)
+    if why := user_notice.valid_line(line):
+        logger.warning("hook answer: refused without its own line (%s): %r", why, line[:80])
+        line = _WITHOUT_ITS_LINE
+    return {"permissionDecision": "deny", "permissionDecisionReason": line,
+            "additionalContext": _context((refused.explanation,))}
 
 
 def render(event: str, answer: Answer) -> str:
@@ -127,6 +146,8 @@ def render(event: str, answer: Answer) -> str:
     """
     if answer.stop:
         return json.dumps({"continue": False})
+    if answer.refused is not None:
+        return _written({"hookSpecificOutput": {"hookEventName": event, **_deny(answer.refused)}})
     shown = []
     for line in map(user_notice.strip_ansi, answer.said.user):
         if why := user_notice.valid_line(line) or ("a second one" if shown else ""):
@@ -136,8 +157,12 @@ def render(event: str, answer: Answer) -> str:
     output: dict = {}
     if shown:
         output["systemMessage"] = shown[0]
-    if context := _context(answer.said.model):
+    if context := _context(answer.said.model, _MEMORIES_ELSEWHERE):
         if len(shown) < len(answer.said.user):
             context = user_notice.as_unsure(context)
         output["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": context}
-    return json.dumps(replace_lone_surrogates(output), ensure_ascii=False) if output else ""
+    return _written(output) if output else ""
+
+
+def _written(output: dict) -> str:
+    return json.dumps(replace_lone_surrogates(output), ensure_ascii=False)
