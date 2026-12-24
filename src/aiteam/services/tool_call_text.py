@@ -16,9 +16,11 @@ import re
 
 from aiteam.text_safety import clean_text
 
-# How each host names this server's tools, which agent_activities.tool_name keeps: Claude
-# Code keeps the server name, Codex turns its dashes into underscores.
-_TOOL_PREFIXES = ("mcp__ai-team-os__", "mcp__ai_team_os__")
+# How each host names this server's tools, which agent_activities.tool_name keeps. Claude
+# Code: after the server, or for the one the plugin brings, after the plugin and the server.
+CC_TOOL_PREFIXES = ("mcp__ai-team-os__", "mcp__plugin_ai-team-os_ai-team-os__")
+# Codex turns the dashes into underscores.
+_TOOL_PREFIXES = (*CC_TOOL_PREFIXES, "mcp__ai_team_os__")
 
 # A tool_use_id usable as a call's identity. A call without one is recorded live under
 # a random row id, so nothing else may record it a second time.

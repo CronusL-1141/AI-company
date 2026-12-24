@@ -68,7 +68,7 @@ asyncio.run(main())
         env=env, capture_output=True, text=True, timeout=30, check=True,
     )
     data = json.loads(result.stdout)
-    expected = [["mcp__ai-team-os__local_day", 2, distinct_days]]
+    expected = [["local_day", 2, distinct_days]]
     assert data["rows"] == expected
     assert data["eligible"] == (expected if distinct_days >= 2 else [])
     assert data["stored"] == [first, second]

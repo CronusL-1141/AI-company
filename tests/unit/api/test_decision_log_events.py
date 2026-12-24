@@ -18,6 +18,7 @@ import pytest_asyncio
 
 from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
+from aiteam.services.tool_call_text import CC_TOOL_PREFIXES
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 
@@ -65,10 +66,11 @@ async def test_meeting_create_emits_decision_event(translator):
 
 
 @pytest.mark.asyncio
-async def test_task_run_emits_decision_event(translator):
+@pytest.mark.parametrize("prefix", CC_TOOL_PREFIXES)
+async def test_task_run_emits_decision_event(translator, prefix):
     captured = await _run(
         translator,
-        "mcp__ai-team-os__task_run",
+        f"{prefix}task_run",
         {"title": "修 decision_log", "agent_name": "fixer", "description": "缘由"},
     )
     decisions = [d for t, d in captured if t == "decision.task_assigned"]

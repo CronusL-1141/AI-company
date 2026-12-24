@@ -122,7 +122,7 @@ async def get_always_load(
     - 缓存命中：直接按 ``registered`` 过滤上次快照返回，``cached=true``，
       ``added``/``removed`` 为空（本次调用没有发生轮换）；
     - 缓存过期或缺失：
-      - 取数：近 7 天 agent_activities 中 ``mcp__ai-team-os%`` 工具，跨天数≥2，频次降序；
+      - 取数：近 7 天 agent_activities 中 OS 自己的工具，跨天数≥2，频次降序；
       - 归一化：去前缀得裸名，按 ``registered`` 过滤当前实际注册工具；
       - 迟滞：读最近一条轮换事件的 ``data.tools`` 作在位者，挑战者需 >在位者×1.2 才换入；
       - 硬顶 5 目标 3，数据不足不凑数；

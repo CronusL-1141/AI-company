@@ -23,6 +23,7 @@ from aiteam.mcp.tools.toolsets import (
     resolve_readonly,
     resolve_toolsets,
 )
+from aiteam.services.tool_call_text import CC_TOOL_PREFIXES
 
 # 全量工具数基线——改动此数须同步 docs/CHANGELOG（红线 I6 只认工具计数）。
 TOTAL_TOOLS = 127
@@ -258,6 +259,16 @@ def test_write_tools_all_exist_in_full_registry(
     assert not ghosts, f"WRITE_TOOLS 含已不存在的工具：{ghosts}"
 
 
+_PLUGIN = Path(__file__).resolve().parents[2] / "plugin"
+
+
+def test_both_installs_tool_names_are_known() -> None:
+    """Claude Code names an MCP tool after its server, and one a plugin brings after the plugin and its server."""
+    [server] = json.loads((_PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    plugin = json.loads((_PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
+    assert CC_TOOL_PREFIXES == (f"mcp__{server}__", f"mcp__plugin_{plugin}_{server}__")
+
+
 def test_agent_templates_deny_live_tools_under_both_installs_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """plugin/agents/*.md 的 disallowedTools：工具都还在，而且两种安装下的全名都写了。
 
@@ -265,15 +276,12 @@ def test_agent_templates_deny_live_tools_under_both_installs_names(monkeypatch: 
     实测：5 个模板全都还在拒 git_auto_commit / git_create_pr）；插件带来的服务器，工具名另有
     前缀，只写源码安装的名字时，插件用户派出的子 agent 照样能调 project_delete（任务 d17be1ec）。
     """
-    plugin = Path(__file__).resolve().parents[2] / "plugin"
-    [server] = json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-    name = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
     live = set(_registered_names(monkeypatch))
     denied = 0
-    for template in sorted((plugin / "agents").glob("*.md")):
+    for template in sorted((_PLUGIN / "agents").glob("*.md")):
         by_source, by_plugin = (
-            set(re.findall(rf"^\s*- {re.escape(prefix)}__([\w-]+)$", template.read_text(encoding="utf-8"), re.M))
-            for prefix in (f"mcp__{server}", f"mcp__plugin_{name}_{server}"))
+            set(re.findall(rf"^\s*- {re.escape(prefix)}([\w-]+)$", template.read_text(encoding="utf-8"), re.M))
+            for prefix in CC_TOOL_PREFIXES)
         assert by_source == by_plugin, f"{template.name}: 两种安装下的名字不成对"
         assert by_source <= live, f"{template.name}: 含已不存在的工具"
         denied += bool(by_source)

@@ -131,7 +131,7 @@ SHALLOW_AGENT_PROMPT = """\
 ## 完成后（双通道，两步都必须做）
 
 ### 1) Primary: 调 MCP 工具写回 DB
-mcp__ai-team-os__ecosystem_apply_shallow_summary(
+ecosystem_apply_shallow_summary(
     repo_id="{repo_id}",
     shallow_summary="<200-400 字中文 markdown>",
     deep_review_id="{deep_review_id}",
