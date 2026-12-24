@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import unicodedata
@@ -224,6 +225,33 @@ class TestA1FalseAllowsClosed:
         (home / ".worktrees/feature/wip/new.py").write_text("never committed\n")
         blocked, err, _ = _guard(f"rm -rf {operand}", home)
         assert blocked and "未提交" in err
+
+    def test_a_repository_that_hides_untracked_files_lets_a_folder_of_clean_worktrees_go(self, tmp_path):
+        repo = _repo(tmp_path / "main")
+        _git(repo, "config", "status.showUntrackedFiles", "no")
+        for name in ("one", "two"):
+            _worktree(repo, f".worktrees/feature/{name}", name)
+        blocked, err, _ = _guard("rm -rf .worktrees/feature", repo)
+        assert not blocked, err
+
+    def test_removing_a_worktree_whose_directory_is_gone_clears_its_registration(self, tmp_path):
+        repo = _repo(tmp_path / "main")
+        wt = _worktree(repo, "../gone", "gone")
+        shutil.rmtree(wt)
+        assert "prunable" in _git(repo, "worktree", "list", "--porcelain")
+        blocked, err, _ = _guard(f"git worktree remove {wt}", repo)
+        assert not blocked, err
+
+    def test_only_what_the_deletion_takes_counts_beside_a_kept_secret(self, tmp_path):
+        """Git lists a wholly ignored directory as one entry unless told to list all: the `.env` beside stays."""
+        repo = _repo(tmp_path / "main")
+        _git(repo, "config", "status.showUntrackedFiles", "all")
+        _ignore(repo, "local/")
+        wt = _worktree(repo, ".worktrees/wt1", "wt1")
+        _fill(wt / "local", ".env")
+        _fill(wt / "local/build", "out.o")
+        blocked, err, _ = _guard("rm -rf .worktrees/wt1/local/build", repo)
+        assert not blocked, err
 
     @pytest.mark.parametrize("operand", [".worktrees/notes", ".worktrees/feature", ".worktrees"])
     def test_outside_a_repository_what_holds_no_work_goes(self, tmp_path, operand):

@@ -558,6 +558,7 @@ class _Where(NamedTuple):
 
 
 _NOT_GIT = _Where("", "", "")  # a directory git knows nothing about
+_UNREAD = "目录太大或读不全，无法确认里面没有带未提交工作的 worktree"
 _LOCATE = ["rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--git-common-dir",
            "--show-toplevel", "--symbolic-full-name", "HEAD"]
 
@@ -808,38 +809,27 @@ class Assessment:
             return True
 
         try:
-            for _entry in _scan(folder, enter, lambda stage: self.at(stage, folder)):
+            for _entry in _scan(folder, enter, lambda stage: self.at(stage, folder)) if os.path.isdir(folder) else ():
                 pass
         except (_TooManyEntriesError, OSError):
             return None
         return found
 
-    def _plain_folder(self, path: str) -> bool:
-        """Is `path` just a folder someone keeps in `.worktrees/`? Git answers there for the repository around it,
-        whose changes are not what the deletion takes. No worktree is around it or in it, nor registered there and
-        without its `.git`. In Claude Code's own container what is left was a worktree."""
-        folder = around = os.path.realpath(path)
+    def _kept_folder(self, path: str) -> bool:
+        """Is `path` a folder someone keeps in `.worktrees/`, with no worktree around it? Git answers there for the
+        repository around it, whose changes are not what the deletion takes. In Claude Code's own container what is
+        left was a worktree."""
+        around = os.path.realpath(path)
         while os.path.basename(around) != ".worktrees":
             if os.path.exists(os.path.join(around, ".git")) or os.path.dirname(around) == around:
                 return False
             around = os.path.dirname(around)
-        if os.path.exists(os.path.join(around, ".git")) or self._worktrees_in(folder) != []:
-            return False
-        registered = self._worktree_paths(path, path)
-        return registered is not None and not any(_path_is_inside(worktree, path) for worktree in registered)
+        return not os.path.exists(os.path.join(around, ".git"))
 
-    def _outside_git(self, path: str) -> tuple[_Where, str | None, list[str]]:
-        """`worktree` for a directory in no working tree (repositories side by side, a bare one): what is in it."""
-        found = self._worktrees_in(path)
-        if found is None:
-            return _NOT_GIT, "目录太大或读不全，无法确认里面没有带未提交工作的 worktree", []
-        kept = []
-        for root in found:
-            _, reason, kept_here = self.worktree(root)
-            if reason:
-                return _NOT_GIT, f"里面的 {os.path.relpath(root, path)} {reason}", []
-            kept += kept_here
-        return _NOT_GIT, None, kept
+    def _registered_in(self, path: str) -> bool:
+        """Is a worktree registered at or under `path`, with its `.git` or without? True when git cannot say."""
+        registered = self._worktree_paths(path, path)
+        return registered is None or any(_path_is_inside(worktree, path) for worktree in registered)
 
     def _manifest(self, path: str) -> _Manifest:
         """The committed regenerable lists of this worktree and of the main checkout, as one."""
@@ -858,10 +848,20 @@ class Assessment:
         teardown without counting (links, listed regenerable directories).
         """
         where, reason = self._where(path)
-        if where is _NOT_GIT:
-            return self._outside_git(path)
-        if where is None or self._plain_folder(path):
+        if where is None:
             return _NOT_GIT, reason, []
+        if where is _NOT_GIT or self._kept_folder(path):
+            # Whatever is around it says of the folder, each worktree in it holds its own changes.
+            inside, kept = self._worktrees_in(path), []
+            for root in inside or ():
+                _, reason, kept_there = self.worktree(root)
+                if reason:
+                    return _NOT_GIT, f"里面的 {os.path.relpath(root, path)} {reason}", []
+                kept += kept_there
+            if where is _NOT_GIT:
+                return _NOT_GIT, None if inside is not None else _UNREAD, kept
+            if inside == [] and not self._registered_in(path):
+                return _NOT_GIT, None, []
 
         # Uncommitted work outranks everything else and is cheap to find.
         # The '.' pathspec keeps the question about the directory being deleted:
@@ -870,10 +870,8 @@ class Assessment:
         # being reported as this target's uncommitted work. -z gives paths as
         # they are (no quoting of spaces or non-ASCII names).
         # --no-optional-locks so a read-only probe never writes to the target.
-        # --untracked-files=normal: a repository may be told not to list them.
         status_code, status_out = self.git(
-            "status",
-            ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored", "-z", "."], path
+            "status", ["--no-optional-locks", "status", "--porcelain", "--ignored", "-z", "."], path
         )
         if status_code != 0:
             # The locate step already proved this IS a working tree, so a failure
