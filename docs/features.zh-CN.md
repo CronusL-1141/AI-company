@@ -132,7 +132,7 @@ OS 检查补充宿主的原生审批与隔离控制。须安装并审阅对应�
 
 - **Guardrails L1**：7 种危险模式检测 + PII 警告 + `InputGuardrailMiddleware`
 - **本地 API 边界**：REST API 没有账号体系，所以只监听 `127.0.0.1`，`aiteam up` 也一样。它只应答指向本机的 Host（`localhost` 与回环地址），挡住 DNS 重绑定。浏览器标为 `Sec-Fetch-Site: cross-site` 的请求不分方法一律拒绝，别的网站也就触发不了会写数据的读接口；不发这个头的旧浏览器，写请求与 WebSocket 握手的 `Origin` 若既不是 API 自己提供的 Dashboard、也不是本机回环上的开发服务器，同样拒绝。Hook、MCP 与脚本两个头都不带，不受影响。要给别的机器用，运行 `aiteam up --host 0.0.0.0`；其他地址一律拒绝，`::` 也是（它只监听 IPv6），因为本机的 hook 与 MCP 固定经 `127.0.0.1` 连 API。启动时会提示：能连到本机的人都能读写；另外接受的 Host 用 `--allow-host <名字>` 或 `AITEAM_ALLOWED_HOSTS` 逐个写明
-- **拦下的命令**：在 Claude Code 与 Codex 0.166.0 及以上里，OS 拦下三类命令：删除有未保存工作的 worktree 或分支、`git add` 机密文件、往别的会话占着的分支提交。事先判不出的也拦：同一行里先 `git checkout` 或 `git switch` 再提交，或删除与提交的目标要到运行时才知道。两个宿主互相看得见对方占的分支。本机服务不在时什么都不拦
+- **拦下的命令**：在 Claude Code 与 Codex 0.166.0 及以上里，OS 拦下三类命令：删除有未保存工作的 worktree 或分支、`git add` 机密文件、往别的会话占着的分支提交。事先判不出的也拦：同一行里先 `git checkout` 或 `git switch` 再提交，或删 worktree、删分支、提交的目标要到运行时才知道。两个宿主互相看得见对方占的分支。本机服务不在时什么都不拦
 - **Claude Code 派工提醒**：CC 专属 Hook 在派出带名字或团队的 Agent 时核对任务墙，在每个会话首次调用 Workflow 时提醒总任务上墙、运行产出回写 OS；不校验 model 等派工字段
 - **删除根目录或家目录**：交给 Claude Code 原生的危险删除保护
 - **四层防线规则体系**：37 条规则，覆盖工作流、委派、会话和安全层

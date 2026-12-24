@@ -82,6 +82,8 @@ INSTALL_TIMEOUT = 1800
 # 2s (docs/atomic-install-design.md §8 item 32); on Linux it took about 0.07s. The bound
 # sits between: five times a hook that makes no call, half of one refused attempt.
 SEND_EVENT_LIMIT = 1.0
+# Each registered one is timed this often: v1.19.1 registers a single one, and one slow call is the machine's.
+SEND_EVENT_CALLS = 9
 # Inherited as they are: locale, terminal, proxies, and what Windows programs need to start.
 PASSED = {"LANG", "LC_ALL", "LC_CTYPE", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
           "https_proxy", "all_proxy", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE",
@@ -507,14 +509,17 @@ def post_hooks(case: Case, posted: list[tuple[str, str, dict]], label: str) -> N
 
 
 def fire_hooks(case: Case, registered: list[tuple[str, str, dict]], label: str, *, timed: bool) -> None:
-    """Every registered command once, through the host's shell, with its event on stdin.
+    """Every registered command through the host's shell, with its event on stdin.
 
-    ``timed``: the hooks are this commit's, so send_event must also be quick (SEND_EVENT_LIMIT).
+    ``timed``: the hooks are this commit's, so send_event must also be quick (SEND_EVENT_LIMIT), the median
+    of SEND_EVENT_CALLS calls each. Every other command runs once.
     """
     (case.project / "transcript.jsonl").write_text("", encoding="utf-8")
     env = dict(case.env, CLAUDE_PROJECT_DIR=str(case.project))
     bad, slow, sends = [], [], []
-    for event, matcher, handler in registered:
+    calls = [entry for entry in registered
+             for _ in range(SEND_EVENT_CALLS if timed and "send_event.py" in entry[2]["command"] else 1)]
+    for event, matcher, handler in calls:
         command, timeout = handler["command"], handler["timeout"]
         payload = json.dumps(event_payload(event, matcher, case), ensure_ascii=False).encode("utf-8")
         started = time.monotonic()
