@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -12,8 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-DEFAULT_TAG = "v1.18.2"
-DEFAULT_COMMIT = "122956a750ed216695d6837586b0ae44da32e1f2"
+# The last release: the step after a release moves it on (scripts/release_baseline.py --advance).
+DEFAULT_TAG = "v" + json.loads(
+    (REPOSITORY / "scripts" / "released_generations.json").read_text(encoding="utf-8"))["released_version"]
 
 _INSTALL = """
 import os, runpy, sys
@@ -92,8 +94,6 @@ def archive_release(program, tag: str) -> ReleasedInstall:
         [*command, "rev-parse", "--verify", "--end-of-options", f"refs/tags/{tag}^{{commit}}"],
         cwd=program.work, env=env, timeout=10, encoding="utf-8",
     ).strip()
-    if tag == DEFAULT_TAG:
-        assert commit == DEFAULT_COMMIT
     archive = program.home / "release.tar"
     subprocess.run(
         [*command, "archive", "--format=tar", f"--output={archive}", commit, "install.py", "pyproject.toml",

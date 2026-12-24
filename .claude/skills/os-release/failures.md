@@ -91,8 +91,8 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$SHA" \
 
 - `pass`：写进汇报。发版后的公开仓 CI 全是 pass，发版才算完成。
 - `fail`：发版前（完整矩阵）回到阶段二修；发版后 Leader 当场建一个补丁版本任务，附失败用例与日志链接，并告诉维护者，不撤回已发布的 tag。例外见 failures.md「桌面专属失败」。
-- `not_triggered`：没有运行，说明还没触发，等它出现，不能当作通过。
-- `pending`：还没跑完，等它结束。
+- `not_triggered`：没有运行，不能当作通过。带 `--wait` 读过仍是它，查工作流是不是停用了（步骤「完整矩阵」）。
+- `pending`：还没跑完，再带 `--wait` 读一次。
 - `rerun`：被取消，或托管机器容量不足、计费一类原因没排上：不算红。公开仓的由维护者重跑（`gh run rerun <run-id> -R <公开仓 owner/name>`），Leader 等新的结论；公开测试仓的由 Leader 删掉测试分支再推一次（6d73ccdb）。
 - `unverified`：查询本身出错（网络、限流、没有 gh）：Leader 重查，不能当作红，也不能当作绿。
 

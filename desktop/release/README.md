@@ -45,7 +45,7 @@ PYTHONPATH=src testlock run -- python3 -m pytest \
   -v -rs --junitxml "$stage/installed.xml"
 ```
 
-- 第一个正式桌面版没有上一个正式桌面包。历史迁移必须从真实发布的源码和插件开始。工作流变量 `AITEAM_TEST_DESKTOP_LEGACY_TAG` 选择已在检出中的旧标签，默认采用已核对提交的 `v1.18.2`。随实际发版更新到上一个正式版本。旧代码在临时目录中执行安装函数，宿主启用记录和 Python editable 元数据由夹具提供。双候选切换只说明换版机制。下一次桌面发版起，还需拿上一版真实桌面安装包复验。
+- 第一个正式桌面版没有上一个正式桌面包。历史迁移必须从真实发布的源码和插件开始。默认用上一个正式版本的标签，从 `scripts/released_generations.json` 的 `released_version` 推出，随发版后登记前移。工作流变量 `AITEAM_TEST_DESKTOP_LEGACY_TAG` 只用于临时换成另一个已在检出中的旧标签，平时不设。旧代码在临时目录中执行安装函数，宿主启用记录和 Python editable 元数据由夹具提供。双候选切换只说明换版机制。下一次桌面发版起，还需拿上一版真实桌面安装包复验。
 - 浏览器端用两个独立页面实际点击建任务、改名和完成，逐条检查通知和已完成列表。macOS 加一个隐藏的系统 WebView，只看同一服务渲染出的页面。另有 CLI、HTTP MCP、stdio MCP 和跨请求 SQLite 复核。登录管理器用替身，前台 API 使用包内实际程序。Windows 的系统任务进程树和旧版 POSIX Codex 安装器不能用这里的 POSIX 用例代验。
 - 真实系统和可见窗口由使用者在专用账号、隔离数据和项目中核对。验证上次使用的页面、浏览器菜单、关窗、用户登录后服务状态、断线重连、两个宿主分别发现工具、读写和 Hook 报到。记录是否需要重启或再次授信。按[系统终端清单](../../docs/session-launch-design.md#6-验收)检查会话在关闭主窗口和重启 API 后是否仍在。Windows 另验已有及缺失 WebView2、终端别名关闭和被占用的文件。Linux 两种包各查 X11、Wayland 和无图形退路。
 

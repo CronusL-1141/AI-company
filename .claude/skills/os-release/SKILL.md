@@ -106,6 +106,8 @@ python3 scripts/release_rehearsal.py --version <x.y.z> --previous v<上一版> -
 | 11 | 别的系统 | 有容器环境时跑 PEP 668 验收；Windows 记未验 |
 | 12 | 只读外部状态 | 桌面包选择变量、随包价目新鲜度、两个远端残留的 `ci/*` 分支 |
 
+预演进行中，任何会话都不得安装、更新或重启本机服务：守卫分不清是谁写的真实目录，会以退出码 3 整次作废（v1.19.0 的第 4 次预演）。
+
 通过：脚本退出码 0 或 1 且结果写进 `.worktrees/release-<x.y.z>/result.md`；agent 交回挡发版清单，存进报告库、在发版任务上记一条 memo。退出码 3 是守卫发现真实目录被写：整次停下，最高级别上报，不清理。候选变了就重跑，树哈希没变不重跑。附录：judgments.md「级别」、failures.md「预演退出码」、rationale.md「预演」。
 
 ### 9 挡发版清单
@@ -116,11 +118,13 @@ python3 scripts/release_rehearsal.py --version <x.y.z> --previous v<上一版> -
 
 ### 10 完整矩阵
 
+先看工作流开着没有：`gh workflow list --all --repo <测试仓 owner/name>`。「AI Team OS CI」是 `disabled_manually` 时，推送不会触发任何运行；启用要维护者同意，读完结论后恢复原状。
+
 ```bash
 # Leader 执行（见执行分工）：只推挡发版清单里没有公开面挡发版项的候选
 SHA=$(python3 scripts/release_commands.py <状态文件> --scanned-sha) \
   && git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> "${SHA}:refs/heads/ci/v<x.y.z>" \
-  && { python3 scripts/release_ci.py --repo <测试仓 owner/name> --sha "$SHA" --branch ci/v<x.y.z> --event push --workflow "AI Team OS CI"; MATRIX=$?; \
+  && { python3 scripts/release_ci.py --repo <测试仓 owner/name> --sha "$SHA" --branch ci/v<x.y.z> --event push --workflow "AI Team OS CI" --wait 120; MATRIX=$?; \
        git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> --delete ci/v<x.y.z> && (exit "$MATRIX"); }
 ```
 
@@ -190,7 +194,7 @@ python3 scripts/release_commands.py <状态文件> --section push --out .worktre
 ### 16 Release 条目
 
 ```bash
-python3 scripts/release_ci.py --repo <公开仓 owner/name> --sha <状态文件的 sha> --branch v<x.y.z> --event push --workflow Release
+python3 scripts/release_ci.py --repo <公开仓 owner/name> --sha <状态文件的 sha> --branch v<x.y.z> --event push --workflow Release --wait 30
 SHA=<状态文件的 sha>; TAG=<状态文件的 tag_object>; WT=<发版工作树>
 test "$(git -C "$WT" rev-parse HEAD)" = "$SHA" \
   && STATUS=$(git -C "$WT" status --porcelain --untracked-files=all) \
@@ -203,9 +207,9 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$SHA" \
 
 ### 17 公开仓 CI
 
-`python3 scripts/release_ci.py --repo <公开仓 owner/name> --sha <状态文件的 sha> --branch master --event push --workflow "AI Team OS CI" --workflow Lint`
+`python3 scripts/release_ci.py --repo <公开仓 owner/name> --sha <状态文件的 sha> --branch master --event push --workflow "AI Team OS CI" --workflow Lint --wait 120`
 
-通过：退出码 0 才算发版完成。红了当场建补丁版本任务，附失败用例与日志链接，并告诉维护者；不撤回已发布的 tag。附录：failures.md「CI 结论」、failures.md「负载敏感作业」、failures.md「桌面专属失败」。
+通过：退出码 0 才算发版完成。红了当场建补丁版本任务，附失败用例与日志链接，并告诉维护者；不撤回已发布的 tag，也不靠重跑刷绿（样例：任务 4cf0cc55，修复并入下一版）。附录：failures.md「CI 结论」、failures.md「负载敏感作业」、failures.md「桌面专属失败」。
 
 ### 18 本机更新
 
@@ -220,7 +224,7 @@ python3 scripts/release_baseline.py --advance <x.y.z>
 python3 scripts/check_codex_trust_drift.py --advance   # 只在 Codex 面有改动时；再把 released_version 改成 <x.y.z>
 ```
 
-通过：两份基线停在本版，Leader 单独提交，随下一批推私有仓。公开仓里桌面旧版迁移测试用的旧标签变量 `AITEAM_TEST_DESKTOP_LEGACY_TAG` 提醒维护者改到本版。附录：conditional.md「Codex 面有改动」、rationale.md「发版后登记」。
+通过：两份基线停在本版，Leader 单独提交，随下一批推私有仓。桌面旧版迁移测试用的旧标签从这份基线推出，不用另改。附录：conditional.md「Codex 面有改动」、rationale.md「发版后登记」。
 
 ### 20 收尾对账
 
