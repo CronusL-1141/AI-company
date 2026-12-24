@@ -365,12 +365,14 @@ def _merge_hooks(document: dict[str, Any], form: _Form, install_dir: Path) -> di
 
 def plan_registration(repo_root: Path, home: Path, executable: Path, document: dict[str, Any],
                       server: dict[str, Any], *, package: bool = False,
-                      replacing_service: bool = False) -> tuple[dict[str, Any], tuple[str, ...]]:
+                      replacing_service: bool = False,
+                      database: Path | None = None) -> tuple[dict[str, Any], tuple[str, ...]]:
     """(hooks.json with this distribution's registration, why Codex is not calling the service itself).
 
     ``server``: the OS entry of config.toml as the installation leaves it.
     ``replacing_service``: the service gives way to this distribution's, so what
     answers now or would start next does not matter. Nothing is asked when nothing would change.
+    ``database``: the one the service has, where it is not the one this process would use.
     """
     install_dir = home / "hooks" / OBSERVER_DIRNAME
     calls = service_calls(repo_root)
@@ -384,7 +386,8 @@ def plan_registration(repo_root: Path, home: Path, executable: Path, document: d
         return calling, ()
     blocker = _call_blocker(home, server, minimum, calls.TOOL)
     if blocker is None and not replacing_service:
-        blocker = _service_blocker(repo_root, executable, server["url"], calls.TOOL, package=package)
+        blocker = _service_blocker(repo_root, executable, server["url"], calls.TOOL, package=package,
+                                   database=database)
     if blocker is None:
         return calling, ()
     return (_merge_hooks(document, commands, install_dir),
@@ -401,7 +404,8 @@ def _call_blocker(home: Path, server: dict[str, Any], minimum: str, tool: str) -
             or _readiness.codex_versions(_paths.codex_state_db_path(home), minimum, time.time()))
 
 
-def _service_blocker(repo_root: Path, executable: Path, url: str, tool: str, *, package: bool) -> Any:
+def _service_blocker(repo_root: Path, executable: Path, url: str, tool: str, *, package: bool,
+                     database: Path | None) -> Any:
     """What keeps the service from answering the calls, now or from its next start on, or None.
 
     The next start is asked about first: while another installation provides it, a restart changes nothing.
@@ -415,16 +419,20 @@ def _service_blocker(repo_root: Path, executable: Path, url: str, tool: str, *, 
 
         here = None if package else RuntimeProvider(kind="source", code_root=str(repo_root / "src"),
                                                     python=str(executable))
-        code = Path(provider.select(selected_db(), fallback=here).code_root)
+        next_one = provider.select(selected_db(database), fallback=here)
     except DataDirMissing:  # nothing has provided the service here yet
         pass
     except (ImportError, RuntimeError) as error:  # this Python lacks OS's dependencies, or a RuntimeConflict
         return _readiness.Blocker(_readiness.UNSETTLED_INSTALLATION, detail=str(error))
     else:
-        if not (code / "aiteam" / CALLS_SOURCE).is_file():
-            command = ("aiteam-app desktop switch --to package" if package else
-                       shlex.join(["aiteam", "service", "restart", "--source-root", str(repo_root)]))
-            return _readiness.Blocker(_readiness.OTHER_INSTALLATION, detail=command)
+        if not (Path(next_one.code_root) / "aiteam" / CALLS_SOURCE).is_file():
+            if package:
+                command = ["aiteam-app", "desktop", "switch", "--to", "package"]
+            elif provider.desktop_version(next_one):  # one the app keeps running is given up through the app only
+                command = ["aiteam-app", "desktop", "switch", "--to", "source", "--root", str(repo_root)]
+            else:
+                command = ["aiteam", "service", "restart", "--source-root", str(repo_root)]
+            return _readiness.Blocker(_readiness.OTHER_INSTALLATION, detail=shlex.join(command))
     return _readiness.service(_local_api(url), tool, _paths.open_api)
 
 

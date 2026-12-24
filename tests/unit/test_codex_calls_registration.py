@@ -262,11 +262,14 @@ def test_a_service_of_before_the_update_keeps_the_registration_until_it_is_resta
     assert kept == () and handlers(merged)["Stop", 0, 0] == codex_hooks.handler("Stop")
 
 
-def _provides_the_service(checkout: Path, python: Path = PYTHON) -> None:
-    """Register the installation that starts the service of this machine's data from now on."""
+def _registers(source: RuntimeProvider) -> None:
+    """The installation that starts the service of this machine's data from now on."""
     (Path.home() / ".aiteam").mkdir(exist_ok=True)
-    registry.save(registry.selected_db(), RuntimeStatus(ok=True, state="stopped", provider=RuntimeProvider(
-        kind="source", code_root=str(checkout / "src"), python=str(python))))
+    registry.save(registry.selected_db(), RuntimeStatus(ok=True, state="stopped", provider=source))
+
+
+def _provides_the_service(checkout: Path, python: Path = PYTHON) -> None:
+    _registers(RuntimeProvider(kind="source", code_root=str(checkout / "src"), python=str(python)))
 
 
 @pytest.mark.parametrize("answer", [None, OLD_SERVICE, NEW_SERVICE], ids=["not-running", "running-old", "running-new"])
@@ -287,6 +290,22 @@ def test_an_older_installation_that_starts_the_service_next_keeps_the_commands(
     _provides_the_service(ROOT)  # what the command does
     codex.update()
     assert codex.called() == sorted(codex_hooks.EVENTS)
+
+
+def test_a_checkout_does_not_take_over_from_the_desktop_app_by_the_command_that_refuses_it(
+        codex: Installer, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """A service the app keeps running at login is given up through the app only."""
+    version = tmp_path / "program/versions/before"
+    python, code = version / "python/bin/python3.12", version / "python/lib"
+    for path in (python, version / "build.json", *(code / "aiteam" / name for name in (
+            "__init__.py", "api/app.py", "runtime/serve.py"))):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(0o755)
+    _registers(RuntimeProvider(kind="desktop", code_root=str(code), python=str(python)))
+    codex.update()
+    said = capsys.readouterr().out
+    assert shlex.join(["aiteam-app", "desktop", "switch", "--to", "source", "--root", str(ROOT)]) in said
+    assert "service restart" not in said and not codex.called()
 
 
 def _cannot_start(tmp_path: Path, _monkeypatch: pytest.MonkeyPatch) -> str:

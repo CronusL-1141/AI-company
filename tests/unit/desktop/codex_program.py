@@ -79,8 +79,16 @@ def installed(folder: Path, monkeypatch: pytest.MonkeyPatch) -> AdapterTarget:
     launcher = layout.executable(program, "aiteam-host")
     launcher.write_bytes(b"fixture launcher; do not execute\n")
     launcher.chmod(0o700)
+    bind(program, Path(os.environ["AITEAM_DB_PATH"]))
     return AdapterTarget(host="codex", root=root, program_root=program, version_dir=version,
                          api_url=f"http://127.0.0.1:{api_stand_in.free_port()}", hooks_only=os.name == "nt")
+
+
+def bind(program: Path, database: Path) -> None:
+    """Record the database the program was installed for, whatever this process would use."""
+    (program / "installation.json").write_text(json.dumps({
+        "schema": 1, "initialized": False, "data_dir": str(database.parent), "database": str(database),
+        "executable": str(layout.executable(program, "aiteam-host"))}), encoding="utf-8")
 
 
 def apply(target: AdapterTarget, action: str, operation: str) -> list[str]:

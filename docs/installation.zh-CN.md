@@ -78,7 +78,7 @@ Codex 复用共享 OS 后端，使用独立适配器。按需 runtime 已在 mac
 
    将 `8000` 换成实际端口。安装器写前备份，保留无关配置和 Hook，失败回滚，遵守 `CODEX_HOME`。新的 Codex 连接会复用兼容的 API，必要时按需启动。关闭终端后 API 继续运行。适配器不安装开机服务或定时重启。
 3. 重新加载 Codex，在 CLI/TUI 或 Desktop 的 Hook 设置中检查首次授信提示。MCP 连接成功与 Hook 获得授权是两个验收项。没批准之前，OS 的 hook 不运行，Codex 也不报错。
-4. 更新仓库和依赖后，执行 `python3 scripts/codex_adapter.py update`。如果它提示运行中的服务还是旧版，先执行 `aiteam service restart`，再更新一次。如果它提示服务由另一份安装启动，先更新那份安装，或者执行它给出的 `aiteam service restart --source-root` 命令，再更新一次。用 `status` 核对。重开 Codex 会话，加载更新后的 hook 和 MCP 配置。Codex 连接助手会保留运行中的服务。若共享 API 仍需加载更新后的代码，见[共享 API 与更新](#共享-api-与更新)。
+4. 更新仓库和依赖后，执行 `python3 scripts/codex_adapter.py update`。如果它提示运行中的服务还是旧版，先执行 `aiteam service restart`，再更新一次。如果它提示服务由另一份安装启动，先更新那份安装，或者执行它给出的命令改由这份安装启动，再更新一次。用 `status` 核对。重开 Codex 会话，加载更新后的 hook 和 MCP 配置。Codex 连接助手会保留运行中的服务。若共享 API 仍需加载更新后的代码，见[共享 API 与更新](#共享-api-与更新)。
 5. 验证真实 MCP 工具调用，以及已安装 Hook 在 API 和 Dashboard 中的观测记录。复制文件、加载工具表单独都不能证明完整观测链。只改脚本通常保留授信；改变注册声明可能需要重新批准。要退回 1.19.0 或更早的版本，先用新版执行 `python3 scripts/codex_adapter.py uninstall --apply`，再安装旧版。
 
 普通 `install`、`update` 和 `upgrade` 会检查当前选择的 Codex 配置目录、已核实的在用目录和本源码树的安装登记。用 `--dry-run` 预览范围，或用 `--codex-home` 只处理一个独立目录。更新命令会列出还需要安装的新目录。

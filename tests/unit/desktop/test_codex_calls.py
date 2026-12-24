@@ -344,6 +344,18 @@ def test_an_older_checkout_that_starts_the_service_keeps_the_commands_until_the_
     assert _called(new) == set(codex_hooks.EVENTS)
 
 
+def test_the_data_the_program_was_installed_for_says_which_installation_starts_the_service(
+        new: AdapterTarget, released: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user kept an older folder; what this process would use by itself says nothing of it."""
+    chosen = tmp_path / "chosen data/aiteam.db"
+    chosen.parent.mkdir()
+    codex_program.bind(new.program_root, chosen)
+    with monkeypatch.context() as patch:
+        patch.setenv("AITEAM_DB_PATH", str(chosen))
+        _provides_the_service(RuntimeProvider(kind="source", code_root=str(released / "src"), python=sys.executable))
+    assert "aiteam-app desktop switch --to package" in _said(new, "connect") and not _called(new)
+
+
 def _program_change(target: AdapterTarget) -> DesktopOperation:
     def provider(build: str) -> RuntimeProvider:
         return RuntimeProvider(kind="desktop", build_id=build, python=sys.executable,

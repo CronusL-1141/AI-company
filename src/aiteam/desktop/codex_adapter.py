@@ -10,7 +10,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from aiteam.desktop import codex_registration, codex_transaction, layout
+from aiteam.desktop import codex_registration, codex_transaction, install, layout
 from aiteam.desktop.adapter_state import read_state, write_state
 from aiteam.desktop.layout import PackageError
 from aiteam.hooks import hook_versions
@@ -235,9 +235,11 @@ def _usable_executable(target: AdapterTarget) -> Path:
 
 def _calling(policy: dict, target: AdapterTarget, document: dict, server: dict) -> tuple[dict, str]:
     """(the registration with Codex calling the service where it can, why it cannot here)."""
+    package = target.provider == "package"
     document, why = policy["plan_registration"](
-        target.materials, target.root, _executable(target), document, server,
-        package=target.provider == "package", replacing_service=_replacing_service(target))
+        target.materials, target.root, _executable(target), document, server, package=package,
+        replacing_service=_replacing_service(target),
+        database=install.database_path(target.program_root) if package else None)
     return document, why[0] if why else ""
 
 
