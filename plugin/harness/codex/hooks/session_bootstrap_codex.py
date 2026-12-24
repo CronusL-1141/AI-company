@@ -20,24 +20,31 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from functools import lru_cache
 from pathlib import Path
 
 _MAX_RESPONSE_BYTES = 65_536
 _HTTP_TIMEOUT_SECONDS = 1.5
 
 
-@lru_cache(maxsize=1)
+def _sibling(name: str):
+    """The module ``name`` next to this file; raises when it cannot load."""
+    module = sys.modules.get(name)
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"{name} is missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return sys.modules.setdefault(name, module)
+
+
 def _hook_core():
     """The Codex adapter's own copy of the shared core; None when it cannot load."""
     try:
-        spec = importlib.util.spec_from_file_location(
-            "_aiteam_codex_hook_core", Path(__file__).with_name("hook_core.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        return _sibling("hook_core")
     except Exception:  # noqa: BLE001 - a core that cannot load is a missing core
         return None
-    return module
 
 
 def _api_url() -> str:
@@ -163,35 +170,22 @@ def memory_text(notice, send: str, lines: list | None) -> str:
 
 def _tool_index(payload: dict, language: str = "") -> str:
     try:
-        spec = importlib.util.spec_from_file_location(
-            "_aiteam_codex_tool_catalog", Path(__file__).with_name("tool_catalog_codex.py")
-        )
-        if spec is None or spec.loader is None:
-            return ""
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        # Some hosts also identify child sessions at SessionStart. Never show
-        # their management hints when that identity is present.
-        audience = "subagent" if payload.get("agent_type") or payload.get("agent_id") else "main"
-        return module.render_catalog(
-            payload, audience=audience, language=language or _notice_language(payload.get("cwd", "")),
+        # Never show a child session the management hints.
+        return _sibling("tool_catalog_codex").render_catalog(
+            payload, audience="subagent" if _is_child(payload) else "main",
+            language=language or _notice_language(payload.get("cwd", "")),
         )
     except Exception:
         return ""
 
 
-@lru_cache(maxsize=1)
+def _is_child(payload: dict) -> bool:
+    """Some hosts also run SessionStart for a child session, and then say so."""
+    return bool(payload.get("agent_id") or payload.get("agent_type"))
+
+
 def _user_notice():
-    """Load the byte-identical shared core from this installed hook directory."""
-    if "user_notice" in sys.modules:
-        return sys.modules["user_notice"]
-    spec = importlib.util.spec_from_file_location("user_notice", Path(__file__).with_name("user_notice.py"))
-    if spec is None or spec.loader is None:
-        raise ImportError("user_notice is missing")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["user_notice"] = module
-    spec.loader.exec_module(module)
-    return module
+    return _sibling("user_notice")
 
 
 def _notice_language(cwd: str = "") -> str:
@@ -260,24 +254,52 @@ def _data_dir_migrating(notice, payload: dict, source: str) -> tuple[str, str] |
     return got or ("", "")
 
 
-def main() -> None:
-    payload: dict = {}
+def _read_payload() -> dict:
+    """What Codex says of the start; {} when it cannot be read."""
     try:
         # The host writes UTF-8, whatever the locale's code page.
         raw = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8").read(65_536)
-        if raw.strip():
-            value = json.loads(raw)
-            if isinstance(value, dict):
-                payload = value
+        value = json.loads(raw) if raw.strip() else {}
+        return value if isinstance(value, dict) else {}
     except Exception as error:
         print(f"[aiteam-codex-bootstrap] input ignored: {type(error).__name__}", file=sys.stderr)
+        return {}
 
+
+def _say_start(notice, payload: dict, session_id: str, source: str, opening) -> None:
+    """The start of a main session: its notices, its direction memories and the tool index."""
+    pending, reason = notice.fetch_ledger("codex", "SessionStart", source, payload,
+                                          reader="leader-codex", timeout=2.0)
+    if reason == notice.CONTRACT_REFUSED:
+        notice.emit_contract_refusal("codex", "SessionStart", payload, opening, pending,
+                                     source=source, model_text=_tool_index(payload))
+        return
+    lines, located, memories = direction_memories(notice, payload, pending, reason)
+    line, note, delivery_ids = "", "", []
+    if pending is not None:
+        line, note, delivery_ids = pending.user_text, pending.model_text, pending.delivery_ids
+    elif reason == "unreachable":
+        line, note = _api_down_notice(notice, payload, source)
+    got = notice.Fetched.of(reason, start_source=source, pending=pending, located=located,
+                            memories=memories, memory_lines=lines)
+    plan = notice.decide("codex", source, opening, got,
+                         gen_same=notice.same_context("codex", session_id, opening))
+    catalog = _tool_index(payload, pending.language if pending is not None else "")
+    context = _compose(_context(payload), memory_text(notice, plan.send, lines), catalog, note)
+    emitted = notice.emit("codex", "SessionStart", user_text=line, model_text=context,
+                          delivery_ids=delivery_ids)
+    notice.finish("codex", session_id, notice.settle("codex", source, opening, got, plan,
+                                                     delivered=emitted.delivered))
+
+
+def main() -> None:
+    payload = _read_payload()
     try:
         notice = _user_notice()
         source = payload.get("source") or "startup"
         source = source if isinstance(source, str) else "startup"
-        if payload.get("agent_id") or payload.get("agent_type"):
-            # A child session: no notices, no record, no memories (it never gets them).
+        if _is_child(payload):
+            # No notices, no record, no memories (it never gets them).
             notice.emit("codex", "SessionStart", model_text=_compose(_context(payload), "", _tool_index(payload), ""))
             return
         gated = _data_dir_missing(notice, payload, source) or _data_dir_migrating(notice, payload, source)
@@ -287,28 +309,7 @@ def main() -> None:
         session_id = str(payload.get("session_id") or "")
         # On record before any request: what this start owes, should the host kill it.
         opening = notice.begin_start("codex", session_id, source)
-        pending, reason = notice.fetch_ledger("codex", "SessionStart", source, payload,
-                                              reader="leader-codex", timeout=2.0)
-        if reason == notice.CONTRACT_REFUSED:
-            notice.emit_contract_refusal("codex", "SessionStart", payload, opening, pending,
-                                         source=source, model_text=_tool_index(payload))
-            return
-        lines, located, memories = direction_memories(notice, payload, pending, reason)
-        line, note, delivery_ids = "", "", []
-        if pending is not None:
-            line, note, delivery_ids = pending.user_text, pending.model_text, pending.delivery_ids
-        elif reason == "unreachable":
-            line, note = _api_down_notice(notice, payload, source)
-        got = notice.Fetched.of(reason, start_source=source, pending=pending, located=located,
-                                memories=memories, memory_lines=lines)
-        plan = notice.decide("codex", source, opening, got,
-                             gen_same=notice.same_context("codex", session_id, opening))
-        catalog = _tool_index(payload, pending.language if pending is not None else "")
-        context = _compose(_context(payload), memory_text(notice, plan.send, lines), catalog, note)
-        emitted = notice.emit("codex", "SessionStart", user_text=line, model_text=context,
-                              delivery_ids=delivery_ids)
-        notice.finish("codex", session_id, notice.settle("codex", source, opening, got, plan,
-                                                         delivered=emitted.delivered))
+        _say_start(notice, payload, session_id, source, opening)
     except Exception as error:
         print(f"[aiteam-codex-bootstrap] output failed: {type(error).__name__}", file=sys.stderr)
 
