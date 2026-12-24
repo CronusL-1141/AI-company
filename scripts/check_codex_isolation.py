@@ -209,9 +209,11 @@ def check_same_name_ban(surface, errors: list[str]) -> None:
         if not directory.exists():
             errors.append(f"缺 CC hook 目录 {directory.name} —— 无法断言同名禁令")
         cc_names.update(path.name for path in directory.glob("*.py"))
+    declared = getattr(surface, "CODEX_SHARED_COMPANIONS", ())
+    shared = {name for name in declared if Path("hooks") / name in VERBATIM_COPIES}
     owned = (*surface.CODEX_HOOK_SCRIPTS, *_support_module_names(surface, errors))
     for script in owned:
-        if script in cc_names:
+        if script in cc_names and script not in shared:
             errors.append(
                 f"适配器文件 {script} 与 CC hook 同名 —— 同名会让副本对钉读不懂，"
                 "也让运行时路径分不出属于哪个 harness"
@@ -250,7 +252,7 @@ def main() -> int:
     print(
         f"[OK] I20: 适配器单向依赖成立；install.py 取源集合仍为 {sorted(EXPECTED_SOURCE_DIRS)}；"
         f"{len(surface.CODEX_HOOK_SCRIPTS)} 个入口与 "
-        f"{len(getattr(surface, 'CODEX_SUPPORT_MODULES', ()))} 个配套模块与 CC hook 零重名"
+        f"{len(getattr(surface, 'CODEX_SUPPORT_MODULES', ()))} 个配套模块，除声明的共用副本外与 CC hook 零重名"
     )
     return 0
 

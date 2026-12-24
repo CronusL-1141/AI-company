@@ -15,7 +15,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 CODEX = ROOT / "plugin/harness/codex"
-SUPPORT = ("codex_observation.py", "codex_completion_delivery.py", "tool_catalog_codex.py")
+SHARED = "session_facts.py"
+SUPPORT = ("codex_observation.py", "codex_completion_delivery.py", "tool_catalog_codex.py", SHARED)
 
 
 def _load(path: Path):
@@ -36,6 +37,8 @@ def packaging_tree(tmp_path):
     surface = _load(CODEX / "surface.py")
     for name in (*surface.CODEX_HOOK_SCRIPTS, *SUPPORT):
         (tmp_path / "plugin/harness/codex/hooks" / name).write_text("VALUE = True\n", encoding="utf-8")
+    for relative in ("plugin/hooks", "src/aiteam/hooks"):
+        (tmp_path / relative / SHARED).write_text("VALUE = True\n", encoding="utf-8")
     # Execute the real I1 block, not a second implementation of its predicate.
     script = (ROOT / "scripts/check_invariants.sh").read_text(encoding="utf-8")
     i1 = script.split("# ── I1b:", 1)[0] + '\nexit "$FAIL"\n'
@@ -84,6 +87,15 @@ def test_i1_still_rejects_incomplete_or_cross_host_inventory(packaging_tree, fau
     assert ("undeclared_support.py" if fault == "unknown" else SUPPORT[0]) in result.stdout
     if fault.endswith("collision"):
         assert "适配器私有文件名污染了 CC hook 目录" in result.stdout
+
+
+@pytest.mark.parametrize("folder", ["plugin/hooks", "src/aiteam/hooks", "plugin/harness/codex/hooks"])
+@pytest.mark.parametrize("fault", ["missing", "changed"])
+def test_i1_keeps_a_declared_shared_module_in_three_equal_copies(packaging_tree, folder, fault):
+    copy = packaging_tree / folder / SHARED
+    copy.unlink() if fault == "missing" else copy.write_text("VALUE = False\n", encoding="utf-8")
+    result = _i1(packaging_tree)
+    assert result.returncode != 0 and SHARED in result.stdout, result.stdout + result.stderr
 
 
 @pytest.fixture

@@ -365,7 +365,12 @@ CODEX_SUPPORT_MODULES: Final[tuple[str, ...]] = (
     "codex_observation.py",
     "codex_completion_delivery.py",
     "tool_catalog_codex.py",
+    "session_facts.py",
 )
+
+# Of the companions, the copies of a Claude Code hook module. The others' names stay out
+# of the CC hook folders; these are there too, and all copies are one, byte for byte (I1).
+CODEX_SHARED_COMPANIONS: Final[tuple[str, ...]] = ("session_facts.py",)
 
 
 def snake_case_event(event: str) -> str:
