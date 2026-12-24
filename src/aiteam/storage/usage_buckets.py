@@ -21,7 +21,10 @@ Two writers:
 * Codex: the projection recomputes whole buckets ("windows") from this node's
   usage journal (``codex_usage_observations``). It reads the journal by recording
   position and commits that position (``usage_projection_cursors``) with the
-  buckets it wrote, so every fact is projected even across a crash. Recomputing
+  buckets it wrote, so every fact is projected even across a crash. Everything is
+  read and tallied from one snapshot, before the write lock is taken; with it held,
+  a tally the journal has outgrown is dropped and made again, and any other one
+  written in a number of statements that does not grow with the threads. Recomputing
   from the journal rather than adding to a bucket makes the realtime pass and the
   backfill (:meth:`UsageBucketStore.recompute_codex`) agree, whichever runs first
   or twice. Only this node's facts are projected (aiteam.storage.partition); the
@@ -32,17 +35,19 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NamedTuple
 
-from sqlalchemy import Row, and_, func, insert, or_, select, update
+from sqlalchemy import ColumnElement, Row, and_, bindparam, func, insert, or_, select, tuple_, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aiteam.backports import batched
 from aiteam.clock import from_timestamp, utc_now
-from aiteam.services.usage_buckets import CodexWindow, codex_window_buckets
+from aiteam.services.usage_buckets import codex_window_buckets
 from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.storage.claude_usage_amounts import ClaudeAmountCell, stored_claude_amounts, write_claude_amounts
 from aiteam.storage.codex_usage_facts import counted_here, decoded, id_chunks, ledger_rows
@@ -55,6 +60,7 @@ from aiteam.storage.models import (
 )
 from aiteam.storage.partition import Origins, imported, measured_origins, own, within
 from aiteam.storage.usage_displacement import claude_aliases, displace_imports, portable_claude_source
+from aiteam.storage.usage_series import snapshot
 from aiteam.sync import context as sync_context
 from aiteam.types import TOKEN_LAYERS, HarnessId, PricingClaudeBucket, UsageBucket
 from aiteam.usage_tally import USAGE_BUCKET_SECONDS, BucketKey, bucket_of
@@ -65,7 +71,10 @@ CODEX_FACTS_PER_PASS = 2000
 
 _Obs = CodexUsageObservationModel
 _Bucket = UsageTimeBucketModel
+_Cursor = UsageProjectionCursorModel
 _FACTS = (*TOKEN_LAYERS, "requests")
+# Quarter hours of a thread per IN (...) list.
+_QUARTERS_AT_ONCE = 400
 
 
 class BucketWrite(NamedTuple):
@@ -118,17 +127,16 @@ def _key_of(row: Row | UsageBucket) -> BucketKey:
     return row.bucket_epoch, row.model, row.service_tier
 
 
-async def _stored_buckets(
-    session: AsyncSession, source_id: str, epochs: Collection[int] | None = None,
-) -> dict[BucketKey, Row]:
+async def _stored_rows(session: AsyncSession, condition: ColumnElement[bool]) -> Sequence[Row]:
     # Columns, not ORM objects: a long session has a thousand buckets, compared on every capture.
-    query = select(
-        _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier, *(getattr(_Bucket, name) for name in _FACTS),
-        _Bucket.harness, _Bucket.origin_node,
-    ).where(_Bucket.source_id == source_id, ~imported(_Bucket.origin_node))
-    if epochs is not None:
-        query = query.where(_Bucket.bucket_epoch.in_(list(epochs)))
-    return {_key_of(row): row for row in (await session.execute(query)).all()}
+    return (await session.execute(select(
+        _Bucket.source_id, _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier,
+        *(getattr(_Bucket, name) for name in _FACTS), _Bucket.harness, _Bucket.origin_node,
+    ).where(condition, ~imported(_Bucket.origin_node)))).all()
+
+
+async def _stored_buckets(session: AsyncSession, source_id: str) -> dict[BucketKey, Row]:
+    return {_key_of(row): row for row in await _stored_rows(session, _Bucket.source_id == source_id)}
 
 
 def _usage_values(
@@ -165,32 +173,19 @@ async def write_source_buckets(
     project_id: str | None,
     buckets: Iterable[UsageBucket],
     pricing: Mapping[BucketKey, PricingClaudeBucket] | None = None,
-    epochs: Collection[int] | None = None,
-    relabel: bool = True,
-    apply: bool = True,
-    ledger_present: bool = True,
 ) -> BucketWrite:
-    """Compare a source's buckets with its stored rows and write the difference.
+    """Compare a source's whole measurement with its stored rows and write the difference.
 
-    Runs in the caller's transaction, which must already hold the write lock when
-    ``apply`` (``connection.begin_write``, or a write made before). ``epochs`` limits
-    the comparison to those buckets (a Codex window); otherwise ``buckets`` is the
-    source's whole measurement. ``relabel=False`` when its rows were given
-    ``project_id`` before in the same run. With ``apply=False`` nothing is written and the
-    result says what would have been; ``ledger_present=False`` plans against a
-    database whose ledger table does not exist yet (every bucket would be new).
+    Runs in the caller's transaction, which must already hold the write lock
+    (``connection.begin_write``, or a write made before).
     Claude Code amounts share the transaction with their usage. An unchanged
     cell can gain an amount, and retains any amount already settled.
     """
-    if not ledger_present:
-        if apply:
-            raise ValueError("cannot write a ledger whose table does not exist")
-        return BucketWrite(inserted=sum(1 for _ in buckets))
     buckets = list(buckets)
-    if apply and buckets:
+    if buckets:
         conn = await session.connection()
         await conn.run_sync(_displace_measured, source_id, harness, {bucket.bucket_epoch for bucket in buckets})
-    stored = await _stored_buckets(session, source_id, epochs)
+    stored = await _stored_buckets(session, source_id)
     is_claude = harness == HarnessId.CLAUDE_CODE
     claude_origins = measured_origins() if is_claude else None
     now = utc_now()
@@ -212,20 +207,19 @@ async def write_source_buckets(
             unchanged += 1
             continue
         updated += 1
-        if apply:
-            facts = dict(zip(_FACTS, _facts_of(bucket), strict=True))
-            await session.execute(update(_Bucket).where(
-                _Bucket.source_id == source_id, _Bucket.bucket_epoch == bucket.bucket_epoch,
-                _Bucket.model == bucket.model, _Bucket.service_tier == bucket.service_tier,
-            ).values(**facts, harness=harness.value, measured_at=now))
-    if inserts and apply:
+        facts = dict(zip(_FACTS, _facts_of(bucket), strict=True))
+        await session.execute(update(_Bucket).where(
+            _Bucket.source_id == source_id, _Bucket.bucket_epoch == bucket.bucket_epoch,
+            _Bucket.model == bucket.model, _Bucket.service_tier == bucket.service_tier,
+        ).values(**facts, harness=harness.value, measured_at=now))
+    if inserts:
         await session.execute(insert(_Bucket), inserts)
-    if apply and amounts:
+    if amounts:
         await write_claude_amounts(
             session, source_id, amounts, await stored_claude_amounts(session, source_id), apply=True,
         )
     origins = claude_origins if is_claude else sync_context.own_origins()
-    relabelled = await _relabel(session, source_id, project_id, origins=origins, apply=apply) if relabel else 0
+    relabelled = await _relabel(session, {source_id: project_id}, origins=origins)
     return BucketWrite(len(inserts), updated, unchanged, retained + len(stored), relabelled)
 
 
@@ -332,14 +326,21 @@ def _displace_measured(conn: Connection, source_id: str, harness: HarnessId, epo
 
 
 async def _relabel(
-    session: AsyncSession, source_id: str, project_id: str | None, *, origins: Origins, apply: bool,
+    session: AsyncSession, projects: Mapping[str, str | None], *, origins: Origins, apply: bool = True,
 ) -> int:
-    """Give this node's measurements of a source its current project."""
-    others = and_(_Bucket.source_id == source_id, within(_Bucket.origin_node, origins), ~imported(_Bucket.origin_node),
-                  _Bucket.project_id.is_distinct_from(project_id))
+    """Give this node's measurements of these sources their current project; the number of rows that had another."""
+    if not projects:
+        return 0
+    table = _Bucket.__table__
+    others = and_(table.c.source_id == bindparam("source"), within(table.c.origin_node, origins),
+                  ~imported(table.c.origin_node), table.c.project_id.is_distinct_from(bindparam("project")))
+    sources = [{"source": source, "project": project} for source, project in projects.items()]
+    conn = await session.connection()
     if apply:
-        return (await session.execute(update(_Bucket).where(others).values(project_id=project_id))).rowcount
-    return int(await session.scalar(select(func.count()).select_from(_Bucket).where(others)) or 0)
+        relabel = update(table).where(others).values(project_id=bindparam("project"))
+        return (await conn.execute(relabel, sources)).rowcount
+    count = select(func.count()).select_from(table).where(others)
+    return sum([int(await conn.scalar(count, source) or 0) for source in sources])
 
 
 class UsageBucketStore:
@@ -376,10 +377,9 @@ class UsageBucketStore:
         """
         async with get_session(self._db_url) as session:
             await begin_write(session)
-            cursor = await session.get(UsageProjectionCursorModel, CODEX_CURSOR)
+            cursor = await session.get(_Cursor, CODEX_CURSOR)
             if cursor is None:
-                end = await session.scalar(select(func.coalesce(func.max(_Obs.seq), 0)).where(own(_Obs.origin_node)))
-                cursor = UsageProjectionCursorModel(name=CODEX_CURSOR, seq=int(end or 0), updated_at=utc_now())
+                cursor = _Cursor(name=CODEX_CURSOR, seq=await _journal_end(session), updated_at=utc_now())
                 session.add(cursor)
             return cursor.seq
 
@@ -387,27 +387,24 @@ class UsageBucketStore:
         """Project the facts recorded since the last pass; None before the projection has begun.
 
         The windows those facts fall in are recomputed whole, and the position
-        advances in the same transaction.
+        advances in the transaction that writes them.
         """
-        async with get_session(self._db_url) as session:
-            await begin_write(session)
-            cursor = await session.get(UsageProjectionCursorModel, CODEX_CURSOR)
-            if cursor is None:
-                return None
-            rows = (await session.execute(
-                select(_Obs.seq, _Obs.occurred_at)
-                .where(own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.seq > cursor.seq)
-                .order_by(_Obs.seq).limit(max(1, limit))
-            )).all()
-            if not rows:
-                return CodexRecompute()
-            windows = {bucket_of(at) for _, at in rows if at is not None}
-            result = await _recompute_codex_windows(
-                session, windows, apply=True, ledger_present=True, labelled=set())
-            result.facts = len(rows)
-            cursor.seq = int(rows[-1][0])
-            cursor.updated_at = utc_now()
-            return result
+        while True:
+            async with snapshot(self._db_url) as session:
+                position = await session.scalar(select(_Cursor.seq).where(_Cursor.name == CODEX_CURSOR))
+                if position is None:
+                    return None
+                facts = await _recorded_after(session, position, limit=max(1, limit))
+                if not facts:
+                    return CodexRecompute()
+                tally = await _tally_codex(session, {bucket_of(at) for _, at in facts if at is not None})
+            async with get_session(self._db_url) as session:
+                await begin_write(session)
+                if await _outgrown(session, tally) or not await _advance(session, position, facts[-1].seq):
+                    continue  # another recorder of this database got further meanwhile
+                await _write_codex(session, tally, apply=True, ledger_present=True, labelled=set())
+            tally.result.facts = len(facts)
+            return tally.result
 
     async def codex_windows(self) -> list[int]:
         """Every window holding one of this node's response records, oldest first."""
@@ -429,35 +426,110 @@ class UsageBucketStore:
         project, added to here. A thread's rows are all labelled with its first window; a
         preview, which writes nothing, would count them again with each one.
         """
-        async with get_session(self._db_url) as session:
-            if apply:
-                await begin_write(session)
-            return await _recompute_codex_windows(
-                session, set(windows), apply=apply, ledger_present=ledger_present,
-                labelled=set() if labelled is None else labelled)
+        while True:
+            async with snapshot(self._db_url) as session:
+                tally = await _tally_codex(session, set(windows))
+            async with get_session(self._db_url) as session:
+                if apply:
+                    await begin_write(session)
+                if await _outgrown(session, tally):
+                    continue
+                await _write_codex(session, tally, apply=apply, ledger_present=ledger_present,
+                                   labelled=set() if labelled is None else labelled)
+            return tally.result
 
 
-async def _recompute_codex_windows(
-    session: AsyncSession, windows: set[int], *, apply: bool, ledger_present: bool, labelled: set[str],
-) -> CodexRecompute:
+class _CodexTally(NamedTuple):
+    """Codex windows as the journal gave them at one moment, still to be written."""
+
+    windows: set[int]
+    journal_end: int  # the last fact recorded by then
+    parents: dict[str, str | None]  # every thread in the result -> its parent
+    result: CodexRecompute
+
+
+async def _journal_end(session: AsyncSession) -> int:
+    return await session.scalar(select(func.max(_Obs.seq)).where(own(_Obs.origin_node))) or 0
+
+
+async def _recorded_after(session: AsyncSession, seq: int, *, limit: int | None = None) -> Sequence[Row]:
+    """``(seq, occurred_at)`` of this node's response records after a position, in recording order."""
+    return (await session.execute(
+        select(_Obs.seq, _Obs.occurred_at)
+        .where(own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.seq > seq)
+        .order_by(_Obs.seq).limit(limit)
+    )).all()
+
+
+async def _tally_codex(session: AsyncSession, windows: set[int]) -> _CodexTally:
+    """Recompute these windows from the journal as the session's snapshot has it."""
     result = CodexRecompute(windows=len(windows))
-    tallied = {window: await _tally_window(session, window, result) for window in sorted(windows)}
-    owners = {owner for tally in tallied.values() for owner in tally.buckets}
-    projects = await _codex_projects(session, await _codex_parents(session, owners))
-    for window, tally in tallied.items():
-        for owner, buckets in tally.buckets.items():
-            result.write += await write_source_buckets(
-                session, source_id=owner, harness=HarnessId.CODEX, project_id=projects.get(owner),
-                buckets=buckets, epochs=(window,), relabel=owner not in labelled,
-                apply=apply, ledger_present=ledger_present,
-            )
-            labelled.add(owner)
-            result.buckets += [(owner, bucket) for bucket in buckets]
-    return result
+    for window in sorted(windows):
+        await _tally_window(session, window, result)
+    parents = await _codex_parents(session, {owner for owner, _ in result.buckets})
+    return _CodexTally(windows, await _journal_end(session), parents, result)
 
 
-async def _tally_window(session: AsyncSession, window: int, result: CodexRecompute) -> CodexWindow:
-    """One window's response records by owner, counted against every occurrence of their responses."""
+async def _outgrown(session: AsyncSession, tally: _CodexTally) -> bool:
+    """Whether its windows got facts since: another writer may have projected them, and the tally lacks them."""
+    return any(at is not None and bucket_of(at) in tally.windows
+               for _, at in await _recorded_after(session, tally.journal_end))
+
+
+async def _advance(session: AsyncSession, position: int, to: int) -> bool:
+    """Move the projection's position on; False when it is no longer where the facts were read from."""
+    moved = await session.execute(update(_Cursor.__table__).where(
+        _Cursor.name == CODEX_CURSOR, _Cursor.seq == position).values(seq=to, updated_at=utc_now()))
+    return moved.rowcount == 1
+
+
+async def _write_codex(
+    session: AsyncSession, tally: _CodexTally, *, apply: bool, ledger_present: bool, labelled: set[str],
+) -> None:
+    """Compare a tally with the stored rows and write the difference, all threads at once.
+
+    ``tally.result.write`` says what was, or without ``apply`` would be, written. The
+    number of statements does not grow with the threads: the write lock is held while
+    each waits for its turns on the event loop, so on a busy one their number is what
+    every other writer waits for.
+    """
+    result, harness = tally.result, HarnessId.CODEX
+    projects = await _codex_projects(session, tally.parents)
+    quarters = {(owner, bucket.bucket_epoch) for owner, bucket in result.buckets}
+    stored: dict[tuple, Row] = {}
+    for chunk in batched(sorted(quarters), _QUARTERS_AT_ONCE) if ledger_present else ():
+        rows = await _stored_rows(session, tuple_(_Bucket.source_id, _Bucket.bucket_epoch).in_(chunk))
+        stored.update(((row.source_id, *_key_of(row)), row) for row in rows)
+    now = utc_now()
+    changed: list[dict] = []
+    inserted = unchanged = 0
+    for owner, bucket in result.buckets:
+        row = stored.pop((owner, *_key_of(bucket)), None)
+        if row is not None and _facts_of(row) == _facts_of(bucket) and row.harness == harness.value:
+            unchanged += 1
+            continue
+        inserted += row is None
+        changed.append(_usage_values(owner, harness, projects.get(owner), bucket, now))
+    if apply:
+        await (await session.connection()).run_sync(displace_imports, quarters)
+        if changed:
+            await _write_changed(session, changed)
+    unlabelled = {owner: project for owner, project in projects.items() if owner not in labelled and ledger_present}
+    relabelled = await _relabel(session, unlabelled, origins=sync_context.own_origins(), apply=apply)
+    labelled.update(projects)
+    result.write = BucketWrite(inserted, len(changed) - inserted, unchanged, len(stored), relabelled)
+
+
+async def _write_changed(session: AsyncSession, rows: list[dict]) -> None:
+    """Insert these rows; one that is there gets their facts and keeps its project."""
+    statement = sqlite_insert(_Bucket)
+    await session.execute(statement.on_conflict_do_update(
+        index_elements=[_Bucket.source_id, _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier],
+        set_={name: statement.excluded[name] for name in (*_FACTS, "harness", "measured_at")}), rows)
+
+
+async def _tally_window(session: AsyncSession, window: int, result: CodexRecompute) -> None:
+    """Add one window's response records by owner, counted against every occurrence of their responses."""
     start, end = from_timestamp(window), from_timestamp(window + USAGE_BUCKET_SECONDS)
     facts, unreadable = await decoded(session, ledger_rows(_Obs.occurred_at >= start, _Obs.occurred_at < end))
     result.unreadable += unreadable
@@ -472,7 +544,7 @@ async def _tally_window(session: AsyncSession, window: int, result: CodexRecompu
     counted = await counted_here(session, occurrences)
     tally = codex_window_buckets(facts, {seq for seq, _ in counted.values()})
     result.skipped.update(tally.skipped)
-    return tally
+    result.buckets += [(owner, bucket) for owner, buckets in tally.buckets.items() for bucket in buckets]
 
 
 async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict[str, str | None]:
@@ -482,8 +554,8 @@ async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict
     so a record carries both or, read after an unparsable line dropped the file's
     context, neither: there the parent is unknown, not absent. Any record found by its
     session therefore gives the thread's own answer, the same in every pass whichever
-    windows it recomputes together. Only the first is read: a pass holds the write lock,
-    and a thread can have tens of thousands.
+    windows it recomputes together. Only the first is read: a thread can have tens of
+    thousands.
     """
     threads = func.json_each(json.dumps(list(owners))).table_valued("value", name="threads")
     parent = (
@@ -508,7 +580,9 @@ async def _codex_projects(session: AsyncSession, parents: dict[str, str | None])
             .where(
                 AgentModel.harness == HarnessId.CODEX.value, AgentModel.project_id.is_not(None),
                 or_(and_(AgentModel.role == LEADER_ROLE, AgentModel.session_id.in_(chunk)),
-                    AgentModel.cc_tool_use_id.in_(chunk)),
+                    # Not empty: said, as it is the condition of the column's partial index. Without
+                    # it this reads the whole table, with the write lock held.
+                    and_(AgentModel.cc_tool_use_id.in_(chunk), AgentModel.cc_tool_use_id != "")),
             )
             .order_by(AgentModel.created_at)
         )).all()

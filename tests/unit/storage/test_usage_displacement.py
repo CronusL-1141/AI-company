@@ -9,7 +9,8 @@ import pytest
 from sqlalchemy import insert, select
 
 from aiteam.clock import from_timestamp
-from aiteam.storage.connection import begin_write, get_engine, get_session, init_db
+from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
+from aiteam.storage.connection import get_engine, get_session, init_db
 from aiteam.storage.models import (
     AgentModel,
     CodexUsageChargeModel,
@@ -18,9 +19,10 @@ from aiteam.storage.models import (
     UsageTimeBucketModel,
 )
 from aiteam.storage.pricing_usage_buckets import add_up
-from aiteam.storage.usage_buckets import UsageBucketStore, write_source_buckets
+from aiteam.storage.usage_buckets import BucketWrite, UsageBucketStore
 from aiteam.sync import context as sync_context
 from aiteam.types import HarnessId, UsageBucket
+from unit._codex_journal import START, log, meta, modeled_ledger, record_all
 
 EPOCH = 1_800_000_000
 Usage, Pricing = UsageTimeBucketModel, PricingUsageBucketModel
@@ -65,24 +67,26 @@ async def pricing_rows(url: str):
         ).order_by(Pricing.source_id, Pricing.bucket_epoch, Pricing.service_tier))).all()
 
 
-async def test_local_usage_displaces_both_imported_ledgers_across_model_and_tier(database: str):
+async def test_local_usage_displaces_both_imported_ledgers_across_model_and_tier(database: str, tmp_path: Path):
+    log(tmp_path, "thread", [
+        meta("thread"), modeled_ledger("response", (EPOCH - START.timestamp()) / 60, model="model", tokens=12)])
+    await record_all(CodexUsageJournalRepository(database), tmp_path)
+    async with get_session(database) as session:
+        await session.execute(insert(AgentModel).values(
+            id="lead", name="lead", role="leader", team_id="team",
+            harness=HarnessId.CODEX.value, session_id="thread", project_id="local-project",
+        ))
     await add_import(database, "thread", EPOCH, tier="")
     await add_import(database, "thread", EPOCH, model="older-model")
     await add_import(database, "thread", EPOCH + 900)
     await add_import(database, "other-thread", EPOCH)
     before = await usage_rows(database), await pricing_rows(database)
-    measurement = {
-        "source_id": "thread", "harness": HarnessId.CODEX, "project_id": "local-project",
-        "buckets": [UsageBucket(bucket_epoch=EPOCH, model="model", service_tier="", input_tokens=12, requests=1)],
-    }
-    async with get_session(database) as session:
-        preview = await write_source_buckets(session, **measurement, apply=False)
+    store = UsageBucketStore(database)
+    preview = await store.recompute_codex([EPOCH], apply=False)
     assert await usage_rows(database) == before[0]
     assert await pricing_rows(database) == before[1]
-    assert (preview.inserted, preview.unchanged, preview.relabelled) == (1, 0, 0)
-    async with get_session(database) as session:
-        await begin_write(session)
-        assert await write_source_buckets(session, **measurement) == preview
+    assert preview.write == BucketWrite(inserted=1)
+    assert (await store.recompute_codex([EPOCH], apply=True)).write == preview.write
     assert await usage_rows(database) == [
         ("other-thread", EPOCH, "model", "fast", 12, "imported-project", "import:other"),
         ("thread", EPOCH, "model", "", 12, "local-project", ""),
