@@ -88,9 +88,12 @@ async def _on_denial(payload: dict, _raw: bytes, _repo: StorageRepository) -> An
 
 
 async def _on_compaction(payload: dict, raw: bytes, _repo: StorageRepository) -> Answer:
-    """The compaction takes the brief out of the context: the session record moves on (user_notice.compaction)."""
+    """The compaction takes the brief out of the context: the session record moves on (user_notice.compaction).
+
+    A sub-agent's leaves the session's context, and its record, as they are.
+    """
     event = payload["hook_event_name"]
-    if session_id := _text(payload, "session_id"):
+    if (session_id := _text(payload, "session_id")) and not agent_watermark.in_sub_agent(payload):
         await asyncio.to_thread(user_notice.compaction, "cc", session_id, event)
     if event == user_notice.PRE_COMPACT:
         await asyncio.to_thread(lambda: pre_compact_save.trace(paths.os_data_dir(), payload, len(raw.decode())))

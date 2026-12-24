@@ -3,13 +3,15 @@
 
 ``compose`` writes the context from facts the caller has gathered, and ``task_context`` and
 ``session_teams`` read Claude Code's own files for them; the service answers a sub-agent
-start with these (aiteam.api.turns). As a process this script gathers the facts over HTTP,
-for sessions opened before Claude Code posted these events itself.
+start with these (aiteam.api.turns). ``opening`` gathers them over HTTP: for this script run as
+a process, in sessions opened before Claude Code posted these events itself, and for
+session_bootstrap, when a sub-agent starts again after its context was compacted.
 
 Usage: python -m aiteam.hooks.inject_subagent_context
 """
 
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -205,6 +207,11 @@ def _read_tail_records(path: str, max_bytes: int = _TRANSCRIPT_TAIL_BYTES) -> li
     return records
 
 
+def _sub_agent_dir(transcript_path: str) -> str:
+    """Where Claude Code keeps the transcripts of this session's sub-agents."""
+    return os.path.join(os.path.splitext(transcript_path)[0], "subagents")
+
+
 def _claimed_tool_use_ids(transcript_path: str) -> set:
     """已开跑的子 agent 各自占用的派单 tool_use id。
 
@@ -212,7 +219,7 @@ def _claimed_tool_use_ids(transcript_path: str) -> set:
     （含 toolUseId），所以本次派单不在其中，而更早开跑、仍在等结果的派单
     （例如派出本 agent 的那个父 agent）都在其中。
     """
-    sub_dir = os.path.join(os.path.splitext(transcript_path)[0], "subagents")
+    sub_dir = _sub_agent_dir(transcript_path)
     claimed: set = set()
     try:
         names = os.listdir(sub_dir)
@@ -321,6 +328,39 @@ def task_context(payload: dict) -> tuple[str, str]:
     return ("", " ".join(p for p in parts if p)[:_PROMPT_TEXT_LIMIT])
 
 
+# A forked sub-agent's transcript begins with the conversation it was forked from, not with its dispatch.
+_FORKED = "fork"
+# The dispatch is the first user record; Claude Code writes up to about ten others before it.
+_RECORDS_BEFORE_DISPATCH = 50
+
+
+def _dispatch_in_own_transcript(payload: dict) -> str:
+    """The prompt this sub-agent was dispatched with, from the head of its own transcript; "" when not found there."""
+    path, agent_id = str(payload.get("transcript_path") or ""), str(payload.get("agent_id") or "")
+    if not path or not agent_id or payload.get("agent_type") == _FORKED:
+        return ""
+    try:
+        with open(os.path.join(_sub_agent_dir(path), f"agent-{agent_id}.jsonl"), encoding="utf-8") as transcript:
+            for line in itertools.islice(transcript, _RECORDS_BEFORE_DISPATCH):
+                record = json.loads(line)
+                if record.get("type") == "user":
+                    prompt = record["message"]["content"] if record.get("agentId") == agent_id else ""
+                    return prompt if isinstance(prompt, str) else ""
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        pass  # not readable, or not laid out as known
+    return ""
+
+
+def task_after_compaction(payload: dict) -> str:
+    """The task of a sub-agent whose context was just compacted ("" when its dispatch names none).
+
+    Its own transcript is there by now and says it for certain; at the start it is not, and
+    only the dispatches in its parent's can be compared (``task_context``).
+    """
+    prompt = _dispatch_in_own_transcript(payload)
+    return task_context({"prompt": prompt} if prompt.strip() else payload)[0]
+
+
 def session_teams(teams_dir: str, session_id: str) -> list:
     """[(team, its member names)] of the teams this session leads, from Claude Code's team files.
 
@@ -381,6 +421,17 @@ def compose(clean, *, agent_name: str, agent_id: str, team_id: str, direction: l
     return "\n".join(lines if len(lines) + len(team_lines) > _MAX_LINES else lines + team_lines)
 
 
+def opening(payload: dict, task_id: str) -> str:
+    """The context of the sub-agent this payload names, its facts asked of the service."""
+    core = _hook_core()
+    agent_id, team_id = _fetch_identity(payload)
+    return compose(
+        _load_sanitizer(), agent_name=str(payload.get("agent_type") or ""), agent_id=agent_id, team_id=team_id,
+        direction=_direction_memory_lines(), memos=_fetch_recent_task_memos(task_id),
+        teams=session_teams(str(core.cc_config_dir() / "teams"), str(payload.get("session_id") or ""))
+        if core is not None else [])
+
+
 def main():
     # Force UTF-8 output on Windows (default is gbk, causes garbled Chinese)
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -393,13 +444,7 @@ def main():
         payload = json.loads(raw)
     except Exception:
         return
-    core = _hook_core()
-    agent_id, team_id = _fetch_identity(payload)
-    context = compose(
-        _load_sanitizer(), agent_name=str(payload.get("agent_type") or ""), agent_id=agent_id, team_id=team_id,
-        direction=_direction_memory_lines(), memos=_fetch_recent_task_memos(task_context(payload)[0]),
-        teams=session_teams(str(core.cc_config_dir() / "teams"), str(payload.get("session_id") or ""))
-        if core is not None else [])
+    context = opening(payload, task_context(payload)[0])
     output = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": context}}
     sys.stdout.write(json.dumps(output, ensure_ascii=False))
 
