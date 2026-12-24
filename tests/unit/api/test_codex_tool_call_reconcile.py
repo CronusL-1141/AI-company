@@ -278,6 +278,20 @@ async def test_a_start_reads_the_files_of_every_codex_home_a_session_reported(wo
     assert world.query("SELECT * FROM cc_transcript_positions") == positions != []
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder closed to its user")
+async def test_a_codex_home_that_cannot_be_read_costs_the_others_nothing(world, tmp_path):
+    session, closed = await _began(world), tmp_path / "closed"
+    elsewhere = Rollout(closed / "codex", cwd=str(world.root), thread_id=OTHER_ROOT, session_id=OTHER_ROOT).begin()
+    await world.post({**elsewhere.live("PreToolUse", command("exec-first")), "codex_home_dir": str(elsewhere.folder)})
+    missed = session.run(command("exec-down"))
+    closed.chmod(0)
+    try:
+        await world.start()
+    finally:
+        closed.chmod(0o700)
+    assert _row(world, missed, session)["status"] == "completed"
+
+
 async def test_what_was_left_running_before_codex_files_were_read_is_not_swept_up(world):
     """The first start of a version that reads them goes back to no earlier session, and the time it
     takes calls from is not Claude Code's, which is older."""
@@ -385,6 +399,49 @@ async def test_a_dispatch_told_before_its_caller_is_known_is_recorded_once(world
     await world.post(session.live("Stop"))
     [dispatch] = world.query("SELECT call_id, caller_agent_id FROM agent_dispatches")
     assert dispatch == {"call_id": call.id, "caller_agent_id": world.agents()["Codex Leader"]["id"]}
+
+
+def _decisions(world: World) -> list[tuple]:
+    rows = world.query("SELECT type, data FROM events WHERE type LIKE 'decision.%' ORDER BY type")
+    told = [(row["type"], json.loads(row["data"])) for row in rows]
+    return [(kind, data.get("topic") or data["assigned_to"]) for kind, data in told]
+
+
+@pytest.mark.parametrize("came", ["both", "end", "none", "before-its-caller-is-known"])
+async def test_a_meeting_and_a_task_handed_out_are_told_once_whatever_events_came(world, came):
+    """They are told of as the call starts; Codex names OS's tools in its own way."""
+    calls = [mcp("exec-1", tool="meeting_create", arguments={"topic": "批 6", "participants": ["a"]}),
+             mcp("exec-2", tool="task_run", arguments={"title": "修补账", "agent_name": "fixer"})]
+    unknown = came == "before-its-caller-is-known"
+    session = world.codex().begin() if unknown else await _began(world)
+    for call in calls:
+        if came in ("both", "before-its-caller-is-known"):
+            start = session.live("PreToolUse", call, observed=not unknown)
+            await world.post({**start, "cwd": "/nowhere"} if unknown else start)
+        session.run(call)
+        if came in ("both", "end"):
+            await world.post(session.live("PostToolUse", call))
+    if unknown:
+        await world.post(session.live("PreToolUse", command("exec-3")))
+    for _ in range(2):
+        await world.post(session.live("Stop"))
+        await world.start()
+    assert _decisions(world) == [("decision.meeting_started", "批 6"), ("decision.task_assigned", "fixer")]
+
+
+async def test_a_meeting_told_of_before_the_database_refused_its_calls_row_is_not_told_of_again(world, monkeypatch):
+    session, call = await _began(world), mcp("exec-1", tool="meeting_create", arguments={"topic": "批 6"})
+
+    async def refuse(self, **row):
+        raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as patch, pytest.raises(OperationalError):
+        patch.setattr(StorageRepository, "record_codex_tool_activity", refuse)
+        await world.post(session.live("PreToolUse", call))
+    assert _decisions(world) == [("decision.meeting_started", "批 6")]
+    session.run(call)
+    await world.post(session.live("Stop"))
+    assert _row(world, call, session)["status"] == "completed" and len(_decisions(world)) == 1
 
 
 async def test_a_name_declared_while_no_event_came_is_held_all_the_same(world):

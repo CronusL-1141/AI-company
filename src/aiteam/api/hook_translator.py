@@ -2135,6 +2135,8 @@ class HookTranslator:
         """
         if not tool_call_records.leaves_records(payload):
             return
+        if agent is None and self._codex_tool_call_id(payload):
+            return  # a Codex call is identified by its caller too: filled in from its file once that is known
         if payload.get("tool_name") == WORKFLOW_TOOL:
             with beside("workflow run", payload):
                 await self._observe_workflow_call(phase, payload)
@@ -2146,15 +2148,17 @@ class HookTranslator:
         with beside("event", payload):
             if (event := tool_call_records.call_event(phase, payload)) is not None:
                 event_type, data = event
-                await self._emit_for_call(payload, event_type, f"session:{data['session_id']}", data)
+                await self._emit_for_call(payload, event_type, f"session:{data['session_id']}", data, agent)
 
-    async def _emit_for_call(self, payload: dict, event_type: str, source: str, data: dict, **entity: str) -> None:
+    async def _emit_for_call(self, payload: dict, event_type: str, source: str, data: dict,
+                             agent: Agent | None = None, **entity: str) -> None:
         """Emit an event a tool call makes once, however often the call is handled."""
-        call_id = self._cc_tool_use_id(payload)
-        await self.event_bus.emit(
-            event_type, source, data, **entity,
-            event_id=row_ids.cc_tool_event_id(payload.get("session_id", ""), call_id, event_type) if call_id else None,
-        )
+        session_id, event_id = payload.get("session_id", ""), None
+        if cc_call := self._cc_tool_use_id(payload):
+            event_id = row_ids.cc_tool_event_id(session_id, cc_call, event_type)
+        elif agent and (codex_call := self._codex_tool_call_id(payload)):
+            event_id = row_ids.codex_tool_event_id(agent.id, session_id, codex_call, event_type)
+        await self.event_bus.emit(event_type, source, data, **entity, event_id=event_id)
 
     async def _observe_workflow_call(self, phase: CallPhase, payload: dict) -> None:
         """The planned roster at the call (the run's skeleton is seen before any agent works), and
@@ -2385,9 +2389,7 @@ class HookTranslator:
         activity_id = None
         if cc_call := self._cc_tool_use_id(payload):
             activity_id = row_ids.cc_tool_activity_id(session_id, cc_call)
-        elif codex_call := self._codex_tool_call_id(payload):
-            if caller is None:
-                return  # its row's id is of the caller too: both are filled in from the transcript once that is known
+        elif caller and (codex_call := self._codex_tool_call_id(payload)):
             activity_id = row_ids.codex_tool_activity_id(caller.id, session_id, codex_call)
         records = dispatch_records(
             payload, caller_agent_id=caller.id if caller else None, activity_id=activity_id, at=self._event_time(),

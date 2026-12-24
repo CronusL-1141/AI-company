@@ -368,17 +368,17 @@ def test_calls_cut_off_by_a_killed_service_are_filled_in_once_it_is_back(side) -
     one.api.proc.wait(timeout=30)
     session.run(cut_off)
     session.run(unheard)
-    one.restart()
-    one.wire = None  # Codex connects anew
-    deliver("Stop")
 
     def stored() -> list[tuple]:
         return one.rows("select input_summary, status from agent_activities order by input_summary")
 
+    assert [status for _, status in stored()] == ["running", "completed"]
+    one.restart()  # no event comes: the start alone fills them in
     one.wait_until(lambda: len(stored()) == 3 and {status for _, status in stored()} == {"completed"},
                    "the calls were not filled in")
     assert ["cut-off" in stored()[0][0], "unheard" in stored()[1][0], "whole" in stored()[2][0]] == [True] * 3
     before = stored()
+    one.wire = None  # Codex connects anew
     deliver("Stop")
     one.restart()
     assert stored() == before

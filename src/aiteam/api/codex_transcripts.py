@@ -13,6 +13,7 @@ their first line says all that is needed, and one registered later is still read
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -20,17 +21,18 @@ from typing import Any, BinaryIO
 from sqlalchemy.exc import IntegrityError
 
 from aiteam import paths
-from aiteam.api.channel_identity_observer import bare_tool_name
 from aiteam.clock import parse_utc
 from aiteam.ids import codex_tool_activity_id
 from aiteam.services import codex_rollout_calls
 from aiteam.services.codex_rollout_calls import RolloutHead
 from aiteam.services.codex_usage_sources import journal_directories
-from aiteam.services.tool_call_records import CHANNEL_IDENTITY_TOOL, leaves_records
+from aiteam.services.tool_call_records import leaves_records
 from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.transcript_tool_calls import CallRows
 from aiteam.types import Agent, HarnessId, TranscriptBatch, TranscriptCallEvent
+
+logger = logging.getLogger(__name__)
 
 
 class CodexTranscripts:
@@ -56,8 +58,7 @@ class CodexTranscripts:
         homes = {paths.codex_home(), *map(Path, await self._repo.list_codex_homes())}
 
         def list_them() -> list[Path]:
-            folders = {folder for home in homes for folder in journal_directories(home)}
-            found = [path for folder in folders for path in folder.rglob("rollout-*.jsonl")]
+            found = set().union(*map(_session_files, homes))
             return sorted(found, key=lambda path: path.name)  # named after when its thread started
 
         return await asyncio.to_thread(list_them)
@@ -106,7 +107,7 @@ class CodexTranscript:
 
     def payload(self, file: BinaryIO, call: TranscriptCallEvent, agent_type: str) -> dict[str, Any] | None:
         head = self._head
-        payload = codex_rollout_calls.hook_payload(file, head.session_id, call, _leaves_records)
+        payload = codex_rollout_calls.hook_payload(file, head.session_id, call, leaves_records)
         if payload is None:
             return None
         whose = {"agent_id": self.id, "agent_type": agent_type} if head.agent_name else {}
@@ -127,13 +128,18 @@ class CodexTranscript:
             harness_version=self._head.cli_version, last_active_at=parse_utc(batch.starts[-1].at))
 
 
+def _session_files(home: Path) -> set[Path]:
+    """Every session file of a Codex home; none of one that cannot be read, which costs the other homes nothing."""
+    try:
+        return {path for folder in journal_directories(home) for path in folder.rglob("rollout-*.jsonl")}
+    except OSError:
+        logger.warning("could not look for the session files of the Codex home %s", home, exc_info=True)
+        return set()
+
+
 def _is_codex(agent: Agent) -> bool:
     return agent.harness in (None, HarnessId.CODEX)
 
 
 def _is_subagent_of(agent: Agent, head: RolloutHead) -> bool:
     return _is_codex(agent) and agent.session_id == head.session_id and agent.role != LEADER_ROLE
-
-
-def _leaves_records(payload: dict[str, Any]) -> bool:
-    return leaves_records(payload) or bare_tool_name(payload["tool_name"]) == CHANNEL_IDENTITY_TOOL
