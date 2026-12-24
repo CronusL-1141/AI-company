@@ -140,9 +140,9 @@ def _same_process(a: object, b: object) -> bool:
             and abs(a["start"] - b["start"]) <= START_TOLERANCE_S)
 
 
-def runs_since(procs: Processes, pid: int, recorded_start: object) -> dict | None:
-    """{"pid", "start"} when process `pid` runs and started when the host's registry says; else None."""
-    started, recorded = procs.start(pid), parse_start(recorded_start)
+def runs_since(procs: Processes, pid: int, recorded: float | None) -> dict | None:
+    """{"pid", "start"} when process `pid` runs and started when the host's own record says; else None."""
+    started = procs.start(pid)
     if not isinstance(started, float) or recorded is None or abs(started - recorded) > START_TOLERANCE_S:
         return None
     return {"pid": pid, "start": started}
