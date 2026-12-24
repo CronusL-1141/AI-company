@@ -3349,8 +3349,9 @@ class CcSessionConfigDirModel(Base):
 
 
 class CcTranscriptPositionModel(Base):
-    """How far a Claude Code transcript was read for tool calls no hook event brought
-    (aiteam.storage.transcript_tool_calls).
+    """How far a host's transcript was read for tool calls no hook event brought
+    (aiteam.storage.transcript_tool_calls). ``path`` is what the host's transcripts are told
+    apart by: a Claude Code one's path, the name of a Codex session file.
 
     Committed with the activity rows of the calls read up to it, so a process killed in
     between has read nothing. ``anchor`` digests the bytes before ``offset``: a file that
@@ -3368,8 +3369,9 @@ class CcTranscriptPositionModel(Base):
 
 
 class CcTranscriptCutoffModel(Base):
-    """When this database started to take tool calls from transcripts: one row, written by
-    the first start that does. Calls that started before it are history, left as recorded."""
+    """When this database started to take tool calls from transcripts: one row for each host
+    (1 Claude Code, 2 Codex), written by the first start that does. Calls that started before
+    it are history, left as recorded."""
 
     __tablename__ = "cc_transcript_cutoff"
 
