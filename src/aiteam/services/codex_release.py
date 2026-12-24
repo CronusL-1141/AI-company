@@ -21,7 +21,7 @@ from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
 # The modules both harnesses share (scripts/check_codex_isolation.py VERBATIM_COPIES):
 # every observer version folder carries them beside the entries that load them.
-SHARED_MODULES = ("hook_core.py", "user_notice.py")
+SHARED_MODULES = ("hook_core.py", "session_facts.py", "user_notice.py")
 PROJECT = "pyproject.toml"
 
 

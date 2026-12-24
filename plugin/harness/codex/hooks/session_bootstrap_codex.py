@@ -9,6 +9,10 @@ line. Codex runs SessionStart again after a compaction (source=compact), so the
 section returns with every new context; a resume gets it again only if it changed
 or never arrived. The session record (user_notice) says what reached the context;
 the prompt hook delivers what a start still owes (docs/session-brief-slim-design.md §10).
+
+The service answers the session's other events itself, so this start also tells it that the
+session is there, and writes down what only a process of the session knows (session_facts).
+It never starts the service.
 """
 
 from __future__ import annotations
@@ -17,9 +21,14 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 _MAX_RESPONSE_BYTES = 65_536
@@ -254,6 +263,70 @@ def _data_dir_migrating(notice, payload: dict, source: str) -> tuple[str, str] |
     return got or ("", "")
 
 
+def _codex_process() -> tuple[int, float]:
+    """The Codex process that runs this hook and when it started, epoch seconds; (0, 0.0) when not found.
+
+    It is this process's parent, or the one above where a shell stays around the command line.
+    """
+    pid = os.getppid()
+    try:
+        for _ in range(2):
+            # In UTC and English, whatever the session's own: "812 Thu Dec 24 09:43:43 2026 /bin/zsh".
+            said = subprocess.run(["ps", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-p", str(pid)],
+                                  env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"}, capture_output=True, text=True,
+                                  timeout=1).stdout
+            above, *started, program = said.split(None, 6)
+            # The names the service knows it by (aiteam.api.session_presence.codex_host_process).
+            name = os.path.basename(program.strip())
+            if name == "codex" or name.startswith("codex-"):
+                at = datetime.strptime(" ".join(started), "%a %b %d %H:%M:%S %Y")
+                return pid, at.replace(tzinfo=UTC).timestamp()
+            pid = int(above)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"[aiteam-codex-bootstrap] host process not found: {type(error).__name__}", file=sys.stderr)
+    return 0, 0.0
+
+
+def _save_session_facts(notice, session_id: str) -> None:
+    """Leave the service what only a process of this session knows (session_facts); never raises."""
+    if not session_id:
+        return
+    try:
+        shared = _sibling("session_facts")
+        pid, started = _codex_process()
+        shared.save(notice.os_data_dir(), None, session_id, shared.SessionFacts(
+            language=notice.system_language() or "", host_pid=pid, host_started=started,
+            config_dir=notice._reported_codex_home(), launch_id=_sibling("codex_observation").launch_marker()))
+    except Exception as error:  # noqa: BLE001 - the start must go out; the service then uses the defaults
+        print(f"[aiteam-codex-bootstrap] session facts not saved: {type(error).__name__}", file=sys.stderr)
+
+
+@contextmanager
+def _reporting(notice, payload: dict) -> Iterator[None]:
+    """Tell the service of this start while the block asks it for what the start says.
+
+    The event is the one ``send_event_codex.py`` sends for its own registration, which may be there
+    too: the service keeps one row per thread, and a start's second report changes nothing in it.
+    """
+    seen = {"hook_event_name": "SessionStart", "source_observed_at": datetime.now(UTC).isoformat(),
+            "codex_parent_pid": os.getppid()}
+
+    def tell() -> None:
+        try:
+            core, observation = _sibling("hook_core"), _sibling("codex_observation")
+            event = observation.enrich_payload({**payload, **seen}, core=core)
+            core.post_event(event, notice.api_url(), extra_essential_fields=frozenset(observation.IDENTITY_FIELDS))
+        except Exception as error:  # noqa: BLE001 - the start must go out
+            print(f"[aiteam-codex-bootstrap] start not reported: {type(error).__name__}", file=sys.stderr)
+
+    reporting = threading.Thread(target=tell)
+    reporting.start()
+    try:
+        yield
+    finally:
+        reporting.join()
+
+
 def _read_payload() -> dict:
     """What Codex says of the start; {} when it cannot be read."""
     try:
@@ -299,8 +372,10 @@ def main() -> None:
         source = payload.get("source") or "startup"
         source = source if isinstance(source, str) else "startup"
         if _is_child(payload):
-            # No notices, no record, no memories (it never gets them).
-            notice.emit("codex", "SessionStart", model_text=_compose(_context(payload), "", _tool_index(payload), ""))
+            # A child session: no notices, no record, no memories (it never gets them).
+            with _reporting(notice, payload):
+                notice.emit("codex", "SessionStart",
+                            model_text=_compose(_context(payload), "", _tool_index(payload), ""))
             return
         gated = _data_dir_missing(notice, payload, source) or _data_dir_migrating(notice, payload, source)
         if gated is not None:
@@ -309,10 +384,16 @@ def main() -> None:
         session_id = str(payload.get("session_id") or "")
         # On record before any request: what this start owes, should the host kill it.
         opening = notice.begin_start("codex", session_id, source)
-        _say_start(notice, payload, session_id, source, opening)
+        _save_session_facts(notice, session_id)
+        with _reporting(notice, payload):
+            _say_start(notice, payload, session_id, source, opening)
     except Exception as error:
         print(f"[aiteam-codex-bootstrap] output failed: {type(error).__name__}", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main()
+    # Like every hook with a thread. Without the core the interpreter ends it: the thread is joined by then.
+    if (_core := _hook_core()) is None:
+        main()
+    else:
+        _core.run_and_exit(main)

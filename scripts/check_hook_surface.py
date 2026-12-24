@@ -95,6 +95,7 @@ CODEX_LIBRARY_FILES = {
 # CODEX_SUPPORT_MODULES (src/aiteam/services/codex_release.py SHARED_MODULES); I1 pins their bytes.
 CODEX_SHARED_FILES = {
     "hook_core.py": "两宿主共用的事件处理核心库，适配器显式分发",
+    "session_facts.py": "两宿主共用的会话事实存取，适配器显式分发",
     "user_notice.py": "两宿主共用的用户提示库，适配器显式分发",
 }
 

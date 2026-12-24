@@ -12,7 +12,8 @@ from aiteam.hooks.session_facts import SessionFacts
 
 from ._notice_fakes import REFUSED_URL, data_dir, hook_env, run_hook
 
-FACTS = SessionFacts("cli", "fullscreen", "zh_CN.UTF-8", 400_000, "/w/项目", "aiteam 在 /opt/aiteam")
+FACTS = SessionFacts("cli", "fullscreen", "zh_CN.UTF-8", 400_000, "/w/项目", "aiteam 在 /opt/aiteam",
+                     4711, 1_798_105_423.0, "/home/甲/.codex", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 
 
 def test_what_a_start_saved_is_read_back_by_its_own_session_only(tmp_path):
@@ -21,6 +22,12 @@ def test_what_a_start_saved_is_read_back_by_its_own_session_only(tmp_path):
     assert session_facts.load(tmp_path, ours, "s1") == FACTS
     assert session_facts.load(tmp_path, ours, "s2") == SessionFacts()
     assert session_facts.load(tmp_path, other, "s1") == SessionFacts(), "a copied transcript keeps its session id"
+
+
+def test_a_session_whose_folder_its_events_do_not_say_is_found_by_its_id(tmp_path):
+    session_facts.save(tmp_path, None, "s1", FACTS)
+    assert session_facts.load(tmp_path, None, "s1") == FACTS
+    assert session_facts.load(tmp_path, tmp_path / "config", "s1") == SessionFacts(), "another host's session"
 
 
 @pytest.mark.parametrize("content", ["", "{broken", "[]", '{"entrypoint": 7, "context_size": "many", "later": 1}'])

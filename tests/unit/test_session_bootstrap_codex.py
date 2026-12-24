@@ -61,6 +61,8 @@ def test_session_start_keeps_both_channels_and_reports_only_after_output(setup, 
         calls.append((args, kwargs))
         return _response(notice, language="en", user_text=line, model_text=note, delivery_ids=["d-1"])
     monkeypatch.setattr(notice, "fetch_pending", pending)
+    reported = []
+    monkeypatch.setattr(notice._core(), "post_event", lambda event, url, **_: reported.append((event, url)))
     document, error = _run(module, monkeypatch, capsys, source="startup", session_id="s", cwd="/中文项目")
     assert document["systemMessage"] == line
     assert document["hookSpecificOutput"]["hookEventName"] == "SessionStart"
@@ -71,6 +73,8 @@ def test_session_start_keeps_both_channels_and_reports_only_after_output(setup, 
     )
     assert calls[0][1] == {"reader": "leader-codex", "timeout": 2.0}
     assert [r["delivery_ids"] for r in notice._tail_records("codex") if r["kind"] == "emitted"] == [["d-1"]]
+    [(event, url)] = reported
+    assert (event["hook_event_name"], event["session_id"], url) == ("SessionStart", "s", notice.api_url())
     assert not error
 
 
@@ -159,7 +163,7 @@ class _Answer(io.BytesIO):
 
 
 def test_the_brief_asks_where_the_ledger_asks(setup, monkeypatch, capsys):
-    """The session's placement and its memories go to notice.api_url(), the ledger's target.
+    """The start's report, the session's placement and its memories go to notice.api_url(), the ledger's target.
 
     That target is pinned for tests to a refused port; asked anywhere else (the
     default port), a unit test would reach a real service running on the machine.
@@ -174,11 +178,12 @@ def test_the_brief_asks_where_the_ledger_asks(setup, monkeypatch, capsys):
         return _Answer(json.dumps(found).encode("utf-8"))
 
     monkeypatch.delenv("AITEAM_API_URL", raising=False)
-    monkeypatch.setattr(notice._core(), "open_api", answer)  # the resolve and the memories both open here
+    monkeypatch.setattr(notice._core(), "open_api", answer)  # all of them open here
     monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: None)
     monkeypatch.setattr(notice, "last_failure", lambda: "error")  # no ledger answer: the start locates itself
     _run(module, monkeypatch, capsys, source="startup", session_id="s-where", cwd="/w")
-    assert [url.split(notice.api_url(), 1)[-1] for url in asked] == ["/api/context/resolve", "/api/memories"]
+    assert {url.split(notice.api_url(), 1)[-1] for url in asked} == {
+        "/api/hooks/event", "/api/context/resolve", "/api/memories"}
     assert all(url.startswith(notice.api_url() + "/") for url in asked), asked
 
 
