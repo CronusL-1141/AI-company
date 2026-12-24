@@ -446,5 +446,6 @@ def test_task_run_keeps_the_old_unsupported_mode_outcome(box, mode):
     assert "failed" in run
     task_id = box.sql("SELECT id FROM tasks WHERE title = ?", (name,))[0][0]
     task = box.api.get(f"/api/tasks/{task_id}").json()["data"]
-    assert task["status"] == "failed"
+    # The service's patrol puts a failed task back in line, and may have done so before this read.
+    assert task["status"] == "failed" or task["config"]["retry_count"] == 1
     assert f"{mode.title()}模式将在M3阶段实现" in task["result"]
