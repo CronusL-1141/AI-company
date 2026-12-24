@@ -18,8 +18,8 @@ What was written from a transcript says so, by phase, in the row's ``tool_events
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import asdict
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import asdict, dataclass
 from datetime import datetime
 
 from sqlalchemy import bindparam, delete, func, select, update
@@ -27,7 +27,6 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import parse_utc
-from aiteam.ids import cc_tool_activity_id
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import AgentActivityModel, CcTranscriptCutoffModel, CcTranscriptPositionModel
 from aiteam.types import TranscriptCallEnd, TranscriptCallStart, TranscriptPosition
@@ -40,18 +39,28 @@ _POSITION = CcTranscriptPositionModel
 _CUTOFF = CcTranscriptCutoffModel
 
 
+@dataclass(frozen=True)
+class CallRows:
+    """Which activity rows a transcript's calls are: of this session, each under the id its host's
+    call id gives (aiteam.ids)."""
+
+    session_id: str
+    row_id: Callable[[str], str]
+
+
 class TranscriptToolCallStore:
     """Transcript positions and the activity rows filled in from transcripts, in one database."""
 
     def __init__(self, db_url: str) -> None:
         self._db_url = db_url
 
-    async def cutoff(self, now: datetime) -> datetime:
-        """When this database started to take calls from transcripts: ``now`` the first time it is asked."""
+    async def cutoff(self, host: int, now: datetime) -> datetime:
+        """When this database started to take calls from a host's transcripts: ``now`` the first time it is asked."""
+        asked = select(_CUTOFF.since).where(_CUTOFF.id == host)
         async with get_session(self._db_url) as session:
-            if (since := await session.scalar(select(_CUTOFF.since))) is None:
-                await session.execute(sqlite_insert(_CUTOFF).values(id=1, since=now).on_conflict_do_nothing())
-                since = await session.scalar(select(_CUTOFF.since))
+            if (since := await session.scalar(asked)) is None:
+                await session.execute(sqlite_insert(_CUTOFF).values(id=host, since=now).on_conflict_do_nothing())
+                since = await session.scalar(asked)
             return since
 
     async def positions(self, paths: Collection[str] | None = None) -> dict[str, TranscriptPosition]:
@@ -69,12 +78,12 @@ class TranscriptToolCallStore:
                 await (await session.connection()).execute(
                     delete(_POSITION.__table__).where(_POSITION.path == bindparam("gone")), gone)
 
-    async def recorded(self, session_id: str, tool_use_ids: Iterable[str]) -> dict[str, Collection[str]]:
+    async def recorded(self, rows: CallRows, tool_use_ids: Iterable[str]) -> dict[str, Collection[str]]:
         """Those of the calls that have an activity row, with the phases ("start", "end") that came of each."""
-        ids = {cc_tool_activity_id(session_id, call_id): call_id for call_id in tool_use_ids}
+        ids = {rows.row_id(call_id): call_id for call_id in tool_use_ids}
         async with get_session(self._db_url) as session:
-            rows = await session.execute(select(_CALL.id, _CALL.status, _CALL.tool_events).where(_CALL.id.in_(ids)))
-            return {ids[row_id]: _came(status, marks) for row_id, status, marks in rows}
+            found = await session.execute(select(_CALL.id, _CALL.status, _CALL.tool_events).where(_CALL.id.in_(ids)))
+            return {ids[row_id]: _came(status, marks) for row_id, status, marks in found}
 
     async def pass_over(self, path: str, position: TranscriptPosition) -> None:
         """Store the position a transcript was read up to, and nothing of what is in it."""
@@ -82,7 +91,7 @@ class TranscriptToolCallStore:
             await _move_to(session, path, position)
 
     async def record(
-        self, path: str, position: TranscriptPosition, *, session_id: str, agent_id: str, agent_name: str,
+        self, path: str, position: TranscriptPosition, rows: CallRows, *, agent_id: str, agent_name: str,
         starts: Sequence[TranscriptCallStart], ends: Sequence[TranscriptCallEnd],
     ) -> None:
         """Add ``starts`` as calls of ``agent_id``, close the running calls among ``ends``, and
@@ -92,11 +101,11 @@ class TranscriptToolCallStore:
             await begin_write(session)
             if starts:
                 await session.execute(sqlite_insert(_CALL).on_conflict_do_nothing(index_elements=[_CALL.id]), [{
-                    "id": cc_tool_activity_id(session_id, call.tool_use_id), "agent_id": agent_id,
-                    "session_id": session_id, "tool_name": call.tool_name, "input_summary": call.input_summary,
+                    "id": rows.row_id(call.tool_use_id), "agent_id": agent_id,
+                    "session_id": rows.session_id, "tool_name": call.tool_name, "input_summary": call.input_summary,
                     "timestamp": parse_utc(call.at), "status": "running", "tool_events": {"start": said},
                 } for call in starts])
-            await _close(session, {cc_tool_activity_id(session_id, call.tool_use_id): call for call in ends}, said)
+            await _close(session, {rows.row_id(call.tool_use_id): call for call in ends}, said)
             await _move_to(session, path, position)
 
 

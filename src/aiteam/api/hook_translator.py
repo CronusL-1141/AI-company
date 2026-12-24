@@ -33,6 +33,7 @@ from aiteam.api import (
     session_presence,
     workflow_ingest,
 )
+from aiteam.api.cc_transcripts import ClaudeCodeTranscripts
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver, bare_tool_name
 from aiteam.api.event_bus import EventBus, broadcast
 from aiteam.api.hook_copies import HookCopies
@@ -3334,7 +3335,8 @@ class HookTranslator:
     @cached_property
     def _tool_calls(self) -> ToolCallReconciler:
         """Fills in tool calls from transcripts, over the repository's database."""
-        return ToolCallReconciler(self.repo.db_url, self._transcript_owner, self._record_lost_event)
+        hosts = [ClaudeCodeTranscripts(self.repo.db_url, self._transcript_owner)]
+        return ToolCallReconciler(self.repo.db_url, hosts, self._record_lost_event)
 
     def _reconcile_tool_calls(self, transcript: object) -> None:
         """Once this event is handled, fill in the tool calls of a Claude Code transcript that
@@ -3345,7 +3347,7 @@ class HookTranslator:
     async def start_tool_call_reconcile(self) -> None:
         """At a service start: tool calls count from the first of these on, and the background
         reads what transcripts hold of the time no service ran."""
-        await self._tool_calls.since()
+        await self._tool_calls.start()
         self._schedule(("tool-calls", "every transcript"), self._tool_calls.catch_up_all)
 
     async def _transcript_owner(self, path: str, ref: TranscriptRef, batch: TranscriptBatch) -> Agent | None:

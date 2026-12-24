@@ -1,4 +1,4 @@
-"""Fills in the Claude Code tool calls that no hook event brought.
+"""Fills in the tool calls that no hook event brought.
 
 A tool event is posted once, as it happens; one the service was not there for, or too busy
 for, is not sent again. The call is in the session's transcript all the same. This module
@@ -40,19 +40,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from types import ModuleType
+from typing import Any, BinaryIO, Protocol
 
 from aiteam import one_shot_child
 from aiteam.clock import parse_utc, utc_now
-from aiteam.services import claude_backfill_sources, transcript_tool_calls
-from aiteam.services.tool_call_records import IGNORED_TOOLS, leaves_records
-from aiteam.services.transcript_path import TranscriptRef, parse_transcript_path
-from aiteam.storage.cc_session_config_dirs import CcSessionConfigDirStore
-from aiteam.storage.transcript_tool_calls import TranscriptToolCallStore
+from aiteam.services.tool_call_records import IGNORED_TOOLS
+from aiteam.storage.transcript_tool_calls import CallRows, TranscriptToolCallStore
 from aiteam.types import (
     Agent,
     TranscriptBatch,
@@ -64,9 +62,6 @@ from aiteam.types import (
 
 logger = logging.getLogger(__name__)
 
-# The agent a transcript's calls belong to, registered if its own events were lost; None when nothing
-# is to be made up for from this transcript.
-OwnerOf = Callable[[str, TranscriptRef, TranscriptBatch], Awaitable[Agent | None]]
 # Records what a tool event leaves beside its call's row: its payload, when it happened, the caller.
 RecordBeside = Callable[[dict[str, Any], datetime, Agent], Awaitable[None]]
 
@@ -78,78 +73,120 @@ THREAD_BYTES = 4_000_000
 _CHILD_TIMEOUT_S = 120.0
 
 
+class Transcript(Protocol):
+    """One transcript: how its lines are read, and whose calls they hold."""
+
+    id: str  # what the host knows it by: calls in it that say they are another's are not taken
+    reader: ModuleType  # ``read`` and ``child_main`` (services.transcript_lines.answer)
+    rows: CallRows
+
+    async def owner(self, batch: TranscriptBatch) -> Agent | None:
+        """The agent the calls belong to, registered if its own events were lost; None when nothing
+        is to be made up for from this transcript."""
+
+    def payload(self, file: BinaryIO, call: TranscriptCallEvent, agent_type: str) -> dict[str, Any] | None:
+        """What the host posted at this moment of a call; None if that leaves nothing beside its row."""
+
+
+class TranscriptHost(Protocol):
+    """One host's transcripts on this machine: which files they are, and what belongs together."""
+
+    cutoff: int  # which cutoff is this host's (TranscriptToolCallStore.cutoff)
+
+    def key(self, path: str) -> str | None:
+        """What the position of a transcript is stored under, itself its own key; None for any other file."""
+
+    async def with_subagents(self, path: str) -> Collection[Path]:
+        """The transcript and, for a main session's, its sub-agents'."""
+
+    async def every(self, known: Collection[str]) -> Collection[Path]:
+        """All there are, a session's own before its sub-agents': who dispatched is registered first.
+        ``known``: the keys of the positions there are."""
+
+    async def open(self, path: str) -> Transcript | None:
+        """The transcript in this file; None if nothing of it is taken in, now at least."""
+
+
 class ToolCallReconciler:
     """Reads transcripts on and fills in what the database lacks of their calls."""
 
-    def __init__(self, db_url: str, owner_of: OwnerOf, record_beside: RecordBeside) -> None:
+    def __init__(self, db_url: str, hosts: Sequence[TranscriptHost], record_beside: RecordBeside) -> None:
         self._store = TranscriptToolCallStore(db_url)
-        self._config_dirs = CcSessionConfigDirStore(db_url)
-        self._owner_of = owner_of
+        self._hosts = hosts
         self._record_beside = record_beside
         # One transcript at a time: the reads are CPU work, and a position has one writer.
         self._reading = asyncio.Lock()
-        self._since: datetime | None = None
+        self._cutoffs: dict[int, datetime] = {}
 
-    async def since(self) -> datetime:
-        """From when on calls are taken from transcripts: when this was first asked of the database."""
-        if self._since is None:
-            self._since = await self._store.cutoff(utc_now())
-        return self._since
+    async def start(self) -> None:
+        """Calls count from the first of these on."""
+        for host in self._hosts:
+            await self._since(host)
+
+    async def _since(self, host: TranscriptHost) -> datetime:
+        """From when on calls are taken from a host's transcripts: when this was first asked of the database."""
+        if host.cutoff not in self._cutoffs:
+            self._cutoffs[host.cutoff] = await self._store.cutoff(host.cutoff, utc_now())
+        return self._cutoffs[host.cutoff]
 
     async def catch_up(self, transcript: str) -> None:
         """Read on in one transcript; a main session's brings its sub-agents' along."""
-        if paths := await asyncio.to_thread(_with_subagents, Path(transcript)):
-            await self._read_on(paths, await self._store.positions(paths))
+        host = next(host for host in self._hosts if host.key(transcript) is not None)
+        if sizes := await asyncio.to_thread(_sizes, host, await host.with_subagents(transcript)):
+            await self._read_on(host, sizes, await self._store.positions([host.key(path) for path in sizes]))
 
     async def catch_up_all(self) -> None:
         """Read on in every transcript written to since this database takes calls from them."""
-        since = await self.since()
-        known = await self._store.positions()
-        reported = await self._config_dirs.folders()
-        paths = await asyncio.to_thread(_written_since, since, reported, known)
-        await self._store.forget(known.keys() - paths.keys())
-        await self._read_on(paths, known)
+        positions = await self._store.positions()
+        for host in self._hosts:
+            since = await self._since(host)
+            known = {key: position for key, position in positions.items() if host.key(key) is not None}
+            sizes = await asyncio.to_thread(_sizes, host, await host.every(known), since)
+            await self._store.forget(known.keys() - {host.key(path) for path in sizes})
+            await self._read_on(host, sizes, known)
 
-    async def _read_on(self, sizes: dict[str, int], known: dict[str, TranscriptPosition]) -> None:
+    async def _read_on(self, host: TranscriptHost, sizes: dict[str, int], known: dict[str, TranscriptPosition]) -> None:
         for path, size in sizes.items():
-            if size == known.get(path, TranscriptPosition()).offset:
+            if size == known.get(host.key(path), TranscriptPosition()).offset:
                 continue
             try:
                 async with self._reading:
-                    await self._read_one(path)
+                    await self._read_one(host, path)
             except Exception:  # noqa: BLE001 - its position stands; the other files are read all the same
                 logger.warning("could not fill in tool calls from %s", path, exc_info=True)
 
-    async def _read_one(self, path: str) -> None:
-        ref, since = parse_transcript_path(path), await self.since()
-        position = (await self._store.positions([path])).get(path, TranscriptPosition())
+    async def _read_one(self, host: TranscriptHost, path: str) -> None:
+        if (transcript := await host.open(path)) is None:
+            return
+        key, since = host.key(path), await self._since(host)
+        position = (await self._store.positions([key])).get(key, TranscriptPosition())
         more = True
         while more:
-            batch = await _read(path, ref.session_id, position, since)
+            batch = await _read(path, transcript, position, since)
             if batch.position == position:
                 return
-            await self._take_in(path, ref, batch)
+            await self._take_in(key, path, transcript, batch)
             position, more = batch.position, batch.more
 
-    async def _take_in(self, path: str, ref: TranscriptRef, batch: TranscriptBatch) -> None:
+    async def _take_in(self, key: str, path: str, transcript: Transcript, batch: TranscriptBatch) -> None:
         """Add what the database lacks of the calls of one read."""
         starts = [call for call in batch.starts if call.tool_name not in IGNORED_TOOLS]
-        recorded = await self._store.recorded(ref.session_id, {call.tool_use_id for call in [*starts, *batch.ends]})
-        owner = await self._owner_of(path, ref, batch) if starts or recorded else None
+        recorded = await self._store.recorded(transcript.rows, {call.tool_use_id for call in [*starts, *batch.ends]})
+        owner = await transcript.owner(batch) if starts or recorded else None
         if owner is None:
-            await self._store.pass_over(path, batch.position)
+            await self._store.pass_over(key, batch.position)
             return
         missing = [call for call in starts if call.tool_use_id not in recorded]
         lost = _lost_events(starts, batch.ends, recorded)
-        payloads = await asyncio.to_thread(_payloads, path, ref, batch.agent_type, lost) if lost else []
+        payloads = await asyncio.to_thread(_payloads, path, transcript, batch.agent_type, lost) if lost else []
         for payload, at in payloads:
             await self._record_beside(payload, at, owner)
         await self._store.record(
-            path, batch.position, session_id=ref.session_id, agent_id=owner.id, agent_name=batch.agent_type,
+            key, batch.position, transcript.rows, agent_id=owner.id, agent_name=batch.agent_type,
             starts=missing, ends=batch.ends)
         if missing or payloads:
             logger.info("Filled in %d tool calls of session %s from its transcript, and what %d lost events "
-                        "leave beside theirs", len(missing), ref.session_id[:8], len(payloads))
+                        "leave beside theirs", len(missing), transcript.rows.session_id[:8], len(payloads))
 
 
 def _lost_events(
@@ -166,47 +203,28 @@ def _lost_events(
 
 
 def _payloads(
-    path: str, ref: TranscriptRef, agent_type: str, events: Iterable[TranscriptCallEvent],
+    path: str, transcript: Transcript, agent_type: str, events: Iterable[TranscriptCallEvent],
 ) -> list[tuple[dict[str, Any], datetime]]:
     """The payloads of those events that leave more than their call's row, and when each happened."""
-    agent = {"agent_id": ref.cc_agent_id, "agent_type": agent_type} if ref.cc_agent_id else {}
     with open(path, "rb") as file:
-        posted = [(transcript_tool_calls.hook_payload(file, ref.session_id, call, leaves_records), parse_utc(call.at))
-                  for call in events]
-    return [({**payload, **agent}, at) for payload, at in posted if payload is not None]
+        posted = [(transcript.payload(file, call, agent_type), parse_utc(call.at)) for call in events]
+    return [(payload, at) for payload, at in posted if payload is not None]
 
 
-async def _read(path: str, session_id: str, position: TranscriptPosition, since: datetime) -> TranscriptBatch:
+async def _read(path: str, transcript: Transcript, position: TranscriptPosition, since: datetime) -> TranscriptBatch:
     """One read of a transcript: in a thread, or in a process of its own when there is much to read."""
+    reader = transcript.reader
     size = (await asyncio.to_thread(os.stat, path)).st_size
     if (size - position.offset if size >= position.offset else size) <= THREAD_BYTES:
-        return await asyncio.to_thread(
-            transcript_tool_calls.read, path, session_id, position, since=since, limit=CALLS_PER_READ)
-    async with one_shot_child.started(transcript_tool_calls.__name__, what="transcript tool call reader") as child:
+        return await asyncio.to_thread(reader.read, path, transcript.id, position, since=since, limit=CALLS_PER_READ)
+    async with one_shot_child.started(reader.__name__, what="transcript tool call reader") as child:
         reply = await child.reply(
-            {"path": path, "session_id": session_id, "position": asdict(position),
+            {"path": path, "id": transcript.id, "position": asdict(position),
              "since": since.isoformat(), "limit": CALLS_PER_READ}, {"position"}, timeout=_CHILD_TIMEOUT_S)
     return await asyncio.to_thread(TranscriptBatch.from_json, reply)
 
 
-def _with_subagents(transcript: Path) -> dict[str, int]:
-    """The transcript and, for a main session's, its sub-agents', with their sizes."""
-    return _sizes([transcript, *transcript.with_suffix("").glob("subagents/**/agent-*.jsonl")])
-
-
-def _written_since(since: datetime, reported: Iterable[str], known: Iterable[str]) -> dict[str, int]:
-    """Every transcript of this machine's config folders written to since then, with its size.
-
-    Main sessions first: a session's Leader is registered from its own transcript, which
-    says where the session was started, before its sub-agents need it.
-    """
-    roots = claude_backfill_sources.project_roots(reported, known)
-    paths = [path for pattern in ("*/*.jsonl", "*/*/subagents/**/agent-*.jsonl")
-             for root in roots for path in root.glob(pattern)]
-    return _sizes(paths, since)
-
-
-def _sizes(paths: Iterable[Path], since: datetime | None = None) -> dict[str, int]:
+def _sizes(host: TranscriptHost, paths: Iterable[Path], since: datetime | None = None) -> dict[str, int]:
     """Size by path of those that are transcripts and there, written to since ``since`` if given."""
     sizes = {}
     for path in paths:
@@ -214,6 +232,6 @@ def _sizes(paths: Iterable[Path], since: datetime | None = None) -> dict[str, in
             found = path.stat()
         except OSError:
             continue  # gone since it was listed, or never written
-        if parse_transcript_path(str(path)) and (since is None or found.st_mtime >= since.timestamp()):
+        if host.key(str(path)) is not None and (since is None or found.st_mtime >= since.timestamp()):
             sizes[str(path)] = found.st_size
     return sizes
