@@ -5,7 +5,8 @@
 **2026-12-09** 新增 GPT-6.2 Astra 与 GPT-6.2 Sol 的 16 条记录（Standard/Fast/Ultrafast/Batch 各分短、长上下文），核验时间 2026-12-09 08:22:22 UTC。数字取自官方定价表的 Markdown 版（页面地址加 `.md`），再与两款模型页的倍率说明、定价页 HTML 中的数字交叉核对；与两款模型上线当天（2026-11-17）的官方页面存档逐行比对，价格自上线以来未变。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。
 **2026-12-09 11:48:06 UTC** 把 GPT-5.6 Sol 的 8 条记录（Standard/Fast/Flex/Batch 各分短、长上下文）从优惠价改为原价（list 价）：官方优惠已于 2026-11-30 结束，2026-12-01 起恢复原价。8 条逐条对照官方定价表的 Markdown 版，核验时间即该次读取的时刻；Standard 短上下文四项与长上下文倍率（输入 2 倍、输出 1.5 倍）另与该模型页（11:59:41 UTC 读取）核对一致。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。目录按更新时间计价：换目录前已存的采样保留当时的价格，不重算（维护者 2026-12-09 裁定，任务 79ba5f70）。
 **2026-12-12** 新增 GPT-6.3 Astra 的 6 条记录（Standard/Fast/Batch 各分短、长上下文），核验时间 2026-12-12 19:32 UTC（读取工具不回时刻，取读取结束时的分钟）。数字取自官方定价表的 Markdown 版，与该模型页的单价（8 / 0.40 / 10 / 40）和倍率说明（Fast 为同上下文长度 Standard 的 2 倍、Batch 为 Standard 的一半、超过 272000 输入整次按长上下文计）逐条核对一致。官方不为它提供 Ultrafast 与 Flex。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。
-`openai_pricing.json` 的版本为 `openai-2026-12-12`，涵盖 24 个有公开费率的模型、114 条模型/档位/输入区间记录、10 个有官方依据的精确别名，以及 1 个明确未价模型。
+**2026-12-24** 发版前按 LiteLLM 公共价格表核对：既有价格都没有变；给 6 个旧的 Codex 型号（gpt-5-codex、gpt-5.1-codex、gpt-5.1-codex-max、gpt-5.1-codex-mini、gpt-5.2-codex、gpt-5.3-codex）各补一条 Batch 记录，是各自 Standard 的一半。这 6 条取自 LiteLLM，未经人工核对，备注里已标明。
+`openai_pricing.json` 的版本为 `litellm-2026-12-24-cefe52fb`，涵盖 24 个有公开费率的模型、120 条模型/档位/输入区间记录、10 个有官方依据的精确别名，以及 1 个明确未价模型。
 
 本文件说明的是随包发布的内置目录。运行中的 OS 还会按需从 LiteLLM 公共价格表自动更新，一天最多核对一次：以本目录为底，按型号、档位、输入区间逐档叠上 LiteLLM 的价格，结果写进 OS 数据目录，不改本文件；价格相同的档保留本目录所写，只更新核对时间，价格不同的档换成 LiteLLM 的费率，本目录写的输入上限、生效起止、来源与备注保留；LiteLLM 没列的人工记录保留原核验时间；自动更新的价格只经三道检查，未经人工核对。发版前用 `scripts/refresh_bundled_pricing.py` 按同一规则核对本目录自有的型号，新型号不随它进本目录。规则见 `docs/pricing-auto-maintenance-design.md`。
 

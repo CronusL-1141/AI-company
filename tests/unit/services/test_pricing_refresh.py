@@ -123,8 +123,13 @@ def test_without_a_data_directory_the_bundled_catalog_is_used(tmp_path, monkeypa
 
 
 def test_the_catalog_in_use_says_how_its_rates_were_verified(data_dir):
-    bundled = catalog_in_use(choose_catalog())
-    assert (bundled.origin, bundled.verification, bundled.version) == ("bundled", "manual", bundled_catalog().version)
+    choice = choose_catalog()
+    bundled = catalog_in_use(choice)
+    assert (bundled.origin, bundled.version) == ("bundled", bundled_catalog().version)
+    # A release may re-check the bundle against the public table, so what it holds today is not assumed.
+    checked_by_hand = [record for record in choice.catalog.records if rate_verification(record) == "manual"]
+    by_hand = choice.model_copy(update={"catalog": choice.catalog.model_copy(update={"records": checked_by_hand})})
+    assert checked_by_hand and catalog_in_use(by_hand).verification == "manual"
     refresh()
     local = catalog_in_use(choose_catalog())
     assert (local.origin, local.verification) == ("local", "fetched")

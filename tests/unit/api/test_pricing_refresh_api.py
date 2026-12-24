@@ -331,8 +331,7 @@ def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_pric
         (before,) = first.json()["data"]["pricing_plan_estimates"]
         assert before["unpriced_models"] == ["gpt-6-luna"] and before["estimated_total_usd"] is None
         bundled = first.json()["data"]["price_catalog"]
-        assert (bundled["origin"], bundled["verification"], bundled["version"]) == (
-            "bundled", "manual", bundled_catalog().version)
+        assert (bundled["origin"], bundled["version"]) == ("bundled", bundled_catalog().version)
         finish_refresh(connected)  # the real one-shot child downloads, checks and writes the catalog
 
         status = connected.get(STATUS).json()["data"]
