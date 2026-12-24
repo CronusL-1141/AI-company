@@ -15,7 +15,9 @@ snake_case event, group index, handler index). Two consequences drive this file:
 The lock therefore freezes the declaration and only the declaration. This check
 recomputes it from the manifest and compares. A mismatch is not a formatting
 nit: it is the release-notes trigger, and the printed list is the set of
-handlers the user will have to trust again.
+handlers the user will have to trust again. The lock has both forms of the
+registration: hooks.json (``entries``) and the commands that installations which
+cannot switch keep (``command_entries``).
 
 Usage: python3 scripts/check_codex_trust_lock.py    (from the repo root)
 Exit code: 0 = lock matches the manifest, 1 = drift.
@@ -34,7 +36,7 @@ MANIFEST_PATH = CODEX_DIR / "hooks.json"
 LOCK_PATH = CODEX_DIR / "hook-trust.lock"
 SURFACE_PATH = CODEX_DIR / "surface.py"
 
-_COLUMNS = ("command_sha256", "command_windows_sha256")
+_WHAT = {"command_sha256": "Unix 面命令", "command_windows_sha256": "Windows 面命令", "handler_sha256": "处理器"}
 
 
 def _load_surface():
@@ -64,11 +66,10 @@ def _diff(expected: list[dict], actual: list[dict]) -> list[str]:
         have = actual_map.get(key)
         if have is None:
             continue
-        for column in _COLUMNS:
+        for column, what in _WHAT.items():
             if want.get(column) != have.get(column):
-                platform = "Unix" if column == "command_sha256" else "Windows"
                 problems.append(
-                    f"{key}: {platform} 面注册声明已变 —— 该 handler 失信，"
+                    f"{key}: {what}的注册声明已变 —— 该 handler 失信，"
                     f"lock={have.get(column)} 实算={want.get(column)}"
                 )
 
@@ -101,25 +102,27 @@ def main() -> int:
     expected_text = surface.render_trust_lock(manifest)
     actual_text = LOCK_PATH.read_text(encoding="utf-8")
     if expected_text == actual_text:
-        entries = json.loads(actual_text).get("entries", [])
+        entries = json.loads(actual_text)["entries"]
         print(f"[OK] I17: hook-trust.lock 与 hooks.json 逐条相符（{len(entries)} 条注册声明）")
         return 0
 
     try:
-        actual = json.loads(actual_text).get("entries", [])
+        actual = json.loads(actual_text)
     except json.JSONDecodeError as exc:
         print(f"[FAIL] I17: hook-trust.lock 不是合法 JSON —— {exc}")
         return 1
 
-    expected = json.loads(expected_text).get("entries", [])
-    problems = _diff(expected, actual)
+    expected = json.loads(expected_text)
+    problems = [problem for form in ("entries", "command_entries")
+                for problem in _diff(expected[form], actual.get(form, []))]
     print(f"[FAIL] I17: hook-trust.lock 与 hooks.json 不符 —— 失信清单 {len(problems)} 条")
     for problem in problems:
         print(f"  - {problem}")
     if not problems:
-        print("  - 条目相同但文件头字段不同 —— lock 须由 surface.render_trust_lock() 重新生成")
+        print("  - 条目相同但文件头字段不同")
     print(
-        "  处置：确认注册面改动是有意的，重新生成 lock，并在 Release notes 写明"
+        "  处置：确认注册面改动是有意的，运行 python3 scripts/check_codex_hook_surface.py --write 重新生成，"
+        "并在 Release notes 写明"
         "「本次升级需重新授信」；授信指引按入口分列（CLI/TUI 走斜杠命令，桌面端走设置 → 编码 → 钩子）"
     )
     return 1

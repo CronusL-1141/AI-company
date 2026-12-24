@@ -8,6 +8,7 @@ from pathlib import Path
 
 from aiteam.desktop.layout import PackageError
 from aiteam.hooks.hook_versions import command_args
+from aiteam.mcp import codex_hooks
 from aiteam.services.codex_release import handler_command, handler_command_key, hook_operand
 
 
@@ -62,8 +63,21 @@ def _conflict(event: str) -> PackageError:
                         "请在 Codex 中核对该槽位，原注册已保留。")
 
 
-def plan(document: dict, desired: dict, prior: dict, observer: Path) -> tuple[dict, set[str]]:
-    """Record only OS commands being replaced and new groups appended at the tail."""
+def has_calls(document: dict) -> bool:
+    """Whether Codex is registered to call the service itself for some event."""
+    return any(codex_hooks.owns(handler) for groups in _groups(document).values()
+               for _, _, handler in _handlers(groups))
+
+
+def concerns_calls(changes: dict) -> bool:
+    """Whether a journal needs a program that knows the calls: earlier ones only read commands in place."""
+    handlers = [slot[form] for slot in changes["slots"] for form in ("before", "after")]
+    handlers += [handler for group in changes["groups"] for handler in group["value"]["hooks"]]
+    return bool(changes.get("removed")) or any(map(codex_hooks.owns, handlers))
+
+
+def plan(document: dict, desired: dict, prior: dict, observer: Path, *, append: bool = True) -> tuple[dict, set[str]]:
+    """Record only OS commands being replaced and, with ``append``, new groups for the missing ones at the tail."""
     changes: dict = {"slots": [], "groups": []}
     registered: set[str] = set()
     known = {name for groups in [*desired.values(), *prior.values()] for name in _event_commands(groups)}
@@ -105,8 +119,9 @@ def plan(document: dict, desired: dict, prior: dict, observer: Path) -> tuple[di
             if command != after:
                 changes["slots"].append({"event": event, "group": group_index, "index": index,
                                          "key": handler_command_key(handler), "before": command, "after": after})
-        _append_missing(changes, event, desired.get(event, []), present, len(groups), existing=True)
-    for event in desired.keys() - events.keys():
+        if append:
+            _append_missing(changes, event, desired.get(event, []), present, len(groups), existing=True)
+    for event in desired.keys() - events.keys() if append else ():
         _append_missing(changes, event, desired[event], set(), 0, existing=False)
     return changes, registered
 
@@ -121,21 +136,84 @@ def _append_missing(changes: dict, event: str, groups: list, present: set[str],
             start += 1
 
 
+def journal(before: dict, after: dict) -> dict:
+    """What turns one manifest into the other, position by position, so that it can also be taken back.
+
+    A command that only changed its text is recorded as text, the one form every desktop release reads.
+    """
+    changes: dict = {"slots": [], "groups": [], "tails": [], "removed": []}
+    old_events, new_events = _groups(before), _groups(after)
+    for event in dict.fromkeys([*old_events, *new_events]):
+        old, new = old_events.get(event, []), new_events.get(event, [])
+        for group, (was, now) in enumerate(zip(old, new)):
+            if {**was, "hooks": []} != {**now, "hooks": []}:
+                raise _conflict(event)
+            for index, (left, right) in enumerate(zip(was["hooks"], now["hooks"])):
+                if left != right:
+                    changes["slots"].append({"event": event, "group": group, "index": index, **_slot(left, right)})
+            shared = min(len(was["hooks"]), len(now["hooks"]))
+            changes["tails"] += _positions(event, group, shared, now["hooks"])
+            changes["removed"] += [{**change, "around": {**was, "hooks": []}}
+                                   for change in _positions(event, group, shared, was["hooks"])]
+        changes["removed"] += [{"event": event, "group": group, "value": old[group]}
+                               for group in range(len(new), len(old))]
+        changes["groups"] += [{"event": event, "group": group, "value": new[group], "existing": event in old_events}
+                              for group in range(len(old), len(new))]
+    return changes
+
+
+def _positions(event: str, group: int, start: int, handlers: list) -> list[dict]:
+    return [{"event": event, "group": group, "index": index, "value": handlers[index]}
+            for index in range(start, len(handlers))]
+
+
+def _slot(before: dict, after: dict) -> dict:
+    key = handler_command_key(before)
+    if key in before and key in after and {**before, key: after[key]} == after:
+        return {"key": key, "before": before[key], "after": after[key]}
+    return {"before": before, "after": after}
+
+
+def _same(handler: dict, value: dict) -> bool:
+    """The same OS registration, whatever limit the user gave it."""
+    command = handler_command(value)
+    return codex_hooks.owns(handler) and codex_hooks.owns(value) or (
+        command is not None and handler_command(handler) == command)
+
+
+def _exchanged(handler: dict, source: dict, destination: dict) -> dict | None:
+    """``handler`` in the other of its two recorded forms, None when it is in neither.
+
+    What the user has set since on anything the two forms share stays, and so does a limit of their own.
+    """
+    fields = {key for key in source.keys() | destination.keys() if source.get(key) != destination.get(key)}
+    fields.discard("timeout")
+    if all(handler.get(key) == destination.get(key) for key in fields):
+        return handler
+    if any(handler.get(key) != source.get(key) for key in fields):
+        return None
+    kept = {key: value for key, value in handler.items()
+            if key not in fields and (key != "timeout" or value != source.get("timeout"))}
+    return {**destination, **kept}
+
+
 def _apply_slot(events: dict, slot: dict, forward: bool) -> None:
-    event, key = slot["event"], slot["key"]
-    source, destination = ("before", "after") if forward else ("after", "before")
+    event = slot["event"]
     try:
-        handler = events[event][slot["group"]]["hooks"][slot["index"]]
-        command = handler[key]
+        handlers, index = events[event][slot["group"]]["hooks"], slot["index"]
+        handler = handlers[index]
     except (KeyError, IndexError, TypeError) as exc:
         raise _conflict(event) from exc
-    owned = (slot[source], slot[destination])
-    if handler_command(handler) != command or command not in owned:
+    before, after = slot["before"], slot["after"]
+    if "key" in slot:
+        if handler_command_key(handler) != slot["key"]:
+            raise _conflict(event)
+        before, after = ({slot["key"]: command} for command in (before, after))
+    changed = _exchanged(handler, *((before, after) if forward else (after, before)))
+    if changed is None or any(other is not handler and (_same(other, before) or _same(other, after))
+                              for _, _, other in _handlers(events[event])):
         raise _conflict(event)
-    if any(other is not handler and handler_command(other) in owned
-           for _, _, other in _handlers(events[event])):
-        raise _conflict(event)
-    handler[key] = slot[destination]
+    handlers[index] = changed
 
 
 def _apply_group(events: dict, change: dict, forward: bool) -> None:
@@ -151,12 +229,14 @@ def _apply_group(events: dict, change: dict, forward: bool) -> None:
         if forward:
             groups.append(value)
         return
-    if groups[index] != value:
+    left = {**value, "hooks": []}  # in its place while groups of others are behind it
+    if groups[index] not in (value, left):
         raise _conflict(event)
-    if not forward:
-        if index != len(groups) - 1:
-            raise PackageError("codex_slot_conflict", f"撤下 Codex {event} 的 Hook 会移动第三方授信槽位。"
-                                "请先在 Codex 中核对注册顺序。")
+    if forward:
+        groups[index] = value
+        return
+    groups[index] = left
+    if index == len(groups) - 1:
         groups.pop()
         if not groups and not change["existing"]:
             events.pop(event)
@@ -180,14 +260,49 @@ def _apply_tail_handler(events: dict, change: dict, forward: bool) -> None:
         handlers.pop()
 
 
+def _withdraw(events: dict, change: dict) -> None:
+    """Take a handler out, or every handler of a group. One that is gone already is fine."""
+    event, value = change["event"], change["value"]
+    groups = events.get(event, [])
+    for wanted in reversed(value["hooks"] if "index" not in change else [value]):
+        place = next(((group, index) for group, index, handler in _handlers(groups) if _same(handler, wanted)), None)
+        if place is None:
+            continue
+        group, index = place
+        handlers = groups[group]["hooks"]
+        if index != len(handlers) - 1:
+            raise _conflict(event)
+        handlers.pop()
+        # Not where it was recorded: the group was made for it (_put_back).
+        if not handlers and group == len(groups) - 1 and ("index" not in change or group != change["group"]):
+            groups.pop()
+
+
+def _put_back(events: dict, change: dict) -> None:
+    """Return what was withdrawn: a handler to its place, and to a group at the end when that is taken or gone."""
+    group, value = change["group"], deepcopy(change["value"])
+    groups = events.setdefault(change["event"], [])
+    wanted = value["hooks"] if "index" not in change else [value]
+    if any(_same(handler, other) for _, _, handler in _handlers(groups) for other in wanted):
+        return
+    if "index" not in change:
+        groups.append(value)
+        return
+    place = groups[group] if group < len(groups) else {}
+    if {**place, "hooks": []} == change["around"] and len(place["hooks"]) == change["index"]:
+        place["hooks"].append(value)
+    else:
+        groups.append({**change["around"], "hooks": [value]})
+
+
 def apply(document: dict, changes: dict, *, forward: bool) -> dict:
     """Apply a journal in either direction; a third value refuses the entire manifest edit."""
     result = deepcopy(document)
     events = _groups(result)
-    tails = changes.get("tails", [])
-    if changes["slots"] or changes["groups"] or tails:
-        result["hooks"] = events
+    tails, removed = changes.get("tails", []), changes.get("removed", [])
     if forward:
+        for change in reversed(removed):
+            _withdraw(events, change)
         for group in changes["groups"]:
             _apply_group(events, group, forward)
     for slot in changes["slots"]:
@@ -197,20 +312,28 @@ def apply(document: dict, changes: dict, *, forward: bool) -> dict:
     if not forward:
         for group in reversed(changes["groups"]):
             _apply_group(events, group, forward)
+        for change in removed:
+            _put_back(events, change)
+    if events:
+        result["hooks"] = events
     return result
 
 
 def source_removal(document: dict, history: list[dict]) -> dict:
-    """Journal the original source slots taken over by later registration edits."""
-    appended = {(group["event"], group["group"]) for entry in history for group in entry["groups"]}
-    owned: dict[tuple[str, int], set[int]] = {}
-    for entry in history:
-        for slot in entry["slots"]:
-            position = slot["event"], slot["group"]
-            if position not in appended:
-                owned.setdefault(position, set()).add(slot["index"])
-
+    """Journal the source's handlers: those later edits changed or withdrew, and every call to the service."""
     events = _groups(document)
+    appended = {(group["event"], group["group"]) for entry in history for group in entry["groups"]}
+    changed = {(slot["event"], slot["group"], slot["index"]) for entry in history for slot in entry["slots"]}
+    withdrawn = [(change["event"], value) for entry in history for change in entry.get("removed", [])
+                 for value in ([change["value"]] if "index" in change else change["value"]["hooks"])]
+    owned: dict[tuple[str, int], set[int]] = {}
+    for event, listed in events.items():
+        for group, index, handler in _handlers(listed):
+            if (event, group) not in appended and (
+                    (event, group, index) in changed or codex_hooks.owns(handler)
+                    or any(name == event and _same(handler, value) for name, value in withdrawn)):
+                owned.setdefault((event, group), set()).add(index)
+
     groups, tails = [], []
     for (event, group_index), indices in sorted(owned.items()):
         group = events[event][group_index]
@@ -220,9 +343,7 @@ def source_removal(document: dict, history: list[dict]) -> dict:
             continue
         for index in sorted(indices):
             tails.append({"event": event, "group": group_index, "index": index, "value": handlers[index]})
-    change = {"slots": [], "groups": groups, "tails": tails}
-    apply(document, change, forward=False)
-    return change
+    return {"slots": [], "groups": groups, "tails": tails}
 
 
 def references_launcher(document: dict, launcher: Path) -> bool:

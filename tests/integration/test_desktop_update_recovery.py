@@ -11,8 +11,8 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from unit.desktop.codex_program import MATERIALS
 from unit.desktop.payload_fixture import SelfChecks, build_payload
-from unit.desktop.test_codex_adapter import MATERIALS
 
 import install
 from aiteam import paths, runtime

@@ -1,9 +1,9 @@
 """Codex's hook events over its MCP connection against the hook processes they replace: same rows, same answer.
 
 Real API processes on temporary databases, and a Codex home of the session's own. One side gets
-every event the way the current registration sends it: each command of plugin/harness/codex/hooks.json,
-a process with the payload on stdin. The other side gets it as a call of the hook tool on the MCP
-connection, with the arguments Codex fills in from the payload. A session's start is a process on both.
+every event the way the command form of the registration sends it (surface.py): a process each, with
+the payload on stdin. The other side gets it as a call of the hook tool on the MCP connection, with
+the arguments Codex fills in from the payload. A session's start is a process on both.
 
 The events are those of a real session, recorded on both routes at once (Codex 0.179): the arguments
 of the call were the payload on stdin, field for field, but for the sub-agent's own tool calls, whose
@@ -16,6 +16,7 @@ import http.client
 import json
 import os
 import re
+import runpy
 import shutil
 import sqlite3
 import subprocess
@@ -25,7 +26,9 @@ from pathlib import Path
 
 import pytest
 
+from aiteam.hooks import hook_core
 from aiteam.mcp.codex_hooks import EVENTS, TOOL
+from aiteam.services import codex_hook_readiness
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from tests.integration.test_cc_hook_entries import Side, heard, kept_files, snapshot
@@ -34,7 +37,7 @@ from tests.mcp_wire import McpWire
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the Codex adapter requires POSIX")
 
 ADAPTER = Path(__file__).resolve().parents[2] / "plugin" / "harness" / "codex"
-REGISTERED = json.loads((ADAPTER / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+REGISTERED = runpy.run_path(str(ADAPTER / "surface.py"))["render_manifest"]()["hooks"]
 _COMMAND = re.compile(r"'\{\{CODEX_HOOKS_DIR\}\}/(\w+\.py)'(.*)")
 # How long the hook processes wait for the API before they say less, or drop the event.
 _WAITS = re.compile(r"((?:^_?[A-Z_]*(?:TIMEOUT|BUDGET)(?:_SECONDS)? = )|\btimeout=)(\d+\.\d+)", re.MULTILINE)
@@ -289,6 +292,28 @@ def test_a_sub_agents_or_a_reviews_prompt_takes_nothing_from_its_session(side) -
     assert "cc-review" in "".join(one.by_connection(prompt)["model"])
 
 
+LEFT_BEHIND = "send_event_codex.py"  # its entry stays where the user put a hook of theirs behind it in the same group
+
+
+@pytest.mark.parametrize("command_first", [True, False], ids=["command-first", "call-first"])
+def test_a_start_that_a_command_left_in_place_reports_too_is_one_agent(side, command_first) -> None:
+    one = side("only")
+    session = one.event("SessionStart", source="startup")
+    for _twice in range(2):
+        one.process(LEFT_BEHIND, "SessionStart", payload=session)
+    child = one.event("SubagentStart", thread=CHILD, agent_id=CHILD, agent_type="default")
+    reports = [lambda: one.process(LEFT_BEHIND, "SubagentStart", payload=child),
+               lambda: one.by_connection(child, CHILD)]
+    for report in reports if command_first else reversed(reports):
+        report()
+    assert sorted(one.rows("select name, role, session_id, status from agents")) == [
+        ("Codex Leader", "leader", ROOT_THREAD, "busy"), ("Curie", "default", ROOT_THREAD, "busy")]
+    one.by_connection(one.event("SubagentStop", thread=CHILD, agent_id=CHILD, agent_type="default",
+                                agent_transcript_path=str(one.log(CHILD)), stop_hook_active=False,
+                                last_assistant_message="完成"), CHILD)
+    assert len(one.rows("select id from agents")) == 2
+
+
 def _counts(one: CodexSide) -> dict:
     connection = http.client.HTTPConnection("127.0.0.1", one.api.port, timeout=30)
     connection.request("GET", "/api/hooks/ingest-stats")
@@ -371,6 +396,13 @@ def test_whatever_goes_wrong_the_answer_is_empty_and_no_error(side) -> None:
         assert said["content"] == [{"type": "text", "text": ""}] and not said.get("isError")
     # A sub-agent's start fails twice, in its record and in its answer.
     assert _counts(one)["failed"] == len(events) + 1 + 4
+
+
+def test_an_installer_can_ask_the_service_whether_it_answers_the_hook_tool(side) -> None:
+    one = side("only")
+    assert codex_hook_readiness.service(one.api.url, TOOL, hook_core.open_api) is None
+    other = codex_hook_readiness.service(one.api.url, "os_hook_event_2", hook_core.open_api)
+    assert other and other.reason == codex_hook_readiness.OLD_SERVICE
 
 
 def test_the_hook_tool_is_on_no_list_and_unknown_to_a_process_of_its_own(side) -> None:

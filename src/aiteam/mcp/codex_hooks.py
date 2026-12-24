@@ -12,6 +12,7 @@ every user asked again. Standard library only, for the installers and checks to 
 
 from typing import NamedTuple
 
+SERVER = "ai-team-os"  # the name config.toml's mcp_servers gives the connection
 TOOL = "os_hook_event"
 
 # Constants a prompt's registration may add: the inbox name its session reads as, and the project
@@ -38,3 +39,21 @@ EVENTS = {
     "SubagentStop": HookEvent((*_SUBAGENT, "agent_transcript_path", *_LAST_WORD), 5),
     "Stop": HookEvent((*_EVERY, *_LAST_WORD), 5),
 }
+
+
+def handler(event: str, **constants: str) -> dict:
+    """The whole registration of one event: every listed field by its own name, and ``constants`` as they are.
+
+    Not written, though newer hosts read them: additionalContextLimit, onFailure, statusMessage and
+    includeWorkspaceRoots. An older host leaves them out of what it trusts, so two versions of Codex on
+    one hooks.json would each take the other's approval for a change and ask again.
+    """
+    fields, timeout_s = EVENTS[event]
+    return {"type": "mcp_tool", "server": SERVER, "tool": TOOL,
+            "input": {**{name: f"${{{name}}}" for name in fields}, **constants}, "timeout": timeout_s}
+
+
+def owns(registered: object) -> bool:
+    """Whether a registered handler is the call to OS, whatever fields and limit it has."""
+    return (isinstance(registered, dict) and registered.get("type") == "mcp_tool"
+            and registered.get("server") == SERVER and registered.get("tool") == TOOL)

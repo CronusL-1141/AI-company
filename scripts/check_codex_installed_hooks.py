@@ -98,6 +98,7 @@ try:
     from aiteam.clock import from_timestamp  # noqa: E402  — 必须在 sys.path 就位之后
     from aiteam.desktop import layout  # noqa: E402
     from aiteam.hooks import hook_versions  # noqa: E402
+    from aiteam.mcp import codex_hooks  # noqa: E402
     from aiteam.services import codex_orca, codex_receipt, codex_release  # noqa: E402
 finally:
     sys.dont_write_bytecode = _PRIOR_BYTECODE_FLAG
@@ -146,6 +147,7 @@ STATUS_SOURCE_ONLY = "仅源侧"
 REG_NONE = "未注册"
 REG_UNREADABLE = "清单不可读"
 REG_COMPANION = "配套模块"
+REG_REPLACED = "已由 Codex 直接调用服务代替"  # 入口文件留着，升级前就开着的会话还要用
 REG_PREFIX = "已注册: "
 
 MISSING = "-"
@@ -423,7 +425,8 @@ def parse_manifest(
 
     清单结构：``{"hooks": {"<事件名>": [{"hooks": [{"command": "<shell 串>"}]}]}}``。
     解释器可由用户自选，按命令中出现的安装路径归属。同名文件装在两个目录里各记各的
-    注册。一个脚本注册多个事件时全部收集，按清单顺序去重。严格模式另核实桌面固定入口。
+    注册。一个脚本注册多个事件时全部收集，按清单顺序去重。由 Codex 直接调用服务的条目没有脚本，
+    以工具名记在适配器的安装目录下。严格模式另核实桌面固定入口。
 
     返回 ((安装目录解析路径, 文件名) -> 事件名列表, 清单是否可读, 解析告警)。
     """
@@ -448,6 +451,11 @@ def parse_manifest(
             if not isinstance(entries, list):
                 continue
             for entry in entries:
+                if codex_hooks.owns(entry):
+                    for directory in target_dirs:
+                        if directory.name in ADAPTER_ONLY_DIR_NAMES:
+                            registry.setdefault((directory, codex_hooks.TOOL), []).append(str(event))
+                    continue
                 command = codex_release.handler_command(entry) if isinstance(entry, dict) else None
                 if not isinstance(command, str):
                     continue
@@ -523,6 +531,9 @@ def build_rows(
             return REG_PREFIX + ",".join(events)
         if name in companions:
             return REG_COMPANION
+        if directory in chains and name in chains[directory].release.entries \
+                and registry.get((directory.resolve(), codex_hooks.TOOL)):
+            return REG_REPLACED
         return REG_NONE
 
     def make_row(
@@ -692,45 +703,67 @@ def agent_rows(recorded: dict[str, str], codex_home: Path, repo_root: Path) -> l
     return rows
 
 
+def _whole_call(event: str, handler: dict) -> bool:
+    """由 Codex 直接调用服务的条目，该事件要带的字段是否一个不少（用户另加的字段不管）。"""
+    given = handler.get("input")
+    return (event in codex_hooks.EVENTS and isinstance(given, dict)
+            and {**given, **codex_hooks.handler(event)["input"]} == given)
+
+
+def _registered(manifest: Path, observer: Path, launcher: Path | None) -> list[tuple]:
+    """清单里每条 OS 的注册：命令是 (事件, 脚本, 参数…)，由 Codex 直接调用服务的是 (事件, 工具名)。"""
+    found: list[tuple] = []
+    for event, groups in json.loads(manifest.read_text(encoding="utf-8"))["hooks"].items():
+        for group in groups if isinstance(groups, list) else []:
+            for handler in group.get("hooks", []) if isinstance(group, dict) else []:
+                if codex_hooks.owns(handler):
+                    found.append((event, codex_hooks.TOOL) if _whole_call(event, handler)
+                                 else (event, codex_hooks.TOOL, "字段不全"))
+                    continue
+                command = codex_release.handler_command(handler) if isinstance(handler, dict) else None
+                try:
+                    args = hook_versions.command_args(command) if isinstance(command, str) else []
+                except ValueError:
+                    continue
+                if launcher is not None and args[1:3] == ["hook", "codex"] and Path(args[0]) == launcher:
+                    args = [args[0], *args[3:]]
+                elif launcher is not None:
+                    continue
+                for index, token in enumerate(args):
+                    path = Path(token)
+                    if path.suffix in SCRIPT_SUFFIXES and path.is_absolute() and path.parent.resolve() == observer:
+                        found.append((event, path.name, *args[index + 1:]))
+                        break
+    return found
+
+
 def _strict_problems(manifest: Path, observers: list[Path], chains: dict[Path, Chain],
-                     registry: dict, manifest_ok: bool, launcher: Path | None, repo_root: Path) -> list[str]:
+                     manifest_ok: bool, launcher: Path | None, repo_root: Path) -> list[str]:
+    """每个事件的 OS 注册必须齐全：命令形态的那几条，或由 Codex 直接调用服务的那一条。
+
+    换不换新写法由安装器按本机情况决定，所以两种都算对；桌面固定入口的参数与条数要恰好相符。
+    """
     if not manifest_ok or len(observers) != 1 or not chains[observers[0]].judged:
         return ["缺少可验证的 Codex observer Hook 链或注册文件"]
-    observer = observers[0].resolve()
     surface = _import_module(repo_root.joinpath(*SURFACE_RELPATH), "_codex_strict_surface")
     if surface is None or not hasattr(surface, "CODEX_HOOK_SURFACE"):
         return ["无法读取应安装的 Codex Hook 注册"]
-    expected = {(event, script): [argument] if argument else []
-                for event, _matcher, _kind, entries in surface.CODEX_HOOK_SURFACE
-                for script, argument, _timeout, _limit in entries}
-    if launcher is None:
-        if any(event not in registry.get((observer, script), []) for event, script in expected):
-            return ["缺少预期的 Codex observer Hook 注册"]
-        return []
     try:
-        raw = json.loads(manifest.read_text(encoding="utf-8"))
+        registered = _registered(manifest, observers[0].resolve(), launcher)
     except (OSError, ValueError):
         return ["验收期间 Codex 注册文件已变化，请重新检查"]
-    registered: list[tuple[str, str]] = []
-    for event, groups in raw["hooks"].items():
-        for group in groups if isinstance(groups, list) else []:
-            for handler in group.get("hooks", []) if isinstance(group, dict) else []:
-                command = codex_release.handler_command(handler) if isinstance(handler, dict) else None
-                if not isinstance(command, str):
-                    continue
-                try:
-                    args = hook_versions.command_args(command)
-                    operand = codex_release.hook_operand(args)
-                except ValueError:
-                    continue
-                if (operand is not None and operand.is_absolute() and Path(operand).parent.resolve() == observer
-                        and Path(args[0]) == launcher and args[1:3] == ["hook", "codex"]):
-                    slot = (event, operand.name)
-                    if slot in expected and args[4:] == expected[slot]:
-                        registered.append(slot)
-    if set(expected) == set(registered) and len(expected) == len(registered):
-        return []
-    return ["缺少预期的 Codex 桌面固定入口注册，或注册重复"]
+    for event, _matcher, _kind, entries in surface.CODEX_HOOK_SURFACE:
+        commands = [(event, script, argument) if argument else (event, script)
+                    for script, argument, _timeout, _limit in entries]
+        called = [(event, codex_hooks.TOOL)] if event in codex_hooks.EVENTS else [
+            row for row in commands if row[1] == getattr(surface, "CODEX_PROCESS_SCRIPT", row[1])]
+        here = [row for row in registered if row[0] == event]
+        if launcher is not None:
+            if sorted(here) not in (sorted(commands), sorted(called)):
+                return ["缺少预期的 Codex 桌面固定入口注册，或注册重复"]
+        elif not (set(called) <= set(here) or {row[:2] for row in commands} <= {row[:2] for row in here}):
+            return ["缺少预期的 Codex observer Hook 注册"]
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -837,8 +870,8 @@ def main(argv: list[str] | None = None) -> int:
               "用 python3 scripts/codex_adapter.py update 更新，本脚本不代劳")
     if package_problem:
         print(f"❌ {package_problem}")
-    strict_problems = _strict_problems(manifest, observers, chains, registry, manifest_ok, package_launcher,
-                                       repo_root) if args.strict else []
+    strict_problems = (_strict_problems(manifest, observers, chains, manifest_ok, package_launcher, repo_root)
+                       if args.strict else [])
     if args.strict and not receipt:
         strict_problems.append("缺少可验证的 Codex 安装回执")
     for problem in strict_problems:

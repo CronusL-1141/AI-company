@@ -21,17 +21,24 @@ This file makes that visible by diffing the current lock against a baseline of
 what was last published - ``hook-trust.baseline.lock``, advanced deliberately at
 release time. Classification per key:
 
-  ``changed``    slot reused with a different command -> FAIL. This is trust
-                 transfer; the release must not ship it unnoticed.
+  ``changed``    slot reused with a different registration -> FAIL, unless the
+                 baseline's ``retrust`` names it. This is trust transfer; the
+                 release must not ship it unnoticed.
   ``added``      new slot -> the host will ask; list it in the release notes.
   ``removed``    slot gone -> harmless, the host simply drops it.
   ``unchanged``  trust is preserved, nothing to say.
+
+``retrust`` is where a release says it changes a registration on purpose, slot
+by slot, and so has to tell the user to approve those again. It names exactly
+what changed: a slot that is not named fails, and so does a named one that is
+still what the user approved. ``--advance`` empties it. The command form, which
+installations that cannot switch keep, has no such list: its slots never change.
 
 Usage:
     python3 scripts/check_codex_trust_drift.py            # check
     python3 scripts/check_codex_trust_drift.py --advance  # adopt current as baseline
 
-Exit code: 0 = no slot reuse, 1 = at least one slot changed meaning.
+Exit code: 0 = no undeclared slot reuse, 1 = at least one slot changed meaning.
 """
 
 from __future__ import annotations
@@ -45,8 +52,6 @@ CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 LOCK_PATH = CODEX_DIR / "hook-trust.lock"
 BASELINE_PATH = CODEX_DIR / "hook-trust.baseline.lock"
 
-_COLUMNS = ("command_sha256", "command_windows_sha256")
-
 
 def _shown(path: Path) -> str:
     """Repo-relative when possible. A checkout-relative path is nicer to read, but
@@ -57,14 +62,17 @@ def _shown(path: Path) -> str:
         return str(path)
 
 
-def _entries(path: Path) -> dict[str, dict]:
+def _lock(path: Path) -> dict:
     if not path.is_file():
         raise SystemExit(f"[FAIL] I17b: 缺文件 {_shown(path)}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise SystemExit(f"[FAIL] I17b: {_shown(path)} 读不出来: {error}") from error
-    return {e.get("key", ""): e for e in data.get("entries", [])}
+
+
+def _by_key(entries: list[dict]) -> dict[str, dict]:
+    return {entry["key"]: entry for entry in entries}
 
 
 def classify(baseline: dict[str, dict], current: dict[str, dict]) -> dict[str, list[str]]:
@@ -76,69 +84,74 @@ def classify(baseline: dict[str, dict], current: dict[str, dict]) -> dict[str, l
             result["added"].append(key)
         elif now is None:
             result["removed"].append(key)
-        elif any(was.get(c) != now.get(c) for c in _COLUMNS):
+        elif was != now:
             result["changed"].append(key)
         else:
             result["unchanged"].append(key)
     return result
 
 
-def _released_version(path: Path) -> str:
-    try:
-        return json.loads(path.read_text(encoding="utf-8")).get("released_version", "?")
-    except (OSError, json.JSONDecodeError):
-        return "?"
-
-
 def advance() -> int:
     """Adopt the current lock as the published baseline (a release-time action)."""
-    current = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
-    baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    baseline["entries"] = current.get("entries", [])
+    current, baseline = _lock(LOCK_PATH), _lock(BASELINE_PATH)
+    baseline.update({form: current[form] for form in ("entries", "command_entries")}, retrust=[])
     BASELINE_PATH.write_text(
         json.dumps(baseline, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     print(
-        f"[OK] I17b: 基线已推进到当前清单（{len(baseline['entries'])} 条）。"
+        f"[OK] I17b: 基线已推进到当前清单（{len(baseline['entries'])} 条），要重新授信的位置已清空。"
         f"记得同批把 released_version 改成本次发布的版本号。"
     )
     return 0
+
+
+def _problems(verdict: dict[str, list[str]], declared: list[str], commands: dict[str, list[str]]) -> list[str]:
+    changed = set(verdict["changed"])
+    return [
+        *(f"{key}  注册已变，而基线的 retrust 没有声明它" for key in sorted(changed - set(declared))),
+        *(f"{key}  基线的 retrust 声明了它，但注册没有变" for key in sorted(set(declared) - changed)),
+        *(f"{key}  命令形态的注册已变，换不了新写法的安装会失信" for key in commands["changed"]),
+    ]
 
 
 def main() -> int:
     if "--advance" in sys.argv:
         return advance()
 
-    baseline, current = _entries(BASELINE_PATH), _entries(LOCK_PATH)
-    verdict = classify(baseline, current)
-    since = _released_version(BASELINE_PATH)
+    baseline, current = _lock(BASELINE_PATH), _lock(LOCK_PATH)
+    declared, since = baseline.get("retrust", []), baseline.get("released_version", "?")
+    verdict = classify(_by_key(baseline["entries"]), _by_key(current["entries"]))
+    # A baseline from before the calls has the commands as its only form.
+    commands = classify(_by_key(baseline.get("command_entries", baseline["entries"])),
+                        _by_key(current.get("command_entries", current["entries"])))
 
-    if verdict["changed"]:
+    if problems := _problems(verdict, declared, commands):
         print(
             "[FAIL] I17b: 有授信槽位被复用 —— 宿主按位置记授信，这些槽位在 "
-            f"v{since} 里是另一条命令，用户不会被重新询问："
+            f"v{since} 里是另一条注册，用户的授信要么套到没批准过的内容上，要么失效后静默不跑："
         )
-        for key in verdict["changed"]:
-            print(f"  · {key}  命令已变，旧授信会原样套到新命令上")
+        for problem in problems:
+            print(f"  · {problem}")
         print(
-            "  改法二选一：把改动挪到该事件的尾部（后面没有 handler 会滑位），"
-            "或拆成两批发布（先只换脚本内容，零失信；再改注册面）。"
+            "  改法三选一：把改动挪到该事件的尾部（后面没有 handler 会滑位）；"
+            "拆成两批发布（先只换脚本内容，零失信；再改注册面）；"
+            "确实要改这几条，就把它们恰好列进 hook-trust.baseline.lock 的 retrust，并在 Release notes 写明要重新授信。"
         )
         return 1
 
     summary = (
         f"较 v{since} 发布面：保持授信 {len(verdict['unchanged'])} 条 · "
-        f"新增待授信 {len(verdict['added'])} 条 · 已摘除 {len(verdict['removed'])} 条 · 零槽位复用"
+        f"声明要重新授信 {len(declared)} 条 · 新增待授信 {len(verdict['added'])} 条 · "
+        f"已摘除 {len(verdict['removed'])} 条 · 没有未声明的槽位复用"
     )
     print(f"[OK] I17b: {summary}")
-    if verdict["added"]:
+    if ask := [*declared, *verdict["added"]]:
         print("  Release notes 须写明这几条要用户授信（CLI/TUI 走 /hooks，Desktop 走"
               "「设置 → 编码 → 钩子」）：")
-        for key in verdict["added"]:
+        for key in ask:
             print(f"  · {key}")
-    if verdict["removed"]:
-        for key in verdict["removed"]:
-            print(f"  · {key} 已摘除，宿主会自然丢弃，无需用户动作")
+    for key in verdict["removed"]:
+        print(f"  · {key} 已摘除，宿主会自然丢弃，无需用户动作")
     return 0
 
 

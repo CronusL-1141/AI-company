@@ -37,8 +37,12 @@ from typing import Any, Final
 # (that reports the standalone binary on PATH, not the carrying core) or from a
 # model's self-report; the only trusted sources are session_meta.cli_version and
 # state_5.threads.cli_version. I-CDX-R8(a) turns that ban into a static scan.
+#
+# The minimum is the first host that reads an mcp_tool handler. An older one skips
+# the handler, or drops the whole manifest with the user's own hooks in it, so an
+# installation that has seen one keeps the command form (render_manifest).
 # ---------------------------------------------------------------------------
-CODEX_MIN_VERSION: Final[str] = "0.145.0"
+CODEX_MIN_VERSION: Final[str] = "0.149.0"
 CODEX_KNOWN_UPPER_VERSION: Final[str] = "0.153.0-alpha.5"
 
 # D8 degrade code: harness_version came from anywhere other than the two trusted
@@ -299,9 +303,11 @@ CODEX_INJECTION_SCRIPTS: Final[frozenset[str]] = frozenset(
 # where limit is the additional-context limit and is None for non-injection
 # handlers.
 #
-# The active Codex surface contains nine handlers across seven events. The
-# former workflow/review/meeting groups were CC-only copies without Codex
-# entrypoints and are intentionally omitted. The entry-script names are the
+# This table is the command form: nine handlers across seven events, a process
+# each. Where Codex can call the service itself, six events become one mcp_tool
+# handler each (render_manifest), and the table stays what an installation that
+# cannot switch keeps. The former workflow/review/meeting groups were CC-only
+# copies without Codex entrypoints and are intentionally omitted. The entry-script names are the
 # harness's own - reusing the CC file names would put
 # three same-named scripts in the tree and would blur the one-way boundary that
 # I20 checks. The scripts themselves are not written in this batch: this table
@@ -358,6 +364,14 @@ CODEX_HOOK_SCRIPTS: Final[tuple[str, ...]] = tuple(
     dict.fromkeys(script for _e, _m, _k, entries in CODEX_HOOK_SURFACE for script, _a, _t, _l in entries)
 )
 
+# The one handler that stays a process where Codex calls the service for the other
+# events: it runs when no service does, and tells the user so.
+CODEX_PROCESS_SCRIPT: Final[str] = "session_bootstrap_codex.py"
+
+# The entry whose arguments say whose inbox a session reads: the reader's name, and
+# the project when it is not the folder's.
+CODEX_READER_SCRIPT: Final[str] = "channel_unread_codex.py"
+
 # Imported companions are distributed with the entries, but are not handlers.
 # Keep them out of CODEX_HOOK_SURFACE so neither trust keys nor event counts
 # change when an entry gains an implementation module.
@@ -397,8 +411,29 @@ def _command(script: str, arg: str, *, windows: bool) -> str:
     return f"{command} {arg}" if arg else command
 
 
-def render_manifest() -> dict[str, Any]:
+def call_constants(calls: Any, script: str, args: list[str]) -> dict[str, str]:
+    """What a command's arguments become in the call that replaces it. ``calls``: see ``render_manifest``."""
+    return dict(zip((calls.READER, calls.PROJECT), args)) if script == CODEX_READER_SCRIPT else {}
+
+
+def _command_handler(script: str, arg: str, timeout: int, limit: int | None) -> dict[str, Any]:
+    handler: dict[str, Any] = {
+        "type": "command",
+        "command": _command(script, arg, windows=False),
+        "command_windows": _command(script, arg, windows=True),
+        "timeout": timeout,
+    }
+    if limit is not None:
+        handler["additionalContextLimit"] = limit
+    return handler
+
+
+def render_manifest(calls: Any = None) -> dict[str, Any]:
     """Build the manifest structure from the surface table.
+
+    ``calls`` is the same tree's ``aiteam.mcp.codex_hooks``, handed in because this
+    module imports nothing: its events are answered by the service, one call each,
+    and only ``CODEX_PROCESS_SCRIPT`` is still started. Without it, the command form.
 
     Top level carries the hooks key and nothing else: no description (the oldest
     supported core rejects it) and no version (adding a versioned manifest file
@@ -407,69 +442,70 @@ def render_manifest() -> dict[str, Any]:
     """
     hooks: dict[str, list[dict[str, Any]]] = {}
     for event, matcher, _kind, entries in CODEX_HOOK_SURFACE:
-        group: dict[str, Any] = {}
-        if matcher:
-            group["matcher"] = matcher
-        handlers: list[dict[str, Any]] = []
-        for script, arg, timeout, limit in entries:
-            handler: dict[str, Any] = {
-                "type": "command",
-                "command": _command(script, arg, windows=False),
-                "command_windows": _command(script, arg, windows=True),
-                "timeout": timeout,
-            }
-            if limit is not None:
-                handler["additionalContextLimit"] = limit
-            handlers.append(handler)
-        group["hooks"] = handlers
+        group: dict[str, Any] = {"matcher": matcher} if matcher else {}
+        if calls is None:
+            group["hooks"] = [_command_handler(*entry) for entry in entries]
+        elif event in calls.EVENTS:
+            group["hooks"] = [calls.handler(event, **call_constants(calls, script, [arg]))
+                              for script, arg, _timeout, _limit in entries[:1]]
+        else:
+            group["hooks"] = [_command_handler(*entry) for entry in entries if entry[0] == CODEX_PROCESS_SCRIPT]
         hooks.setdefault(event, []).append(group)
     return {"hooks": hooks}
 
 
-def render() -> str:
+def render(calls: Any) -> str:
     """The exact text of the in-repo manifest. I15 pins the file to this."""
-    return json.dumps(render_manifest(), indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(render_manifest(calls), indent=2, ensure_ascii=False) + "\n"
+
+
+def _digest(value: Any) -> str:
+    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return f"sha256:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
 
 
 def trust_lock_entries(manifest: dict[str, Any]) -> list[dict[str, str]]:
     """Declaration-level trust digests, computed from a rendered manifest.
 
-    What is hashed is the registration declaration and only that: the five-tuple
-    (snake_case event, group index, handler index, command, timeout). Script
+    What is hashed is the registration declaration and only that: position and
+    command and timeout for a command, position and the whole handler for a call
+    (its server, tool, input and limit are all the host compares). Script
     contents are deliberately excluded - replacing a script body without
     touching the manifest was measured to keep every handler trusted, so a lock
     that hashed script bytes would cry wolf on every ordinary code change and
     stay silent on the one change that actually costs the user a re-trust.
 
-    Both platform columns are computed, because the installer picks the column
-    at write time and a Windows-only registration change must not slip through
-    a Unix-only lock.
+    Both platform columns of a command are computed, because the installer picks
+    the column at write time and a Windows-only registration change must not slip
+    through a Unix-only lock.
     """
     entries: list[dict[str, str]] = []
     for event, groups in manifest.get("hooks", {}).items():
         event_key = snake_case_event(event)
         for group_index, group in enumerate(groups):
             for handler_index, handler in enumerate(group.get("hooks", [])):
-                key = f"{event_key}:{group_index}:{handler_index}"
-                row = {"key": key}
-                for column, field in (("command", "command"), ("command_windows", "command_windows")):
-                    payload = json.dumps(
-                        [event_key, group_index, handler_index, handler.get(field), handler.get("timeout")],
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-                    row[f"{column}_sha256"] = f"sha256:{digest}"
+                position = [event_key, group_index, handler_index]
+                row = {"key": ":".join(map(str, position))}
+                if handler.get("type") == "command":
+                    for field in ("command", "command_windows"):
+                        row[f"{field}_sha256"] = _digest([*position, handler.get(field), handler.get("timeout")])
+                else:
+                    row["handler_sha256"] = _digest([*position, handler])
                 entries.append(row)
     return entries
 
 
 def render_trust_lock(manifest: dict[str, Any]) -> str:
-    """The exact text of the in-repo lock file. I17 pins the file to this."""
+    """The exact text of the in-repo lock file. I17 pins the file to this.
+
+    ``command_entries``: the command form, which installations that cannot switch keep.
+    """
     document = {
-        "schema": "codex-hook-trust-lock/1",
-        "hashed": "snake_case event, group index, handler index, command, timeout - placeholder form",
+        "schema": "codex-hook-trust-lock/2",
+        "hashed": "snake_case event, group index, handler index, then command and timeout, "
+                  "or the whole handler of an mcp_tool - placeholder form",
         "excludes": "hook script contents (replacing a script body costs no trust)",
         "entries": trust_lock_entries(manifest),
+        "command_entries": trust_lock_entries(render_manifest()),
     }
     return json.dumps(document, indent=2, ensure_ascii=False) + "\n"

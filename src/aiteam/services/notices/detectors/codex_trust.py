@@ -8,10 +8,13 @@ Algorithm evidence: local official openai/codex checkout at
   through TOML omits absent Options (no JSON nulls).
 * config/src/fingerprint.rs:54-86 hashes recursively sorted compact UTF-8 JSON.
 * hooks/src/lib.rs:92-124 defines event labels and positional state keys.
+* mcp_tool handlers: discovery.rs and hook_config.rs at the releases 0.149.0 and
+  0.180.0, which agree on the fields ``_CALL_FIELDS`` has.
 
 These paths are relative to codex-rs/. On codex-cli 0.158.0 the trusted_hash
 Codex wrote after "Trust all" matched ``trusted_hash`` byte for byte (2/2,
-report 9ce574f1). This is deliberately NOT the project's
+report 9ce574f1), for commands; for mcp_tool the source is the only evidence.
+This is deliberately NOT the project's
 hook-trust.lock hash. Unsupported declarations use only the documented weak
 signal, and can never clear or downgrade a previously confirmed trust issue.
 """
@@ -34,6 +37,7 @@ from sqlalchemy import exists, or_, select
 
 from aiteam.desktop import layout
 from aiteam.hooks import hook_versions
+from aiteam.mcp import codex_hooks
 from aiteam.services import codex_release, managed_paths
 from aiteam.services.codex_home import configured_codex_home
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
@@ -61,6 +65,9 @@ _NO_MATCHER = {"user_prompt_submit", "stop", "interrupt"}
 _CONTEXT = {"pre_tool_use", "post_tool_use", "session_start", "user_prompt_submit", "subagent_start"}
 _COMMAND_FIELDS = {"type", "command", "commandWindows", "command_windows", "timeout", "async",
                    "statusMessage", "additionalContextLimit"}
+# What every release that reads an mcp_tool handler hashes alike. onFailure, includeWorkspaceRoots and
+# additionalContextLimit count in newer releases only, so with one of them the hash depends on the release.
+_CALL_FIELDS = {"type", "server", "tool", "input", "timeout", "statusMessage"}
 
 
 class UnsupportedDeclarationError(ValueError):
@@ -68,17 +75,35 @@ class UnsupportedDeclarationError(ValueError):
 
 
 def trusted_hash(event: str, group: dict, handler: dict, *, windows: bool = False) -> str:
-    """Codex's source-proven fingerprint for supported command declarations."""
+    """Codex's source-proven fingerprint for supported command and mcp_tool declarations."""
     event = _EVENTS.get(event, event)
-    if event not in _EVENTS.values() or handler.get("type") != "command":
+    if event not in _EVENTS.values() or set(group) - {"matcher", "hooks"}:
         raise UnsupportedDeclarationError
-    if set(group) - {"matcher", "hooks"} or set(handler) - _COMMAND_FIELDS:
+    identity = {"event_name": event}
+    if (matcher := _matcher(event, group)) is not None:
+        identity["matcher"] = matcher
+    if handler.get("type") == "command":
+        normalized = _normalized_command(event, handler, windows=windows)
+    elif handler.get("type") == "mcp_tool":
+        normalized = _normalized_call(event, handler)
+    else:
         raise UnsupportedDeclarationError
+    status = handler.get("statusMessage")
+    if status is not None:
+        if not isinstance(status, str):
+            raise UnsupportedDeclarationError
+        normalized["statusMessage"] = status
+    identity["hooks"] = [{**normalized, "type": handler["type"], "timeout": _timeout(event, handler)}]
+    serialized = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(serialized.encode()).hexdigest()
+
+
+def _matcher(event: str, group: dict) -> str | None:
     matcher = group.get("matcher")
     if matcher is not None and not isinstance(matcher, str):
         raise UnsupportedDeclarationError
     if event in _NO_MATCHER:
-        matcher = None
+        return None
     if matcher not in (None, "", "*"):
         # Codex uses Rust regex. Decline constructs whose semantics differ
         # instead of labeling a declaration the host may reject as untrusted.
@@ -88,39 +113,46 @@ def trusted_hash(event: str, group: dict, handler: dict, *, windows: bool = Fals
             re.compile(matcher)
         except re.error as exc:
             raise UnsupportedDeclarationError from exc
-    command = handler.get("command")
-    other = handler.get("commandWindows", handler.get("command_windows"))
-    if "commandWindows" in handler and "command_windows" in handler:
-        raise UnsupportedDeclarationError
-    if not isinstance(command, str) or (other is not None and not isinstance(other, str)):
-        raise UnsupportedDeclarationError
-    if windows and other is not None:
-        command = other
-    if not command.strip():
-        raise UnsupportedDeclarationError
+    return matcher
+
+
+def _timeout(event: str, handler: dict) -> int:
     timeout = handler.get("timeout")
     if timeout is not None and (type(timeout) is not int or not 0 <= timeout <= 2**63 - 1):
         raise UnsupportedDeclarationError
     if event in {"session_end", "interrupt"}:
-        timeout = min(3, max(1, 1 if timeout is None else timeout))
-    else:
-        timeout = max(1, 600 if timeout is None else timeout)
+        return min(3, max(1, 1 if timeout is None else timeout))
+    return max(1, 600 if timeout is None else timeout)
+
+
+def _normalized_command(event: str, handler: dict, *, windows: bool) -> dict:
+    if set(handler) - _COMMAND_FIELDS or {"commandWindows", "command_windows"} <= set(handler):
+        raise UnsupportedDeclarationError
+    command = handler.get("command")
+    other = handler.get("commandWindows", handler.get("command_windows"))
+    if not isinstance(command, str) or (other is not None and not isinstance(other, str)):
+        raise UnsupportedDeclarationError
+    if windows and other is not None:
+        command = other
     asynchronous = handler.get("async", False)
-    status = handler.get("statusMessage")
     limit = handler.get("additionalContextLimit")
-    if (type(asynchronous) is not bool or (status is not None and not isinstance(status, str))
+    if (not command.strip() or type(asynchronous) is not bool
             or (limit is not None and (type(limit) is not int or not 0 <= limit <= 2**63 - 1))):
         raise UnsupportedDeclarationError
-    normalized = {"type": "command", "command": command, "timeout": timeout, "async": asynchronous}
-    if status is not None:
-        normalized["statusMessage"] = status
+    normalized = {"command": command, "async": asynchronous}
     if limit is not None and event in _CONTEXT and limit != 2500:
         normalized["additionalContextLimit"] = limit
-    identity = {"event_name": event, "hooks": [normalized]}
-    if matcher is not None:
-        identity["matcher"] = matcher
-    serialized = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(serialized.encode()).hexdigest()
+    return normalized
+
+
+def _normalized_call(event: str, handler: dict) -> dict:
+    server, tool, fields = handler.get("server"), handler.get("tool"), handler.get("input", {})
+    if (set(handler) - _CALL_FIELDS or event in {"session_end", "interrupt"}
+            or not all(isinstance(name, str) and name.strip() for name in (server, tool))
+            # Numbers and nested values go through TOML first, which can spell them another way.
+            or not isinstance(fields, dict) or not all(isinstance(value, str) for value in fields.values())):
+        raise UnsupportedDeclarationError
+    return {"server": server, "tool": tool, "input": fields}
 
 
 class AdapterHook(NamedTuple):
@@ -179,8 +211,9 @@ def adapter_hook(command: object, installed: Path) -> AdapterHook | None:
     return None
 
 
-def _hook_states(home: Path, config: dict, manifest: dict) -> tuple[list[tuple[AdapterHook, str]], bool]:
-    """Proven adapter paths and native trust states, plus any unverified declarations."""
+def _hook_states(home: Path, config: dict, manifest: dict) -> tuple[list[tuple[AdapterHook | None, str]], bool]:
+    """Every OS registration (its script; None for a call to the service) with its native trust state,
+    and whether some declaration could not be verified."""
     hooks = manifest.get("hooks")
     settings = config.get("hooks", {})
     if not isinstance(hooks, dict) or not isinstance(settings, dict):
@@ -198,7 +231,7 @@ def _hook_states(home: Path, config: dict, manifest: dict) -> tuple[list[tuple[A
     if enabled is False:
         raise NoDataError  # deliberate feature disable is not missing trust
     installed = home / "hooks" / OBSERVER_DIRNAME
-    found: list[tuple[AdapterHook, str]] = []
+    found: list[tuple[AdapterHook | None, str]] = []
     unknown = False
     for event, groups in hooks.items():
         if not isinstance(groups, list):
@@ -211,7 +244,7 @@ def _hook_states(home: Path, config: dict, manifest: dict) -> tuple[list[tuple[A
                     raise NoDataError
                 try:
                     hook = adapter_hook(codex_release.handler_command(handler), installed)
-                    if hook is None:
+                    if hook is None and not codex_hooks.owns(handler):
                         continue
                     event_key = _EVENTS.get(event, event)
                     key = f"{home / 'hooks.json'}:{event_key}:{group_index}:{handler_index}"
@@ -266,7 +299,7 @@ def trusted_adapter_hooks(home: Path, config: dict) -> frozenset[AdapterHook]:
     hooks, _ = _hook_states(home, config, manifest)
     if file_signature(manifest_path) != signature:
         raise NoDataError
-    return frozenset(hook for hook, state in hooks if state == "trusted")
+    return frozenset(hook for hook, state in hooks if hook is not None and state == "trusted")
 
 
 class CodexTrustDetector:

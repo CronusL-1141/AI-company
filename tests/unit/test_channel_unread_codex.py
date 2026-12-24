@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -36,8 +37,8 @@ def _script_constant(name: str):
 
 
 def _registered_timeout_s() -> float:
-    """The timeout Codex kills this hook at, as registered in the shipped hooks.json."""
-    hooks = json.loads((SCRIPT.parents[1] / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    """The timeout Codex kills this hook at, where it still starts a process for it."""
+    hooks = runpy.run_path(str(SCRIPT.parents[1] / "surface.py"))["render_manifest"]()["hooks"]
     timeouts = [hook["timeout"] for groups in hooks.values() for group in groups for hook in group["hooks"]
                 if SCRIPT.name in hook.get("command", "")]
     assert len(timeouts) == 1, timeouts
