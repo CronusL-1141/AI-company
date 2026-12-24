@@ -207,6 +207,33 @@ class TestA1FalseAllowsClosed:
         blocked, _, _ = _guard(f"rm -rf {operand}", repo)
         assert blocked
 
+    @pytest.mark.parametrize("operand", [".worktrees/feature", ".worktrees"])
+    @pytest.mark.parametrize("around", ["plain", "bare", "untracked-hidden"])
+    def test_a_folder_of_worktrees_is_assessed_whatever_is_around_it(self, tmp_path, around, operand):
+        """Repositories side by side, a bare one with its worktrees, one told not to list untracked files: git has
+        nothing to say of the folder there, and each worktree in it still holds its own changes."""
+        origin, home = _repo(tmp_path / "origin"), tmp_path / "home"
+        if around == "plain":
+            home.mkdir()
+        else:
+            _git(tmp_path, "clone", "-q", *(["--bare"] if around == "bare" else []), str(origin), str(home))
+            _git(home, "config", "status.showUntrackedFiles", "no")
+        (home / ".worktrees/feature").mkdir(parents=True)
+        for name in ("clean", "wip"):
+            _git(origin, "worktree", "add", "-q", "-b", name, str(home / ".worktrees/feature" / name))
+        (home / ".worktrees/feature/wip/new.py").write_text("never committed\n")
+        blocked, err, _ = _guard(f"rm -rf {operand}", home)
+        assert blocked and "未提交" in err
+
+    @pytest.mark.parametrize("operand", [".worktrees/notes", ".worktrees/feature", ".worktrees"])
+    def test_outside_a_repository_what_holds_no_work_goes(self, tmp_path, operand):
+        origin, home = _repo(tmp_path / "origin"), tmp_path / "home"
+        (home / ".worktrees/notes").mkdir(parents=True)
+        (home / ".worktrees/notes/a.txt").write_text("scratch\n")
+        _git(origin, "worktree", "add", "-q", "-b", "clean", str(home / ".worktrees/feature/clean"))
+        blocked, err, _ = _guard(f"rm -rf {operand}", home)
+        assert not blocked, err
+
     @pytest.mark.parametrize(("real", "typed", "operand"), [
         ("project", "Project", ".worktrees/wt1"),
         (unicodedata.normalize("NFC", "caf\u00e9"), unicodedata.normalize("NFD", "caf\u00e9"), ".worktrees/wt1"),
