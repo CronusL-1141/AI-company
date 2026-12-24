@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PostToolUse hook — link a freshly-saved deep-review report to its row.
 
-Fires on PostToolUse for ``mcp__ai-team-os__report_save``. When the saved
+Fires on PostToolUse for ``report_save``. When the saved
 report is type ``deep-review`` and its body contains ``deep_review_id=<uuid>``
 (plus matching ``repo_id=<uuid>``), the hook PATCHes the corresponding
 EcosystemDeepReview row by calling
@@ -34,6 +34,7 @@ _REPO_ID_RE = re.compile(r"repo_id\s*=\s*([0-9a-fA-F-]{8,})")
 
 _TARGET_TOOL_NAMES = {
     "mcp__ai-team-os__report_save",
+    "mcp__plugin_ai-team-os_ai-team-os__report_save",  # the server the plugin brings
     "report_save",
 }
 

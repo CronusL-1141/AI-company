@@ -43,6 +43,7 @@ from aiteam.api.routes import tools as tools_route
 from aiteam.clock import utc_now
 from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.services.tool_call_text import CC_TOOL_PREFIXES
 from aiteam.storage.connection import close_db, get_session
 from aiteam.storage.models import AgentActivityModel
 from aiteam.storage.repository import StorageRepository
@@ -53,8 +54,9 @@ from aiteam.types import AgentActivity
 # ============================================================
 
 
-def test_normalize_strips_prefix():
-    assert normalize_tool_name("mcp__ai-team-os__task_memo_add") == "task_memo_add"
+@pytest.mark.parametrize("prefix", [*CC_TOOL_PREFIXES, "mcp__ai_team_os__"])
+def test_normalize_strips_prefix(prefix):
+    assert normalize_tool_name(f"{prefix}task_memo_add") == "task_memo_add"
     # 无前缀原样返回
     assert normalize_tool_name("Bash") == "Bash"
 
@@ -205,8 +207,7 @@ async def test_sql_cross_day_threshold_blocks_single_day_burst(repo: StorageRepo
 
     rows = await repo.alwaysload_tool_frequencies()
     names = [r[0] for r in rows]
-    assert "mcp__ai-team-os__spread_tool" in names
-    assert "mcp__ai-team-os__burst_tool" not in names
+    assert names == ["spread_tool"]
 
 
 async def test_sql_frequency_desc_order(repo: StorageRepository):
@@ -220,9 +221,19 @@ async def test_sql_frequency_desc_order(repo: StorageRepository):
         await _insert_activity(repo, "mcp__ai-team-os__low", ts)
 
     rows = await repo.alwaysload_tool_frequencies()
-    assert rows[0][0] == "mcp__ai-team-os__high"
+    assert rows[0][0] == "high"
     assert rows[0][1] == 4
-    assert rows[1][0] == "mcp__ai-team-os__low"
+    assert rows[1][0] == "low"
+
+
+async def test_sql_counts_the_tools_of_a_plugin_install(repo: StorageRepository):
+    """Its names are the same tools: someone who changed from one install to the other a day ago used one tool twice."""
+    now = utc_now()
+    by_source, by_plugin = (f"{prefix}task_memo_add" for prefix in CC_TOOL_PREFIXES)
+    for name, days_ago in ((by_source, 1), (by_plugin, 0), ("mcp__plugin_other_docs__search", 1),
+                           ("mcp__plugin_other_docs__search", 0)):
+        await _insert_activity(repo, name, now - timedelta(days=days_ago))
+    assert await repo.alwaysload_tool_frequencies() == [("task_memo_add", 2, 2)]
 
 
 async def test_sql_seven_day_window_and_prefix_filter(repo: StorageRepository):
@@ -236,8 +247,7 @@ async def test_sql_seven_day_window_and_prefix_filter(repo: StorageRepository):
 
     rows = await repo.alwaysload_tool_frequencies()
     names = [r[0] for r in rows]
-    assert "mcp__ai-team-os__stale" not in names
-    assert "Bash" not in names
+    assert names == []
 
 
 # ============================================================

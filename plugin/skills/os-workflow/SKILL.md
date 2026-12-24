@@ -22,7 +22,7 @@ agent 能调 OS 的 MCP 工具 + HTTP API，非沙盒）：
 
 ```
 【回写 OS（收尾必做）】
-1. ToolSearch 加载：select:mcp__ai-team-os__task_memo_add,mcp__ai-team-os__report_save
+1. ToolSearch 加载：task_memo_add report_save（按名字查，不写前缀：源码安装与插件安装的前缀不同）
 2. 完成本职工作后：
    - task_memo_add(task_id="<总任务id>", content="<这步干了啥+关键结论>", memo_type="progress")
    - 重要产出再 report_save(...) 落库，并把 report_id 写进 memo
@@ -35,7 +35,7 @@ agent 能调 OS 的 MCP 工具 + HTTP API，非沙盒）：
 
 ```js
 // Leader 先 task_create 拿到 taskId（OS MCP），再写 workflow：
-const WRITEBACK = `\n【回写 OS（收尾必做）】\n1. ToolSearch: select:mcp__ai-team-os__task_memo_add\n2. 完成后 task_memo_add(task_id="${taskId}", content="...", memo_type="progress")\n3. 项目目录运行，MCP 自动带项目头。`
+const WRITEBACK = `\n【回写 OS（收尾必做）】\n1. ToolSearch: task_memo_add\n2. 完成后 task_memo_add(task_id="${taskId}", content="...", memo_type="progress")\n3. 项目目录运行，MCP 自动带项目头。`
 
 const r = await agent('你的实际任务……' + WRITEBACK, { schema, label })
 ```

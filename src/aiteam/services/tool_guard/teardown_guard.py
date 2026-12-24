@@ -558,6 +558,7 @@ class _Where(NamedTuple):
 
 
 _NOT_GIT = _Where("", "", "")  # a directory git knows nothing about
+_UNREAD = "目录太大或读不全，无法确认里面没有带未提交工作的 worktree"
 _LOCATE = ["rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--git-common-dir",
            "--show-toplevel", "--symbolic-full-name", "HEAD"]
 
@@ -794,23 +795,41 @@ class Assessment:
         return _Where(common_dir, top if top_code == 0 and top else path,
                       head if head_code == 0 and head else "HEAD"), None
 
-    def _plain_folder(self, path: str) -> bool:
-        """Is `path` just a folder someone keeps in `.worktrees/`? Git answers there for the repository around it,
-        whose changes are not what the deletion takes. No worktree of any repository is around it, or in it: that is
-        read off the disk (`.git`), git's own list knows one repository and one spelling of each path. The list adds
-        a registered worktree that lost its `.git`. In Claude Code's own container what is left was a worktree."""
-        folder = around = os.path.realpath(path)
+    def _worktrees_in(self, folder: str) -> list[str] | None:
+        """The nearest directories under `folder` with a `.git`, of whichever repository; None when it is too large or
+        cannot be read. Off the disk: git's own list knows one repository, and one spelling of each path."""
+        found = []
+
+        def enter(entry: os.DirEntry) -> bool:
+            if not _real_dir(entry):
+                return False
+            if os.path.exists(os.path.join(entry.path, ".git")):
+                found.append(entry.path)
+                return False
+            return True
+
+        try:
+            for _entry in _scan(folder, enter, lambda stage: self.at(stage, folder)) if os.path.isdir(folder) else ():
+                pass
+        except (_TooManyEntriesError, OSError):
+            return None
+        return found
+
+    def _kept_folder(self, path: str) -> bool:
+        """Is `path` a folder someone keeps in `.worktrees/`, with no worktree around it? Git answers there for the
+        repository around it, whose changes are not what the deletion takes. In Claude Code's own container what is
+        left was a worktree."""
+        around = os.path.realpath(path)
         while os.path.basename(around) != ".worktrees":
             if os.path.exists(os.path.join(around, ".git")) or os.path.dirname(around) == around:
                 return False
             around = os.path.dirname(around)
-        try:
-            if any(entry.name == ".git" for entry in _scan(folder, _real_dir, lambda stage: self.at(stage, path))):
-                return False
-        except (_TooManyEntriesError, OSError):
-            return False
+        return not os.path.exists(os.path.join(around, ".git"))
+
+    def _registered_in(self, path: str) -> bool:
+        """Is a worktree registered at or under `path`, with its `.git` or without? True when git cannot say."""
         registered = self._worktree_paths(path, path)
-        return registered is not None and not any(_path_is_inside(worktree, path) for worktree in registered)
+        return registered is None or any(_path_is_inside(worktree, path) for worktree in registered)
 
     def _manifest(self, path: str) -> _Manifest:
         """The committed regenerable lists of this worktree and of the main checkout, as one."""
@@ -824,13 +843,25 @@ class Assessment:
         A reason is set when the teardown would really lose content - uncommitted
         or untracked changes, orphaned commits, ignored-and-unrecoverable files,
         refs that live inside the directory - or when the probe could not be
-        completed (conservative). Only a path with no git state of its own comes back
-        with no reason and an empty _Where. `kept` describes what goes with the
+        completed (conservative). A path with no git state of its own comes back
+        with an empty _Where. `kept` describes what goes with the
         teardown without counting (links, listed regenerable directories).
         """
         where, reason = self._where(path)
-        if where is None or where is _NOT_GIT or self._plain_folder(path):
+        if where is None:
             return _NOT_GIT, reason, []
+        if where is _NOT_GIT or self._kept_folder(path):
+            # Whatever is around it says of the folder, each worktree in it holds its own changes.
+            inside, kept = self._worktrees_in(path), []
+            for root in inside or ():
+                _, reason, kept_there = self.worktree(root)
+                if reason:
+                    return _NOT_GIT, f"里面的 {os.path.relpath(root, path)} {reason}", []
+                kept += kept_there
+            if where is _NOT_GIT:
+                return _NOT_GIT, None if inside is not None else _UNREAD, kept
+            if inside == [] and not self._registered_in(path):
+                return _NOT_GIT, None, []
 
         # Uncommitted work outranks everything else and is cheap to find.
         # The '.' pathspec keeps the question about the directory being deleted:

@@ -59,6 +59,7 @@ from aiteam.services.agent_liveness import (
     without_auto_close,
     without_auto_offline,
 )
+from aiteam.services.tool_call_text import CC_TOOL_PREFIXES
 from aiteam.services.usage_coverage import (
     LEADER_ROLE,
     WORKFLOW_SUBAGENT_ROLE,
@@ -3024,32 +3025,30 @@ class StorageRepository:
         self,
         *,
         days: int = 7,
-        name_prefix: str = "mcp__ai-team-os%",
         min_distinct_days: int = 2,
     ) -> list[tuple[str, int, int]]:
         """近期高频 MCP 工具频次聚合（工具加载 P1 alwaysLoad 轮换的唯一取数）。
 
-        一条 SQL：近 ``days`` 天 agent_activities 中匹配 ``name_prefix`` 的工具，
-        按 tool_name 分组，本地自然日数（COUNT DISTINCT date(timestamp, 'localtime')）
+        一条 SQL：近 ``days`` 天 agent_activities 中 OS 自己的工具（Claude Code 的叫法，``CC_TOOL_PREFIXES``），
+        按去掉前缀的裸名分组（两种安装的叫法合计），本地自然日数（COUNT DISTINCT date(timestamp, 'localtime')）
         ≥ ``min_distinct_days``；转换使用每条 UTC 时间戳当时的宿主时区偏移（含 DST），
         以挡时段性爆发，按总频次降序返回。
 
         Returns:
-            [(tool_name, count, distinct_days), ...]，频次降序。tool_name 为库中原始
-            全名（含 ``mcp__ai-team-os__`` 前缀），归一化在服务层做。
+            [(裸名, count, distinct_days), ...]，频次降序。
         """
         cutoff = utc_now() - timedelta(days=days)
         distinct_days = func.count(func.distinct(func.date(AgentActivityModel.timestamp, "localtime")))
+        bare_name = AgentActivityModel.tool_name
+        for prefix in CC_TOOL_PREFIXES:
+            bare_name = func.replace(bare_name, prefix, "")
         async with get_session(self._db_url) as session:
             stmt = (
-                select(
-                    AgentActivityModel.tool_name,
-                    func.count().label("c"),
-                    distinct_days.label("d"),
-                )
+                select(bare_name, func.count().label("c"), distinct_days.label("d"))
                 .where(AgentActivityModel.timestamp >= cutoff)
-                .where(AgentActivityModel.tool_name.like(name_prefix))
-                .group_by(AgentActivityModel.tool_name)
+                .where(or_(*(AgentActivityModel.tool_name.startswith(prefix, autoescape=True)
+                             for prefix in CC_TOOL_PREFIXES)))
+                .group_by(bare_name)
                 .having(distinct_days >= min_distinct_days)
                 .order_by(func.count().desc())
             )

@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 from testlib import host_stdin
 
+from aiteam.services.tool_call_text import CC_TOOL_PREFIXES
+
 
 def _load_hook():
     import aiteam.hooks.deep_review_link as m
@@ -43,6 +45,10 @@ def _run_main(payload: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[
 # ---------------------------------------------------------------------------
 # Positive path
 # ---------------------------------------------------------------------------
+
+
+def test_it_knows_the_tool_under_both_installs_names() -> None:
+    assert _load_hook()._TARGET_TOOL_NAMES == {"report_save", *(f"{prefix}report_save" for prefix in CC_TOOL_PREFIXES)}
 
 
 def test_deep_review_report_triggers_link(monkeypatch: pytest.MonkeyPatch) -> None:
