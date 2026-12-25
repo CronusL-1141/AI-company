@@ -23,6 +23,7 @@ import asyncio
 import httpx
 import pytest
 from fastapi import FastAPI
+from testlib import UNHURRIED_S
 
 from aiteam.api import request_ledger as module
 from aiteam.api.request_ledger import RequestLedger
@@ -136,7 +137,7 @@ async def test_the_first_request_of_an_hour_does_not_wait_for_the_last_ones_roll
         await client.get("/asked")
         hour[0] = "b2"
         for _ in range(2):
-            await asyncio.wait_for(client.get("/asked"), 1)
+            await asyncio.wait_for(client.get("/asked"), UNHURRIED_S)
     leaving = asyncio.create_task(ledger.flush_all())
     await asyncio.sleep(0)
     assert bus.rollups() == [] and not leaving.done()

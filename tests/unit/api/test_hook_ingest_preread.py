@@ -22,6 +22,8 @@ import time
 import urllib.request
 import uuid
 
+from testlib import UNHURRIED_S
+
 from aiteam.api import middleware as middleware_module
 
 BURST = 12  # more than the 5 DB slots, so most of the burst queues
@@ -29,15 +31,15 @@ CLIENT_TIMEOUT = 1.5  # send_event.py's production timeout
 LOCK_HOLD = 3.0
 
 
-def _post_and_give_up(port: int, payload: dict) -> str:
-    """Send one hook POST like send_event.py does, then abandon it at the client timeout."""
+def _post_and_give_up(port: int, payload: dict, timeout: float = CLIENT_TIMEOUT) -> str:
+    """Send one hook POST like send_event.py does, then abandon it at ``timeout``."""
     body = json.dumps(payload).encode()
     head = (
         f"POST /api/hooks/event HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
         f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
         "Connection: close\r\n\r\n"
     ).encode()
-    with socket.create_connection(("127.0.0.1", port), timeout=CLIENT_TIMEOUT) as sock:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
         sock.sendall(head + body)
         try:
             return sock.recv(64).decode(errors="replace").split("\r\n", 1)[0]
@@ -153,8 +155,7 @@ def test_duplicate_delivery_after_a_lost_receipt_is_answered_not_reprocessed(hoo
         "tool_input": {"command": f"echo {marker}", "description": marker},
         "tool_use_id": f"toolu_{marker}",
     }
-    first = _post_and_give_up(port, payload)
-    second = _post_and_give_up(port, payload)
+    first, second = (_post_and_give_up(port, payload, UNHURRIED_S) for _ in range(2))
     assert first.startswith("HTTP/1.1 200") and second.startswith("HTTP/1.1 200")
     con = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:

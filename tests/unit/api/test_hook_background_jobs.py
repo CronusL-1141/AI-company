@@ -15,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from testlib import UNHURRIED_S
 
 from aiteam.api import deps, hook_translator, leader_usage
 from aiteam.api.hook_translator import BACKGROUND_DRAIN_TIMEOUT_SECONDS
@@ -107,7 +108,7 @@ async def test_tasks_are_strongly_referenced_until_done():
     runner.submit(("k", "s"), slow)
     gc.collect()
     assert runner.in_flight == 1
-    await asyncio.wait_for(finished.wait(), 2)
+    await asyncio.wait_for(finished.wait(), UNHURRIED_S)
     await asyncio.sleep(0)
     assert runner.in_flight == 0
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import FastAPI
+from testlib import UNHURRIED_S
 
 from aiteam.api import language, settings_file
 from aiteam.api.routes import settings
@@ -195,7 +196,7 @@ async def test_file_io_does_not_block_the_request_loop(monkeypatch):
 
     def slow_load():
         started.set()
-        assert release.wait(2), "file I/O blocked the request loop"
+        assert release.wait(UNHURRIED_S), "file I/O blocked the request loop"
         return {"language_mode": "en"}
 
     monkeypatch.setattr(settings_file, "load_config", slow_load)

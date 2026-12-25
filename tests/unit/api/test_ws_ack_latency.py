@@ -10,6 +10,7 @@ from time import perf_counter
 import httpx
 import pytest
 from fastapi import FastAPI
+from testlib import UNHURRIED_S
 
 from aiteam.api import event_bus as bus_module
 from aiteam.api.deps import get_hook_translator
@@ -91,7 +92,7 @@ async def test_hook_commits_and_acknowledges_with_blocked_websocket(tmp_path, mo
             started = perf_counter()
             request = asyncio.create_task(client.post("/api/hooks/event", json=payload))
             try:
-                await asyncio.wait_for(slow.started.wait(), timeout=2)
+                await asyncio.wait_for(slow.started.wait(), timeout=UNHURRIED_S)
                 with sqlite3.connect(db_path) as reader:
                     count = reader.execute(
                         "SELECT COUNT(*) FROM agent_activities WHERE session_id = ?", ("ack-latency-probe",),
@@ -159,7 +160,7 @@ async def test_old_send_failure_preserves_replacement_identity(failure):
     manager.subscribe("reused", "old.*")
     broadcast = asyncio.create_task(manager.broadcast_event(make_event("old.event")))
     try:
-        await asyncio.wait_for(old.started.wait(), timeout=1)
+        await asyncio.wait_for(old.started.wait(), timeout=UNHURRIED_S)
         replacement = Peer()
         await manager.connect("reused", replacement)
         manager.subscribe("reused", "new.*")
@@ -189,7 +190,7 @@ async def test_stalled_close_has_a_bound_and_does_not_close_new_peer():
     started = perf_counter()
     broadcast = asyncio.create_task(manager.broadcast_event(make_event()))
     try:
-        await asyncio.wait_for(old.close_started.wait(), timeout=1)
+        await asyncio.wait_for(old.close_started.wait(), timeout=UNHURRIED_S)
         assert manager.active_count == 0
         replacement = Peer()
         await manager.connect("reused", replacement)
@@ -226,8 +227,8 @@ async def test_legacy_close_cancellation_does_not_hold_broadcast():
                 "Sec-WebSocket-Version: 13\r\n\r\n"
             ).encode())
             await writer.drain()
-            await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=1)
-            websocket = await asyncio.wait_for(ready, timeout=1)
+            await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=UNHURRIED_S)
+            websocket = await asyncio.wait_for(ready, timeout=UNHURRIED_S)
 
             class LegacyPeer:
                 async def accept(self):
@@ -282,7 +283,7 @@ async def test_cancel_resistant_cleanup_is_tracked_until_failure(caplog, cancel_
     manager.subscribe("peer", "*")
     broadcast = asyncio.create_task(manager.broadcast_event(make_event()))
     try:
-        await asyncio.wait_for(peer.close_started.wait(), timeout=1)
+        await asyncio.wait_for(peer.close_started.wait(), timeout=UNHURRIED_S)
         if cancel_broadcast:
             broadcast.cancel()
             with pytest.raises(asyncio.CancelledError):

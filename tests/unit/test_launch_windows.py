@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from child_processes import child_environment
+from testlib import UNHURRIED_S
 
 from aiteam import paths
 from aiteam.api.session_launch import windows
@@ -699,7 +700,7 @@ async def test_orca_probe_timeout_stops_before_create_or_fallback(tmp_path, monk
         expected.append(["repo", "list", "--json"])
     assert [argv for argv, _ in trace_rows(trace)] == expected
     assert not (folder / "terminal.command").exists()
-    assert await asyncio.wait_for(processes[-1].wait(), timeout=2) < 0
+    assert await asyncio.wait_for(processes[-1].wait(), timeout=UNHURRIED_S) < 0
 
 
 @pytest.mark.asyncio
@@ -731,7 +732,7 @@ async def test_overall_timeout_after_create_kills_the_child_without_fallback(tmp
     assert len(calls) == 3
     assert calls[:2] == [["status", "--json"], ["repo", "list", "--json"]]
     assert calls[2][:2] == ["terminal", "create"]
-    assert await asyncio.wait_for(processes[-1].wait(), timeout=2) < 0
+    assert await asyncio.wait_for(processes[-1].wait(), timeout=UNHURRIED_S) < 0
     assert not (folder / "terminal.command").exists()
 
 

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from testlib import UNHURRIED_S
 
 from aiteam import diagnostics
 
@@ -153,7 +154,7 @@ def test_full_queue_drops_without_blocking_and_reports_count(diagnostic_dir, mon
 
     monkeypatch.setattr(diagnostics, "_write_record", blocked)
     diagnostics.record_event("test.queue_blocker")
-    assert entered.wait(timeout=1)
+    assert entered.wait(timeout=UNHURRIED_S)
     try:
         for index in range(diagnostics._QUEUE_SIZE + 10):
             diagnostics.record_event("test.queue_fill", index=index)

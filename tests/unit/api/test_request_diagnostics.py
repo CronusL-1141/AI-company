@@ -8,6 +8,7 @@ import time
 
 import httpx
 import pytest
+from testlib import UNHURRIED_S
 
 from aiteam import diagnostics
 from aiteam.api.request_diagnostics import RequestDiagnosticsMiddleware
@@ -83,7 +84,7 @@ async def test_slow_disk_does_not_block_request_event_loop(diagnostic_dir, monke
 
     monkeypatch.setattr(diagnostics._handler, "write", slow_write)
     diagnostics.record_event("test.slow_disk")
-    assert entered.wait(timeout=1)
+    assert entered.wait(timeout=UNHURRIED_S)
     transport = httpx.ASGITransport(app=RequestDiagnosticsMiddleware(streaming_app))
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

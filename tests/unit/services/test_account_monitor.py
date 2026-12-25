@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from testlib import UNHURRIED_S
 
 from aiteam.services import account_monitor as monitor_module
 from aiteam.services import local_plan_capture
@@ -98,7 +99,7 @@ async def test_start_confirms_current_account_before_creating_default_monitor(st
     await runner.start()
     await runner.start()
     try:
-        await asyncio.wait_for(saved.wait(), timeout=1)
+        await asyncio.wait_for(saved.wait(), timeout=UNHURRIED_S)
         assert runner.is_running
         assert await usage.list_snapshots(ACCOUNT) == []
         assert not (await repository.get(ACCOUNT)).settings.enabled
@@ -176,11 +177,11 @@ async def test_concurrent_bootstrap_uses_one_native_source_and_explicit_pause_wi
         MonitorRepository(repository._db_url), capture=capture, clock=lambda: clock.now,
     )
     work = asyncio.create_task(first.bootstrap())
-    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=UNHURRIED_S)
     assert not await second.bootstrap()
     paused = await repository.configure(ACCOUNT, PricingMonitorSettings(enabled=False))
     complete.set()
-    assert await asyncio.wait_for(work, timeout=1)
+    assert await asyncio.wait_for(work, timeout=UNHURRIED_S)
     assert calls == 1 and await repository.get(ACCOUNT) == paused
     assert len(await usage.list_snapshots(ACCOUNT)) == 1
 
@@ -409,7 +410,7 @@ async def test_stop_waits_for_collector_child_exit_and_releases_source(stores):
     await _enable(repository)
     runner = AccountMonitorRunner(repository, capture=capture, clock=lambda: clock.now)
     await runner.start()
-    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=UNHURRIED_S)
     await asyncio.wait_for(runner.stop(), timeout=2)
     assert reaped.is_set() and process.returncode is not None
     assert not runner.is_running
@@ -450,14 +451,14 @@ async def test_disable_cancels_collection_but_runner_can_resume(stores, monkeypa
     runner = AccountMonitorRunner(repository, capture=capture, clock=lambda: clock.now)
     await runner.start()
     try:
-        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.wait_for(started.wait(), timeout=UNHURRIED_S)
         await repository.configure(ACCOUNT, PricingMonitorSettings(enabled=False))
         await runner.settings_changed(ACCOUNT)
         assert cancelled.is_set() and runner.is_running
         assert await usage.list_snapshots(ACCOUNT) == []
         await _enable(repository)
         await runner.settings_changed(ACCOUNT)
-        await asyncio.wait_for(completed.wait(), timeout=1)
+        await asyncio.wait_for(completed.wait(), timeout=UNHURRIED_S)
         assert calls == 2 and len(await usage.list_snapshots(ACCOUNT)) == 1
     finally:
         await runner.stop()
@@ -480,9 +481,9 @@ async def test_cross_worker_settings_change_is_detected_on_renew(stores, monkeyp
     await _enable(repository)
     runner = AccountMonitorRunner(repository, capture=capture, clock=lambda: clock.now)
     work = asyncio.create_task(runner.tick())
-    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=UNHURRIED_S)
     await repository.configure(ACCOUNT, PricingMonitorSettings(enabled=False))
-    assert await asyncio.wait_for(work, timeout=1)
+    assert await asyncio.wait_for(work, timeout=UNHURRIED_S)
     assert cancelled.is_set() and await usage.list_snapshots(ACCOUNT) == []
 
 

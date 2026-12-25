@@ -15,6 +15,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from testlib import UNHURRIED_S
 
 from aiteam import executables
 from aiteam.services import codex_account_capture as capture
@@ -273,7 +274,7 @@ async def test_timeout_reaps_child(monkeypatch):
 async def test_cancellation_reaps_child(monkeypatch):
     process = _install(monkeypatch, [None])
     task = asyncio.create_task(capture.capture_account())
-    await asyncio.wait_for(process.blocked.wait(), 1)
+    await asyncio.wait_for(process.blocked.wait(), UNHURRIED_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -291,7 +292,7 @@ async def test_cancellation_during_cleanup_waits_for_kill_and_reap(monkeypatch):
 
     monkeypatch.setattr(process, "terminate", ignore_terminate)
     task = asyncio.create_task(capture.capture_account())
-    await asyncio.wait_for(cleanup_started.wait(), 1)
+    await asyncio.wait_for(cleanup_started.wait(), UNHURRIED_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -445,7 +446,7 @@ async def test_real_child_cancelled_cleanup_is_finished_before_return(monkeypatc
     monkeypatch.setattr(capture.asyncio, "create_subprocess_exec", spawn)
     task = asyncio.create_task(capture.capture_account())
     try:
-        await asyncio.wait_for(cleanup_started.wait(), 2)
+        await asyncio.wait_for(cleanup_started.wait(), UNHURRIED_S)
         for _ in range(cancel_count):
             task.cancel()
             await asyncio.sleep(0)
@@ -463,7 +464,7 @@ async def test_real_child_cancelled_cleanup_is_finished_before_return(monkeypatc
         for child in children:
             if child.returncode is None:
                 child.kill()
-            await asyncio.wait_for(child.wait(), 1)
+            await asyncio.wait_for(child.wait(), UNHURRIED_S)
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

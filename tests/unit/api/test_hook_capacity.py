@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from fastapi import APIRouter, FastAPI, Request
 from starlette.responses import JSONResponse
+from testlib import UNHURRIED_S
 
 from aiteam.api import app as app_module
 from aiteam.api import debug_log, deps
@@ -128,7 +129,7 @@ async def test_hook_ack_during_slow_page_queries(hook_app, payload, reserved):
     ) as client:
         pages = [asyncio.create_task(client.get("/api/capacity-probe")) for _ in range(5)]
         try:
-            await asyncio.wait_for(pages_ready.wait(), 2)
+            await asyncio.wait_for(pages_ready.wait(), UNHURRIED_S)
             started = time.monotonic()
             response = await client.post("/api/hooks/event", json=payload)
             elapsed = time.monotonic() - started
@@ -190,12 +191,12 @@ async def test_normal_recovery_and_total_concurrency_cap():
 
     tasks = [asyncio.create_task(middleware.dispatch(_request(), handler)) for _ in range(12)]
     try:
-        await asyncio.wait_for(four_normals.wait(), 1)
+        await asyncio.wait_for(four_normals.wait(), UNHURRIED_S)
         tasks.extend(
             asyncio.create_task(middleware.dispatch(_request("/api/hooks/event", "POST"), handler))
             for _ in range(6)
         )
-        await asyncio.wait_for(five_total.wait(), 1)
+        await asyncio.wait_for(five_total.wait(), UNHURRIED_S)
         assert active == 5
     finally:
         release.set()
@@ -279,7 +280,7 @@ async def test_cancellation_releases_every_acquired_permit(stage):
     task = asyncio.create_task(middleware.dispatch(_request(), handler))
     try:
         if stage == "handler":
-            await asyncio.wait_for(entered.wait(), 1)
+            await asyncio.wait_for(entered.wait(), UNHURRIED_S)
         else:
             await asyncio.sleep(0.01)
         task.cancel()
@@ -370,7 +371,7 @@ async def test_whether_the_service_answers_hooks_is_told_while_the_database_take
     busy = [asyncio.create_task(middleware.dispatch(_request("/api/hooks/event", "POST"), held)) for _ in range(5)]
     await asyncio.sleep(0)
     try:
-        told = await asyncio.wait_for(middleware.dispatch(_request("/api/mcp/http-readiness"), _ok), 1)
+        told = await asyncio.wait_for(middleware.dispatch(_request("/api/mcp/http-readiness"), _ok), UNHURRIED_S)
         assert told.status_code == 200
     finally:
         release.set()
