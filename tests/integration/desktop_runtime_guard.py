@@ -75,9 +75,10 @@ def install() -> None:
                 return  # Read only the listeners for an address reserved in this test.
         if Path(program).resolve() != python:
             deny(f"external executable: {Path(program).name}")
-        if command[1:3] == ["-I", "-S"] and Path(command[3]).resolve() == source / "src/aiteam/runtime/detach.py":
+        if (command[1:4] == ["-I", "-B", "-S"]
+                and Path(command[4]).resolve() == source / "src/aiteam/runtime/detach.py"):
             # It runs without this guard and does one thing: start the command after its descriptor list.
-            return check_spawn(command[5], command[5:], env)
+            return check_spawn(command[6], command[6:], env)
         env = os.environ if env is None else env
         path = env.get("PYTHONPATH", "").split(os.pathsep)
         if (not command or not path or path[0] != str(bootstrap)

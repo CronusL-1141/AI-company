@@ -1,6 +1,6 @@
 """Start a command in a new session, outside the launcher's process tree (POSIX).
 
-aiteam.runtime.process runs this file as ``python -I -S detach.py FDS COMMAND...``, with
+aiteam.runtime.process runs this file as ``python -I -B -S detach.py FDS COMMAND...``, with
 the descriptors COMMAND inherits already open and listed in FDS (comma separated). A
 terminal host that closes a pane signals every process it finds under the pane by parent
 PID, so the process the launcher started exits at once and its fork, which init adopts,

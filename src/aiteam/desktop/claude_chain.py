@@ -229,46 +229,46 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
             desired[key] = (group.get("matcher", ""), None)
         if key not in desired or key in found:
             raise PackageError("hook_conflict", "Claude Code 存在无法核验或重复的 AI Team OS Hook。")
-        found[key] = (group.get("matcher", ""), index, handler)
+        found[key] = (group.get("matcher", ""), handler)
         if python is not None:
             interpreters.add(python)
-    if set(prior) - {handler["command"] for _matcher, _index, handler in found.values()}:
+    if set(prior) - {handler["command"] for _matcher, handler in found.values()}:
         raise PackageError("hook_conflict", "Claude Code 的 AI Team OS Hook 已被移除或改动。")
 
-    patches = []
+    patches, removals = [], []
     for key, (matcher, spec) in desired.items():
-        before, placement = None, {}
-        # A slot taken out leaves no empty group behind, and goes back where it was.
+        before = None
+        # A slot taken out leaves no empty group behind.
         created_group = key not in found or spec is None
         if key in found:
-            matcher, index, before = found[key]
-            if spec is None:
-                placement = {"restore_at": index}
-            else:
+            matcher, before = found[key]
+            if spec is not None:
                 follows = "timeout" in spec and (key, before.get("timeout")) in released_timeouts
                 spec = {**config.with_face(before, config.fingerprint(spec)),
                         **({"timeout": spec["timeout"]} if follows else {})}
-        patches.append({
+        (removals if spec is None else patches).append({
             "slot": list(key), "event": key[0], "matcher": matcher,
             "before": config.fingerprint(before), "after": config.fingerprint(spec),
             "timeout": (spec or {}).get("timeout"), "timeout_before": (before or {}).get("timeout"),
-            "created_group": created_group, **placement,
+            "created_group": created_group,
         })
-    return patches, interpreters
+    # Last first: leaving then puts them back in the order of the document.
+    return patches + config.take_out(document, removals[::-1]), interpreters
 
 
 def compose(previous: list[dict], latest: list[dict]) -> list[dict]:
     """The whole way from before the desktop's first change to now: what leaving it undoes.
 
-    A slot taken out stays only while leaving has a hook of the user's source install to put back.
+    A slot taken out stays only while leaving has a hook of the user's source install to put back. What an
+    earlier change took out comes first: its places are those before the later one, which is undone before it.
     """
     original = {tuple(item["slot"]): item for item in previous}
     renewed = {tuple(item["slot"]) for item in latest}
-    whole = [{**item, "before": original[key]["before"],
+    whole = [item for key, item in original.items() if key not in renewed]
+    whole += [{**item, "before": original[key]["before"],
               "timeout_before": config.timeout_of(original[key], "before"),
               "created_group": item["created_group"] or original[key]["created_group"]}
-             if (key := tuple(item["slot"])) in original else item for item in latest]
-    whole += [item for key, item in original.items() if key not in renewed]
+              if (key := tuple(item["slot"])) in original else item for item in latest]
     return [item for item in whole if item["before"] is not None or item["after"] is not None]
 
 

@@ -41,7 +41,9 @@ class ServiceProcess:
                                               stderr=stderr, env=env, creationflags=creationflags)
             self.process = psutil.Process(self._launcher.pid)
             return
-        detach = [python, "-I", "-S", str(_DETACH), ",".join(map(str, pass_fds))]
+        # -B: with -I, PYTHONDONTWRITEBYTECODE no longer keeps Python from writing into the desktop
+        # package, whose uninstall leaves what it does not recognize and blocks a reinstall.
+        detach = [python, "-I", "-B", "-S", str(_DETACH), ",".join(map(str, pass_fds))]
         self._launcher = subprocess.Popen([*detach, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           stderr=stderr, env=env, pass_fds=pass_fds, start_new_session=True)
         try:

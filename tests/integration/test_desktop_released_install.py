@@ -15,9 +15,10 @@ import pytest
 
 from aiteam import paths
 from aiteam.desktop import layout
+from aiteam.mcp import codex_hooks
 from aiteam.runtime import registry
 
-from .desktop_release_fixture import DEFAULT_TAG, ReleasedInstall, archive_release
+from .desktop_release_fixture import DEFAULT_TAG, REPOSITORY, ReleasedInstall, archive_release
 from .test_packaged_desktop import PAYLOAD, Program, program_workspace
 
 pytestmark = pytest.mark.skipif(not PAYLOAD, reason="set AITEAM_TEST_DESKTOP_PAYLOAD to an unpacked desktop payload")
@@ -200,8 +201,20 @@ def _observe_codex(program, hooks: Path, config: Path, build: dict, old_config: 
         "http_headers_helper": command_line([str(interpreter), "http-headers", "--api-url", program.url]),
     })
 
+    # Codex calls the service at these events, over the connection above. No service runs here to answer it.
+    shipped = _json(REPOSITORY / "plugin/harness/codex/hooks.json")["hooks"]
+    for event in codex_hooks.EVENTS:
+        assert current["hooks"][event] == shipped[event]
+    # A session's start still runs a command.
+    script = profile / CODEX_CHAIN / "session_bootstrap_codex.py"
+    start = json.dumps({"session_id": "fixture", "cwd": str(program.work), "source": "startup"})
+    _, actual = program.registered_hook("codex", current, script, "SessionStart", start, names_event=False)
+    assert actual.returncode == 0, actual.stderr
+    assert json.loads(actual.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    # A session opened before the calls goes on running the command of its tool events.
     script = profile / CODEX_CHAIN / "send_event_codex.py"
-    _, actual = program.registered_hook("codex", current, script, "PreToolUse", '{"tool_name":"update_plan"}')
+    actual = _invoke(program, [str(interpreter), "hook", "codex", str(script), "PreToolUse"],
+                     '{"tool_name":"update_plan"}')
     assert (actual.returncode, actual.stdout) == (0, ""), actual.stderr
     assert "inert_dropped" in actual.stderr
 

@@ -6,11 +6,13 @@ import asyncio
 import json
 import os
 import plistlib
+import shlex
 import socket
 import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
 from contextlib import closing, nullcontext
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
@@ -21,11 +23,15 @@ import psutil
 import pytest
 from testlib import home_env
 
-from aiteam import paths
+from aiteam import ids, paths
 from aiteam.desktop import layout
+from aiteam.hooks import http_hooks
+from aiteam.mcp import codex_hooks
 from desktop.build import verify_resources
+from tests.mcp_wire import McpWire
 
 from .desktop_resident_probe import check_loopback_listener
+from .service_machine import wait_until
 from .test_mcp_http_sharing import _call, _connect
 
 PAYLOAD = os.environ.get("AITEAM_TEST_DESKTOP_PAYLOAD", "")
@@ -177,7 +183,7 @@ class Program:
             cwd=self.work, env=self.env, stdin=subprocess.DEVNULL, timeout=30, text=True, encoding="utf-8",
         ))
 
-    def registered_hook(self, host, document, script, event, payload=""):
+    def registered_hook(self, host, document, script, event, payload="", *, names_event=True):
         """Validate the selected registration and run it the way the host expands it."""
         from aiteam.hooks import hook_versions
 
@@ -194,8 +200,9 @@ class Program:
             # The registered script can use either Windows directory separator.
             assert str(PureWindowsPath(argv[3])) == str(script), argv
         else:
-            argv = [*prefix, str(script), event]
-            expected = (hook_versions.cc_command_line(prefix, script, [event]) if host == "cc"
+            arguments = [event] if names_event else []
+            argv = [*prefix, str(script), *arguments]
+            expected = (hook_versions.cc_command_line(prefix, script, arguments) if host == "cc"
                         else hook_versions.command_line(argv))
             assert command == expected
         env = self.env | {"CLAUDE_CONFIG_DIR" if host == "cc" else "CODEX_HOME": str(profile)}
@@ -496,6 +503,83 @@ def _registered_hook(program, host, registration, event, script, body):
     assert result.stderr.splitlines() == expected
 
 
+def _posted_hook(program, registration, event, body):
+    """Deliver an event Claude Code starts no process for: post the raw payload to the registered address."""
+    registered = json.loads(registration.read_text(encoding="utf-8"))["hooks"][event]
+    [handler] = [slot for group in registered for slot in group["hooks"] if http_hooks.is_ours(slot)]
+    assert handler["url"] == program.url + http_hooks.PATH
+    with httpx.Client(trust_env=False, timeout=handler["timeout"]) as host:
+        answer = host.post(handler["url"], json={**body, "hook_event_name": event})
+    assert (answer.status_code, answer.json()) == (200, {}), answer.text
+
+
+def _calls_on_record(program, session):
+    """(row id, tool, status) of the session's calls. The service answers after some seconds, recorded or not."""
+    def handled():
+        with closing(sqlite3.connect(program.db.as_uri() + "?mode=ro", uri=True)) as db:
+            calls = db.execute("SELECT id, tool_name, status, tool_events IS NOT NULL FROM agent_activities "
+                               "WHERE session_id=?", (session,)).fetchall()
+        return [call[:3] for call in calls] if calls and all(call[3] for call in calls) else None
+
+    return wait_until(handled, 30, f"the tool call of {session} to be on record")
+
+
+def _claude_session_starts_a_read(program, settings, activity, file):
+    """Open a session in a registered project and start one Read, each event delivered as it is registered."""
+    _registered_hook(program, "cc", settings, "SessionStart", "send_event.py", {**activity, "source": "startup"})
+    _posted_hook(program, settings, "PreToolUse", {
+        **activity, "tool_name": "Read", "tool_input": {"file_path": str(file)}, "tool_use_id": "synthetic-read",
+    })
+    session = activity["session_id"]
+    with closing(sqlite3.connect(program.db.as_uri() + "?mode=ro", uri=True)) as db:
+        starts = db.execute("SELECT count(*) FROM events WHERE type='cc.session_start' AND source=?",
+                            (f"session:{session}",))
+        assert starts.fetchone() == (1,)
+    # The service keeps no receipt of an event Claude Code posts itself. The call's own row is the record.
+    call = ids.cc_tool_activity_id(session, "synthetic-read")
+    assert _calls_on_record(program, session) == [(call, "Read", "running")]
+
+
+def _called_hook(program, profile, body):
+    """Deliver an event Codex starts no process for: call OS as registered, over the connection registered with it."""
+    hooks = json.loads((profile / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    [handler] = [slot for group in hooks[body["hook_event_name"]] for slot in group["hooks"]]
+    assert handler == codex_hooks.handler(body["hook_event_name"])
+    config = tomllib.loads((profile / "config.toml").read_text(encoding="utf-8"))
+    server = config["mcp_servers"][handler["server"]]
+    assert server["url"] == program.url + "/mcp/"
+    launcher, *arguments = shlex.split(server["http_headers_helper"])
+    assert launcher == str(layout.executable(program.root, "aiteam-host"))
+    connection = McpWire(program.port, json.loads(program.run("aiteam-host", *arguments)))
+    answer = connection.call(handler["tool"], {field: body[field] for field in handler["input"]},
+                             {"threadId": body["session_id"]})
+    assert answer["content"] == [{"type": "text", "text": ""}] and not answer.get("isError"), answer
+
+
+def _codex_session_starts_a_command(program, profile):
+    """Open a session in a registered project, update its plan and start one command, each event as registered."""
+    session = "01a2a000-0000-7000-8000-00000000a001"
+    common = {"session_id": session, "turn_id": "turn-1", "transcript_path": None, "cwd": str(program.work),
+              "model": "fixture", "permission_mode": "default"}
+    with closing(sqlite3.connect(profile / "state_5.sqlite")) as state, state:  # Codex's own list of its sessions
+        state.execute("CREATE TABLE threads (id, rollout_path, source, agent_nickname, agent_role, agent_path, model, "
+                      "cli_version)")
+        state.execute("INSERT INTO threads (id, source) VALUES (?, 'cli')", (session,))
+    script = profile / "hooks/ai-team-os-observer/session_bootstrap_codex.py"
+    _, start = program.registered_hook(
+        "codex", json.loads((profile / "hooks.json").read_text(encoding="utf-8")), script, "SessionStart",
+        json.dumps({**common, "hook_event_name": "SessionStart", "source": "startup"}), names_event=False)
+    # The simulated account has no ps on its PATH to look for the Codex process with.
+    assert (start.returncode, start.stderr) == (
+        0, "[aiteam-codex-bootstrap] host process not found: FileNotFoundError\n")
+    assert "OS API 可达" in json.loads(start.stdout)["hookSpecificOutput"]["additionalContext"]
+    for number, (tool, arguments) in enumerate([("update_plan", {"plan": []}), ("Bash", {"command": "true"})]):
+        _called_hook(program, profile, {**common, "hook_event_name": "PreToolUse", "tool_name": tool,
+                                        "tool_input": arguments, "tool_use_id": f"exec-{number}"})
+    recorded = [(tool, status) for _, tool, status in _calls_on_record(program, session)]
+    assert recorded == [("Bash", "running")], "a plan is no work to record"
+
+
 def test_both_adapters_use_the_installed_commands_and_preserve_unselected_accounts(program):
     cc = program.home / "另一个 Claude"
     codex = program.home / "另一个 Codex"
@@ -535,30 +619,34 @@ def test_both_adapters_use_the_installed_commands_and_preserve_unselected_accoun
         for name, item in connected.items():
             assert item["ok"] and item["provider"] == "package", item
             assert item["hook_version"] == releases[name]
-        _registered_hook(program, "cc", cc_config, "PreToolUse", "send_event.py", {
-            "tool_name": "Read", "tool_input": {"file_path": str(untouched)}, "tool_use_id": "synthetic-read",
-            "session_id": "isolated-cc-session", "cwd": str(program.work),
-        })
-        _registered_hook(program, "codex", codex / "hooks.json", "PreToolUse", "send_event_codex.py", {
-            "tool_name": "update_plan", "session_id": "isolated-codex-session", "cwd": str(program.work),
-        })
-        with closing(sqlite3.connect(program.db.as_uri() + "?mode=ro", uri=True)) as db:
-            receipt = db.execute("SELECT hook_event_name, completed_at IS NOT NULL FROM hook_event_receipts "
-                                 "WHERE session_id=? AND tool_use_id=?", ("isolated-cc-session", "synthetic-read"))
-            assert receipt.fetchall() == [("PreToolUse", 1)]
-        counts = state / "ai-team-os/codex/hook-counts.sqlite3"
-        with closing(sqlite3.connect(counts.as_uri() + "?mode=ro", uri=True)) as db:
-            assert db.execute("SELECT event, session_id, status FROM invocations").fetchall() == [
-                ("PreToolUse", "isolated-codex-session", "inert_dropped"),
-            ]
-        print("Both installed Hook commands processed isolated fixtures in their selected releases")
+        project = api.post("/api/projects", json={"name": "Adapters", "root_path": str(program.work)})
+        project.raise_for_status()
+        activity = {"session_id": "isolated-cc-session", "cwd": str(program.work)}
+        _claude_session_starts_a_read(program, cc_config, activity, untouched)
+        _posted_hook(program, cc_config, "SessionEnd", {**activity, "reason": "exit"})
+        if mode:  # Without a connection of its own to call, Codex starts the registered command for every event.
+            _registered_hook(program, "codex", codex / "hooks.json", "PreToolUse", "send_event_codex.py", {
+                "tool_name": "update_plan", "session_id": "isolated-codex-session", "cwd": str(program.work),
+            })
+            counts = state / "ai-team-os/codex/hook-counts.sqlite3"
+            with closing(sqlite3.connect(counts.as_uri() + "?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT event, session_id, status FROM invocations").fetchall() == [
+                    ("PreToolUse", "isolated-codex-session", "inert_dropped"),
+                ]
+        else:
+            _codex_session_starts_a_command(program, codex)
+        print("Both hosts' registered Hooks processed isolated fixtures in their selected releases")
         assert json.loads(program.run("aiteam", "adapter", "disconnect", *args))["ok"]
         assert codex_config.read_bytes() == original
         disconnected = api.post(endpoint + "/adapter", json={**body, "action": "disconnect"})
         assert disconnected.status_code == 200, disconnected.text
         assert json.loads(cc_config.read_bytes()) == {"theme": "dark"}
         assert untouched.read_bytes() == b'{"user":"unchanged"}\n'
-    assert json.loads(program.run("aiteam", "service", "stop", "--json"))["paused"]
+    stop = ["aiteam", "service", "stop", "--json"]
+    if not mode:  # Codex reports no end of a session, so the one that started a command still counts as working.
+        assert json.loads(program.run(*stop, success=False))["reason"] == "busy_agents"
+        stop.append("--force")
+    assert json.loads(program.run(*stop))["paused"]
 
 
 def _read_health(program, expected, previous_pid=None):
@@ -618,16 +706,10 @@ def _move_profile_offline(program, host):
 def _exercise_moved_hook(program, moved):
     profile = moved / "settings.json"
     activity = {"session_id": "moved-cc-session", "cwd": str(program.work)}
-    _registered_hook(program, "cc", profile, "PreToolUse", "send_event.py", {
-        **activity, "tool_name": "Read", "tool_input": {"file_path": str(program.work / "sample")},
-        "tool_use_id": "moved-cc-read",
-    })
-    with closing(sqlite3.connect(program.db.as_uri() + "?mode=ro", uri=True)) as db:
-        assert db.execute("SELECT count(*) FROM hook_event_receipts WHERE session_id=? AND tool_use_id=?",
-                          (activity["session_id"], "moved-cc-read")).fetchone() == (1,)
+    _claude_session_starts_a_read(program, profile, activity, program.work / "sample")
     busy = program.run("aiteam-app", "desktop", "uninstall", "--dry-run", "--json", success=False)
     assert json.loads(busy)["reason"] == "busy"
-    _registered_hook(program, "cc", profile, "SessionEnd", "send_event.py", {**activity, "reason": "exit"})
+    _posted_hook(program, profile, "SessionEnd", {**activity, "reason": "exit"})
     print("Moved Claude profile delivered the tool event. Busy protection held until its session ended.")
 
 

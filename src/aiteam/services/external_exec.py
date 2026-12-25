@@ -316,6 +316,7 @@ async def run_external_exec(
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-I",
+                "-B",  # -I ignores PYTHONDONTWRITEBYTECODE; see runtime.process.ServiceProcess
                 str(Path(__file__).with_name("external_exec_guard.py")),
                 "--life-fd",
                 str(life_read),

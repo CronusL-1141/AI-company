@@ -12,6 +12,7 @@ import json
 import os
 import re
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -511,11 +512,11 @@ def initial_env_names(pid: int) -> set[str]:
 
 
 
-def python_launcher(path: Path) -> Path:
-    """Make ``path`` an executable that runs this interpreter, for a program that is told which
-    python to run. Not a symlink: a venv's interpreter reached through a link elsewhere no longer
-    finds its venv, nor the packages in it (the remote test boxes run from a venv)."""
-    path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+def python_launcher(path: Path, *options: str) -> Path:
+    """Make ``path`` an executable that runs this interpreter with ``options``, for a program that is
+    told which python to run. Not a symlink: a venv's interpreter reached through a link elsewhere no
+    longer finds its venv, nor the packages in it (the remote test boxes run from a venv)."""
+    path.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, *options])} "$@"\n', encoding="utf-8")
     path.chmod(0o755)
     return path
 

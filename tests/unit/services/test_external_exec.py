@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from testlib import python_launcher
 
 from aiteam.api.routes import external_exec as routes
 from aiteam.services.external_exec import ExecEventCollector, run_external_exec, upload_invocation
@@ -87,6 +88,15 @@ async def test_guard_import_isolation_ignores_shadow_stdlib_in_script_directory(
     value, output = registration(), io.BytesIO()
     assert await run_external_exec(store, value, ["SAFE"], executable="/bin/echo", stdout=output) == 0
     assert output.getvalue() == b"exec --json --ephemeral SAFE\n" and not marker.exists()
+
+
+async def test_the_guard_writes_no_bytecode(store, tmp_path, monkeypatch):
+    """The desktop package's Python is among the files its uninstall must find unchanged."""
+    bytecode = tmp_path / "bytecode"  # instead of beside the library, where this Python has its own already
+    python = python_launcher(tmp_path / "python", "-X", f"pycache_prefix={bytecode}")
+    monkeypatch.setattr(sys, "executable", str(python))
+    assert await run_external_exec(store, registration(), [], executable="/bin/echo", stdout=io.BytesIO()) == 0
+    assert not bytecode.exists()
 
 
 async def test_json_passthrough_usage_subsets_and_no_content_persisted(store, tmp_path):

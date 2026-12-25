@@ -213,19 +213,21 @@ def _insert_handler(document: dict, patch: dict, side: str) -> None:
         return
     if groups is None:
         groups = document["hooks"][event] = []
-    if "restore_at" in patch:
-        there = next((group for group in groups if group.get("matcher", "") == matcher), None)
+    place = patch.get("taken_from", {})
+    position = place.get("group", len(groups))
+    if place and "frame" not in place:
+        # The group it was in. Where the user has moved groups since, the first with the same matcher.
+        there = next((group for group in (*groups[position:position + 1], *groups)
+                      if group.get("matcher", "") == matcher), None)
         if there is not None:
-            there["hooks"].insert(patch["restore_at"], handler)
+            there["hooks"].insert(place["index"], handler)
             return
-    group = {"hooks": [handler]}
-    if matcher:
-        group["matcher"] = matcher
+    group = {**place.get("frame", {"matcher": matcher} if matcher else {}), "hooks": [handler]}
     if digest := patch.get("restore_before_group"):
         following = _group_by_digest(groups, event, digest)
         groups.insert(_group_index(groups, following), group)
     else:
-        groups.append(group)
+        groups.insert(position, group)
 
 
 def _remove_handler(document: dict, patch: dict, group: dict, index: int) -> bool:
@@ -251,6 +253,22 @@ def _remove_handler(document: dict, patch: dict, group: dict, index: int) -> boo
     if not groups:
         del document["hooks"][event]
     return False
+
+
+def take_out(document: dict, patches: list[dict]) -> list[dict]:
+    """The patches that remove a handler, in the order given, each with the place it has when its turn comes.
+
+    Undone the other way round, each goes back exactly there. ``frame``: the other fields of the group, where
+    the handler was the last one in it and the group goes too.
+    """
+    snapshot, placed = copy.deepcopy(document), []
+    for patch in patches:
+        [(group, index, _handler)] = _matching_slots(snapshot, patch["event"], patch["before"]["command"])
+        place = {"group": _group_index(snapshot["hooks"][patch["event"]], group), "index": index}
+        if not _remove_handler(snapshot, patch, group, index):
+            place["frame"] = {key: value for key, value in group.items() if key != "hooks"}
+        placed.append({**patch, "taken_from": place})
+    return placed
 
 
 def detach_patches(document: dict, registered: list[dict]) -> list[dict]:

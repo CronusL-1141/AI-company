@@ -12,6 +12,7 @@ from pathlib import Path
 
 import psutil
 import pytest
+from testlib import python_launcher
 
 from aiteam.paths import API_HOST, api_url_for, open_api
 from aiteam.runtime import process, provider, registry
@@ -102,6 +103,17 @@ def test_detached_process_runs_registered_code_with_inherited_socket(monkeypatch
     assert child.args[:7] == [
         sys.executable, "-m", "aiteam.runtime.serve", "--host", API_HOST, "--port", str(actual_port),
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows starts the API without detach.py")
+def test_detaching_the_api_writes_no_bytecode(tmp_path):
+    """The desktop package's Python is among the files its uninstall must find unchanged."""
+    bytecode = tmp_path / "bytecode"  # instead of beside the library, where this Python has its own already
+    python = python_launcher(tmp_path / "python", "-X", f"pycache_prefix={bytecode}")
+    with (tmp_path / "stderr").open("wb") as stderr:
+        process.ServiceProcess(["/bin/echo"], python=str(python), port=0, cwd=tmp_path, stderr=stderr,
+                               env=process.child_env(tmp_path / "os.db")).release()
+    assert not bytecode.exists()
 
 
 def test_listening_api_publishes_its_actual_installation_before_first_request(monkeypatch, tmp_path):
