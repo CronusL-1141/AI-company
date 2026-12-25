@@ -24,7 +24,7 @@ from aiteam.ids import cc_tool_activity_id
 from aiteam.storage import transcript_tool_calls as storage
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.tool_call_events import TOOL_CALL_EVENT_TYPES, list_tool_call_events
-from tests.cc_transcripts import Call
+from tests.cc_transcripts import Call, _now
 from tests.unit.api._reconcile_world import ANOTHER, FROM_TRANSCRIPT, SESSION, open_world
 
 # What a row says of its call, whoever wrote it.
@@ -88,6 +88,7 @@ async def test_a_running_row_is_closed_and_a_finished_one_left_alone(world):
     await world.post(session.live("PreToolUse", half))
     before = world.row(seen)
     opened = world.row(half)
+    session.now = _now()  # the row's start is the real time, however long the events took
     for call in (seen, half):
         session.start(call)
         ended = session.end(call, toolUseResult={"stdout": "as written"})
