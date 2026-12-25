@@ -52,12 +52,15 @@ def _client_env(home: Path) -> dict[str, str]:
     return {"HOME": str(home), "PATH": os.environ.get("PATH", os.defpath)}
 
 
-def _run_client(how: str, tmp_path: Path) -> dict:
+def _run_client(how: str, tmp_path: Path, monkeypatch) -> dict:
     if how == "explicit-env":
         result = subprocess.run([sys.executable, "-c", CLIENT], env=_client_env(tmp_path / "home"),
                                 capture_output=True, text=True, timeout=60, check=True)
         return json.loads(result.stdout)
     if how == "inherited-env":
+        # A home of its own here too: an app another test served in this process left its port
+        # file in the shared one.
+        monkeypatch.setenv("HOME", _client_env(tmp_path / "home")["HOME"])
         result = subprocess.run([sys.executable, "-c", CLIENT], capture_output=True, text=True,
                                 timeout=60, check=True)
         return json.loads(result.stdout)
@@ -73,8 +76,8 @@ def _run_client(how: str, tmp_path: Path) -> dict:
 
 
 @pytest.mark.parametrize("how", ["explicit-env", "inherited-env", "asyncio"])
-def test_a_client_a_test_starts_without_an_address_is_refused_not_sent_to_the_live_service(how, tmp_path):
-    seen = _run_client(how, tmp_path)
+def test_a_client_a_test_starts_without_an_address_is_refused_not_sent_to_the_live_service(how, tmp_path, monkeypatch):
+    seen = _run_client(how, tmp_path, monkeypatch)
     assert seen == {"url": f"http://127.0.0.1:{child_processes.UNREACHABLE_PORT}",
                     "answer": "ConnectionRefusedError"}
 
