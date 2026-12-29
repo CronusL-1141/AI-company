@@ -198,6 +198,30 @@ def test_decisions_default_merge_ignores_intent_history(env):
     assert [e["type"] for e in explicit] == ["intent.agent_working"] * 2
 
 
+@pytest.mark.parametrize("event_type", ["decision.task_assigned", "knowledge.lesson_learned"])
+def test_decisions_filter_team_before_limit(env, event_type):
+    """Newer events from other sources must not displace the team's own event."""
+    repo, team, client = env["repo"], env["team"], env["client"]
+    wanted = _run(repo.create_event(event_type, f"team:{team.id}", {}))
+    _run(repo.create_event(event_type, f"session:{team.id}", {}))
+    newest = _run(repo.create_event(event_type, "team:other", {}))
+
+    for kind in (None, event_type.split(".")[0] + ".", event_type):
+        params = {"team_id": team.id, "limit": 1}
+        if kind:
+            params["type"] = kind
+        response = client.get("/api/decisions", params=params)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert [event["id"] for event in body["data"]] == [wanted.id]
+        assert body["total"] == 1
+
+    page = client.get(f"/api/decisions?team_id={team.id}&limit=3").json()
+    assert [event["id"] for event in page["data"]] == [wanted.id]
+    unfiltered = client.get("/api/decisions?limit=1").json()
+    assert [event["id"] for event in unfiltered["data"]] == [newest.id]
+
+
 def test_member_card_drops_the_mcp_server_prefix(env):
     """`mcp__<server>__<tool>` is shown as `<tool>`; the raw name stays in tool_name."""
     _pre_tool_use(env["client"], "mcp__ai-team-os__task_memo_add", {"task_id": "t-1"})
