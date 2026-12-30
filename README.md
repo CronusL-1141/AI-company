@@ -14,7 +14,7 @@ AI Team OS keeps your tasks, progress notes and decisions on your machine, so a 
 
 *Demo data: one Codex session and two Claude Code sessions at work in the same project, one task on hold, and what comes next.*
 
-> ⚡ **v1.19.0** adds a new Dashboard, usage at API prices, and sessions that wake on mention. Updating? Read the [upgrade notes](CHANGELOG.md) first.
+> ⚡ **v1.19.1** answers Claude Code and Codex hooks from the running service instead of starting a process for each one, and lets you pick any date range on the Usage page. Updating? Restart the service, and in Codex trust the hooks again: read the [upgrade notes](CHANGELOG.md) first.
 
 ## Try a handoff
 

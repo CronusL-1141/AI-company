@@ -3,6 +3,57 @@
 AI Team OS 的所有重要变更均记录在此文件中。
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/)
 
+## [1.19.1] - 2026-12-30
+
+按版本号这是一个 **patch** 版本，但改动比通常的补丁多，更新前请先读升级说明。OS 不再为每个 hook 起一个进程：Claude Code 与 Codex 把事件直接交给运行中的服务，只有会话启动仍运行脚本。在我们的负载测试里，这样做没有一次 hook 超时，同场运行的 Claude Code 旧 hook 则有。仍然漏掉的工具调用，由会话自己的记录文件补上。用量概览可以看你选的任意一段时间，从 24 小时到总计。在 Codex 里，OS 现在也拒绝它在 Claude Code 里拒绝的那些命令。服务空闲时的 CPU 占用约为原来的五分之一。**更新后先重启服务，再重开每个会话。Codex 会请你重新信任六个 hook。新 hook 需要 Claude Code 2.1.63 或更高、Codex 0.149.0 或更高。服务没在运行时，OS 在两个宿主里都不拒绝任何命令**（见升级说明）。
+
+### 新增
+
+- **用量概览：自己选时间范围**：24 小时、7 天、30 天（默认）、一年、总计或自定义日期；也可以在热力图上点一天，或拖选一段。五个汇总数字、各项目用量与走势现在都按这段时间算，合计相等；原来它们各有各的固定时段。走势在一天以内按小时，62 天以内按天，更长按周。范围保留在地址里，项目的「用量」标签页用法相同。第一次切到另一个预设约需 0.75 秒（原来 0.05 秒，在一台忙碌的机器上测得），新数字到之前旧数字变淡留着。
+- **漏记的工具调用由会话记录补上**：服务没在运行、正在重启或太忙，事件没送到 OS 时，OS 会在每轮结束、子 agent 结束、会话结束和服务启动时，从宿主自己的会话文件里读出这次调用。Claude Code 与 Codex 都适用。每次调用只记一次，连同它带来的派工、消息与决策记录。Codex 从未报告结束、一直停在「进行中」的调用，也用同样的办法收尾。在一份数据库副本上重放 20 小时的真实 Codex 使用（8,783 次调用），缺的 15 次和没收尾的 148 次全部补齐。从本版第一次启动起算，更早的不补；只补 OS 已经认识、属于已登记项目的会话。
+- **Codex：OS 拒绝三类命令**：删除有未保存工作的 worktree 或分支、用 `git add` 加入机密文件、往别的会话正在用的分支提交。OS 判不出命令会动到什么时也拒绝：同一行里先 `git checkout` 或 `git switch` 再提交，或者删 worktree、删分支、提交的目标要到运行时才知道，例如 `git worktree remove "$W"` 或 `cd "$REPO" && git commit`。这些是 Claude Code 里原有的拒绝，现在由同一份代码判定，两个宿主也看得见对方占用的分支。用户看到一行字，模型另外收到原因与正确做法。可以运行的命令直接放行，不出一个字。需要 Codex 0.166.0 或更高，更早的版本不告诉 OS 命令在哪个目录运行。在 Codex 桌面版或 VS Code 里、OS 看不到窗口的会话不占用分支。
+- **价格晚到时自动补上 Claude 的金额**：公共价格表收录一个新模型，可能比你第一次使用它晚几个小时；这期间结束的会话只有用量、没有金额，直到你运行 `aiteam usage backfill`。现在，近 30 天内活动过的会话与子 agent，在价格下载到之后会自动补上缺的金额。已记录的用量与已有的金额不变。不下载价格的机器仍需运行 `aiteam usage backfill --apply`；转录已不在，或没有请求 id 的请求，仍然没有金额。
+- **提示 E41 说明 Claude Code 的事件为什么没送到**：沙箱、`allowedHttpHookUrls` 名单、Claude Code 低于 2.1.63，或服务地址变了。安装程序与会话启动都会写明是哪一种、要改什么。
+- **面向集成**：`GET /api/usage/overview` 与 `GET /api/pricing/usage-overview` 一次读出用量页显示的全部内容（用 `range`，或 `first_day` 加 `last_day`）。`POST /api/hooks/cc` 接收 Claude Code 的 hook 事件，`POST /api/hooks/cc/guard` 应答更新前打开的会话。REST 端点 293 个，原为 289 个；MCP 工具仍为 127 个。
+
+### 变更
+
+- **Claude Code：不再为每个 hook 起进程**：提问、工具调用、子 agent 的开始与结束、压缩，以及一轮或一个会话的结束，都直接送到服务，由它记录并回答。机器空闲时，`ls` 运行前的检查耗时 9 毫秒，原来 106 毫秒（中位数）。一台 12 核 Mac 的负载从 66 升到 209 时，经服务处理的 60 次提问没有超时，99% 在 122 毫秒内得到回答；同场的旧 hook 60 次里有 11 次撞上 5 秒时限。
+- **Codex：不再为每个 hook 起进程**：Codex 同样如此，走它已经连着的 MCP 连接。在一台负载约 21 的 12 核 Mac 上，处理一次工具完成耗时 13 毫秒，原来 124 毫秒；一次提问 32 毫秒，原来 128 毫秒（各 60 次的中位数）。
+- **Claude Code 的守卫改由服务判定**：机器忙时，旧的守卫进程可能来不及算完，于是拒绝了无害的清理，或者让命令没经检查就运行。在每核 30 个忙碌进程的测试里，它对干净 worktree 的 12 次删除误拒了 9 次，12 次加入机密文件有 4 次没经检查；服务对 120 条命令全部判对。一次判定现在最多用 8 秒；仍不够时，明写着删除 worktree 或分支的命令被拒绝，其他命令放行。服务没在运行时，不拒绝任何命令。
+- **后台做的事更少**：在一位开发者的机器上，服务空闲一小时约用 39 秒 CPU，原来约 202 秒。新的工具调用与新的 Codex 应答现在各存一份，原来各存两份，所以数据库增长变慢；已有的记录保持原样。
+- **统计 Codex 用量时等得更短**：统计时要占着数据库的写锁，所有会话的 hook 都得排队。现在只在核对与写入时占锁：在一份 7.7 GB 数据库的副本上做完整回填，最长的一次 0.53 秒。会让所有请求停下来的内存回收也更短，重负载下最长的一次 0.48 秒。
+- **Dashboard**：「任务看板」现在是「打开项目」旁边的一个按钮，不再是数字下面的一行小字，手机上也看得到。待处理页与任务页的任务列表里，标题不再随项目名长短左右错开。
+- **Agent 模板**：`builder` 与 `reviewer` 现在按一份取自 Fowler《重构》的坏味道清单检查代码，`reviewer` 把发现分为 P0 到 P3 四级，`architect` 还要写明设计不考虑哪些情形、测试什么。`os-workflow` 技能现在只讲 agent 怎样把结果写回来。
+- **README 与指南**：README 从约 1,090 行缩到 144 行。细节移到 `docs/` 下的六份指南，各有英文与中文：安装、功能、Dashboard、用量、MCP 工具与技术参考。
+- **随包的 Codex 价格**：12 月 24 日对照 LiteLLM 的公共价格表核对过。没有价格变动；6 个较早的 Codex 模型补上了 Batch 价，是 Standard 的一半。
+
+### 修复
+
+- **关掉拉起服务的那个终端，服务跟着停**：关闭窗格会结束从它启动的一切，服务也在内。现在服务独立运行。有一个连带变化：拉起服务的那个 Claude Code 会话，现在和其他会话一样，按你对「来自其他会话的消息」的设置接收唤醒消息。
+- **macOS 上挂着磁盘映像时，服务停不下来**：macOS 临时挂载着磁盘映像时，停止、重启或更新服务会被拒绝。现在与此无关的磁盘告警不再计入。
+- **由 launchd 保活的同步中心上的 `aiteam service restart`**：更新使接口代际升高之后，它会被拒绝。现在它能重启中心。
+- **删除装着 worktree 的文件夹**：`.worktrees/` 下的普通文件夹，原来会因为仓库别处的改动而被拒绝删除，现在可以删。反过来，装着 worktree 的文件夹，如果外层不是 Git 仓库、是裸仓库，或不列出未跟踪文件，原来不经检查就能删；现在先逐个检查里面的 worktree。
+- **活动页的状态或归属不对**：被拒绝的命令原来一直停在「进行中」，现在显示为失败。没有主 agent 记录的会话里，主会话的命令原来被记到它的某个子 agent 名下，现在不会了。从 Codex 发起的会议与派工，现在和 Claude Code 一样留下决策记录。
+- **子 agent 压缩后丢了自己的开场说明**：它拿到的是主会话的简报，而且主会话的记录被改得像是自己压缩过一样。现在子 agent 重新拿到自己的说明，主会话不受影响。
+- **插件安装下 OS 认不出自己的工具**：插件给这些工具加了更长的名字，信道名字、决策记录与工具统计因此都漏掉了它们。出于同样的原因，七个 agent 模板仍然能删除项目或重启服务，而它们本不该能。现在两者都与源码安装一致。
+- **插件在拒绝 `pip` 的 Python 上首次启动**：对 Homebrew 的 Python 和某些 Linux 发行版的 Python（PEP 668），插件现在自动装进你的用户目录，并写明装在哪里。由其他原因（例如没有网络）造成的失败，不再报告成 PEP 668。
+
+### 升级说明
+
+- **先重启服务，再打开会话**：新 hook 把事件交给服务，而只有本版的服务能接收。由同一份安装拉起、正空闲的服务，更新程序会替换；其他情况请在没有会话干活时运行 `aiteam service restart`（`aiteam` 不在 `PATH` 上时用 `python3 -m aiteam service restart`），再用 `aiteam service status` 核对。在此之前，更新后打开的会话会在工具调用上显示 hook 失败，这些调用不会记录，以后也不补。然后重开每个会话，并重新加载打开着的 Dashboard 标签页。更新前打开、还没关的会话继续用旧 hook，新服务同样应答。
+- **Claude Code 源码安装**：在安装 checkout 里、`master` 分支上运行 `git pull --ff-only`，然后 `python3 install.py --update`。它替换当前配置目录里的 hook，以及登记为由这个 checkout 安装的其他每个配置目录里的；没有这种登记的目录，加上 `--config-dir PATH` 再运行一次。hook 里现在写有服务的地址，所以把服务换到另一个端口之后，请再运行一次更新并重开会话。
+- **Claude Code 插件**：运行 `claude plugin marketplace update ai-team-os`，然后 `claude plugin update ai-team-os@ai-team-os`，再重启 Claude Code 两次，与 1.19.0 一样。如果你曾经用 `PIP_BREAK_SYSTEM_PACKAGES=1` 把包强装进一个拒绝 `pip` 的 Python，那份副本不会自己更新：插件更新后，用那个 Python 运行 `<python> -m pip install --upgrade --break-system-packages git+https://github.com/CronusL-1141/AI-company.git`，再重启 Claude Code。
+- **Claude Code 2.1.63、沙箱与地址名单**：先核对这三项，因为只要碰上一项，OS 就只收到会话的启动：没有记录、没有守卫、没有提示；MCP 工具照常可用，也不会误拒命令。低于 2.1.63 时，先升级 Claude Code，再运行一次 OS 的更新（插件只需重开会话）。开着沙箱时，在 `settings.json` 的 `sandbox.network.allowedDomains` 里加上 `"127.0.0.1"`，再重开会话。已经有 `allowedHttpHookUrls` 名单时，把 `"*//127.0.0.1:*/api/hooks/cc"` 加进去；没有就不要为 OS 新建。安装程序从不改动这些设置。
+- **Codex：更新，然后重新信任六个 hook**：在安装 checkout 里运行 `python3 scripts/codex_adapter.py upgrade`。如果它说运行中的服务还是旧版，运行 `aiteam service restart`，再运行 `python3 scripts/codex_adapter.py update`。下次打开 Codex 时，它会说有六个 hook 需要审阅：选 `Trust all and continue`，或者在终端里打开 `/hooks`，或者在 Codex 桌面版里打开「设置 → 编码 → 钩子」。这六个是 PreToolUse、PostToolUse、UserPromptSubmit、SubagentStart、SubagentStop 与 Stop。SessionStart 保持已信任；去掉的两条登记不需要你做什么。在你信任之前这六个不运行，也没有任何报错；`codex exec` 从不询问。
+- **Codex 0.149.0，以及保留旧 hook 的情形**：最低版本现在是 0.149.0（原为 0.145.0）。0.163 及以前的 Codex 不等 OS 连上，会话开头几次操作可能显示一段红色的 `Hook failed`，操作照常执行。以下情形，更新会保留旧 hook 并说明原因：低于 0.149.0 的 Codex 近 30 天用过同一个 Codex home；OS 经 stdio 连接，或在 Windows 上；只管理 hook（`--hooks-only`）；你的 `enabled_tools` 或 `disabled_tools` 挡住了 `os_hook_event`；或者服务由另一份较旧的安装拉起。旧 hook 照 1.19.0 那样记录，不需要重新信任，但不拒绝命令。按它给出的原因处理后再运行一次更新；升级 Codex 之后，先用新版打开一次会话。
+- **Codex 的 PreToolUse hook 现在能拒绝命令**：在此之前它只做记录。它拒绝「新增」里列出的那些，从 Codex 0.166.0 起，并且在你信任它之后才生效。同一行里先建分支再提交也在其中，请拆成两条命令。
+- **服务没在运行时，什么都不拒绝**：在 1.19.0 里，Claude Code 的守卫没有服务也能工作。现在两个宿主里的命令都会不经检查直接运行，直到服务恢复；漏掉的调用事后补记。Claude Code 每个会话提一次 hook 失败。Codex 对每个事件显示一段红色的 `Hook failed`，每次工具调用两段，OS 关不掉它。中途失去服务的会话会自己恢复；打开时服务就不在的 Codex 会话需要重开。
+- **多机同步**：同步的活动表多了两列，所以在两台机器都运行本版之前，边缘保持离线。请两边都更新。
+- **第一次启动时就地更新数据库**：新增两张只属于本机的表（`cc_transcript_positions` 与 `cc_transcript_cutoff`）、三个对旧记录留空的列（`agent_activities.ended_at`、`agent_activities.tool_events` 与 `codex_usage_source_cursors.ledger_seen`）和一个索引；删除四个没有用处的索引，并清掉 Codex 日志已作废的读取位置。这些自动完成，不改动任何用量、活动或任务记录。文件不会变小，腾出的空间会再次使用。
+- **读取 `GET /api/events` 的脚本**：新的工具调用不再出现在默认列表里。加上 `tool_calls=true` 才有（不能与 `each_type` 同用，那样回 422）。MCP 工具 `event_list` 也不列它们，请用 `agent_activity_query`。API 没有其他不兼容的变化，接口代际仍是 9。
+- **回退到 1.19.0**：Codex 要先用本版运行 `python3 scripts/codex_adapter.py uninstall --apply`，再检出 v1.19.0，重新安装适配器并信任它的 hook。顺序反了，新旧 hook 会同时存在，每次工具调用都显示错误；用本版卸载一次就能清掉。Claude Code 在 v1.19.0 的 checkout 里运行 `python3 install.py --update --offline`，它也会去掉新的 hook。然后重启服务，重开会话。1.19.0 能打开本版的数据库，但它的活动页不列出这期间的工具调用。
+
 ## [1.19.0] - 2026-12-20
 
 一个 **minor** 版本。Dashboard 换了新布局：左侧导航栏列出每个项目和正在干活的会话，总览展示所选项目的任务、会话、记录与用量，所有页面跟随系统的浅色或深色外观，三个页面被取代或撤掉。新增的用量概览按时间和项目展示 Claude Code 与 Codex 的用量，金额按公开 API 价格计，在每个请求入账时就定下来；Codex 与 Claude 的价格现在从 LiteLLM 的公共价格表更新，其他电脑的用量可以从文件导入。在信道上点名一个会话，现在会唤醒它：Claude Code 会话在收件箱里收到这条消息，Codex 会话收到一条去读消息的提醒。每个会话有了自己的名字，也可以带着第一句话拉起一个可见的 Claude Code 或 Codex 会话。一份数据库现在只由一个 API 进程服务，各个入口都会找到并复用它；客户端与服务之间核对接口是否兼容，不再比版本号。`aiteam up` 只监听回环地址，API 拒绝来自其他网站的请求。退役的有：`channel_wait`、值守脚本与回合结束守卫、`fleet_dispatch` 连同定时唤醒、三个 Dashboard 页面，以及安装到本机的 `/os-release` 技能。之所以定为 minor 而不是 patch，是因为这些是新功能：3 个新 MCP 工具、新的 REST 端点（289 个，原为 275 个）、新表、提示 E37 到 E40，以及新命令（`aiteam service`、`aiteam launch`、`aiteam usage export`、`import` 与 `imports`、`aiteam account-usage check`）。**Codex 的 hook 授信没有变化，不需要重新批准。更新后请重启 API 和每个打开着的 Claude Code 与 Codex 会话。多机同步的中心要多跑一条命令，用过定时唤醒的节点在更新前有几步要做**（见升级说明）。
