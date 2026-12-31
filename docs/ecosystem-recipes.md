@@ -11,7 +11,8 @@
 - [配方 1: GitHub 集成](#配方-1-github-集成)
 - [配方 2: Slack 集成](#配方-2-slack-集成)
 - [配方 3: Linear 集成](#配方-3-linear-集成)
-- [配方 4: 全栈开发团队模板](#配方-4-全栈开发团队模板)
+- [配方 4: Floo 集成](#配方-4-floo-集成)
+- [配方 5: 全栈开发团队模板](#配方-5-全栈开发团队模板)
 - [配方组合矩阵](#配方组合矩阵)
 - [故障排查](#故障排查)
 
@@ -256,7 +257,83 @@ OS 工具链:
 
 ---
 
-## 配方 4: 全栈开发团队模板
+## 配方 4: Floo 集成
+
+将 Floo 与 AI Team OS 结合，让团队构建的 dashboard 和内部应用直接部署到生产环境，而不是停留在本地原型。Floo 通过远程 MCP server 提供托管、Postgres、登录、定时任务和文件存储，agent 在同一个会话里完成构建与上线。
+
+### 推荐 MCP
+
+| MCP Server | 来源 | 说明 |
+|-----------|------|------|
+| `floo` | [Floo MCP 文档](https://getfloo.com/docs/guides/mcp) | Floo 官方远程 MCP server（Streamable HTTP），无需本地进程 |
+
+### 安装配置
+
+在 `.mcp.json` 中添加 Floo MCP server：
+
+```json
+{
+  "mcpServers": {
+    "floo": {
+      "type": "http",
+      "url": "https://api.getfloo.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FLOO_KEY}"
+      }
+    }
+  }
+}
+```
+
+**API Key 获取**: 在 Floo 控制台创建 API key，写入环境变量 `FLOO_KEY`，不要把 key 明文提交进仓库。也可以省略 `headers`，改用 OAuth 登录授权。
+
+### 与 AI Team OS 配合方式
+
+#### 场景 A: 交付阶段部署团队构建的应用
+
+```
+工作流:
+  1. frontend-dev / backend-dev 完成应用开发与审查
+  2. Leader 用 task_update 把任务推进到交付状态
+  3. devops 通过 Floo MCP 部署应用，拿到生产 URL
+  4. Leader 用 task_memo_add 把生产 URL 记录回任务
+```
+
+OS 工具链:
+- `task_update` — 推进任务状态，部署节点在任务墙上可见
+- `task_memo_add` — 记录生产 URL 与部署结论
+
+#### 场景 B: 为应用配齐生产基础设施
+
+```
+工作流:
+  1. 应用需要数据库、登录或定时任务时，先在任务墙上立项
+  2. 通过 Floo MCP 开通托管 Postgres、登录、定时任务或文件存储
+  3. 密钥与环境变量通过 Floo 管理，不写进代码仓库
+  4. 部署后把资源清单记录到任务 memo，方便后续 agent 接手
+```
+
+OS 工具链:
+- `task_create` / `task_update` — 基础设施变更同样上墙跟踪
+- `task_list_project` — 查看本项目待交付项
+
+#### 场景 C: 上线后巡检与汇报
+
+```
+工作流:
+  1. Leader 汇总本轮交付的应用与生产 URL
+  2. 通过 Floo MCP 查看部署状态与日志，确认服务健康
+  3. 异常时在任务墙上新建修复任务，并指派给对应 agent
+  4. team_status 汇总进展，随简报一起推送
+```
+
+OS 工具链:
+- `team_status` / `task_list_project` — 团队成员状态与任务墙进展
+- `briefing_add` — 需要你拍板时入决策队列（带 tags 便于筛选）
+
+---
+
+## 配方 5: 全栈开发团队模板
 
 一个完整的全栈开发团队配置，组合 AI Team OS + GitHub + Slack，预设前端、后端、测试、DevOps 角色。
 
@@ -371,7 +448,7 @@ Sprint 开始
 |------|------|------|------|
 | 个人开发者 | AI Team OS | GitHub MCP | Superpowers |
 | 小团队 (2-5人) | AI Team OS + GitHub | Slack MCP | Linear, VibeSec |
-| 全栈团队 | AI Team OS + GitHub + Slack | Superpowers + VibeSec | Linear, Frontend-Design |
+| 全栈团队 | AI Team OS + GitHub + Slack | Superpowers + VibeSec | Linear, Frontend-Design, Floo MCP |
 | 开源项目 | AI Team OS + GitHub | code-review Skill | Slack MCP |
 | 数据科学团队 | AI Team OS | Jupyter MCP | claude-mem |
 
