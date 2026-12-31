@@ -16,7 +16,7 @@ ROUTE_SURFACE = RouteSurface.session()
 
 @router.get("", response_model=APIListResponse[Event])
 async def list_decisions(
-    team_id: str | None = Query(None, description="Filter by source team_id (source prefix match)"),
+    team_id: str | None = Query(None, description="Only events from the specified team"),
     type: str | None = Query(
         None,
         description=(
@@ -75,28 +75,22 @@ async def list_decisions(
         # Without type param, defaults to returning only decision.*/knowledge.* events
         type_prefix = None  # No restriction, handled by namespace logic below
 
-    # Build query
+    # Scope each query before limiting it so other sources cannot fill the page.
+    source = f"team:{team_id}" if team_id else None
     if type is None:
-        # Default: decision. + knowledge. only. intent.* rows are agent-sourced and
-        # were always dropped by the team filter after taking up the limit.
-        decision_events = await repo.list_events(type_prefix="decision.", limit=limit)
-        knowledge_events = await repo.list_events(type_prefix="knowledge.", limit=limit)
+        decision_events = await repo.list_events(type_prefix="decision.", source=source, limit=limit)
+        knowledge_events = await repo.list_events(type_prefix="knowledge.", source=source, limit=limit)
 
         all_events = decision_events + knowledge_events
         # Merge in reverse chronological order, take limit entries
         all_events.sort(key=lambda e: e.timestamp, reverse=True)
         events = all_events[:limit]
-
-        # Filter by team_id (source format is "team:{team_id}"）
-        if team_id:
-            events = [e for e in events if e.source == f"team:{team_id}" or team_id in e.source]
     else:
         events = await repo.list_events(
             event_type=exact_type,
             type_prefix=type_prefix,
+            source=source,
             limit=limit,
         )
-        if team_id:
-            events = [e for e in events if e.source == f"team:{team_id}" or team_id in e.source]
 
     return APIListResponse(data=events, total=len(events))
